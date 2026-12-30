@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#123a63" />
 <link rel="manifest" href="./manifest.json" />
+<link rel="icon" type="image/png" href="./icons/logo-64.png" />
+<link rel="apple-touch-icon" href="./icons/logo-192.png" />
 <title>TactileCAD - Touch-First Parametric B-Rep CAD</title>
 <style>
   :root {
@@ -62,8 +64,9 @@
     display: flex; align-items: center; justify-content: space-between;
     padding: 0 8px; gap: 6px;
   }
-  .brand { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-hi); flex-shrink: 0; }
+  .brand { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
+  .brand-logo { width: 26px; height: 26px; border-radius: 6px; display: block; flex-shrink: 0; box-shadow: 0 2px 6px rgba(18, 58, 99, 0.22); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-hi); flex-shrink: 0; }
   .dot.offline { background: var(--warn); }
   .bar-group { display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
   .bar-group::-webkit-scrollbar { display: none; }
@@ -78,11 +81,18 @@
     cursor: pointer; white-space: nowrap; flex-shrink: 0;
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   }
+  .ic { width: 17px; height: 17px; object-fit: contain; display: block; flex-shrink: 0; }
+  .btn.primary .ic, .btn.teal .ic, .rad-btn.primary .ic {
+    background: rgba(255, 255, 255, 0.92); border-radius: 4px; padding: 1px;
+  }
   select.btn { padding-right: 22px; min-width: 118px; appearance: auto; }
   @media (max-width: 620px) {
     #brand-label { display: none; }
-    select.btn { min-width: 92px; padding: 0 6px; font-size: 11px; }
-    .btn { padding: 0 6px; font-size: 11px; min-width: 30px; }
+    .brand-logo { width: 24px; height: 24px; }
+    select.btn { min-width: 88px; padding: 0 5px; font-size: 11px; }
+    .btn { padding: 0 6px; font-size: 11px; min-width: 30px; gap: 3px; }
+    .ic { width: 14px; height: 14px; }
+    .hide-sm { display: none; }
     #context-bar { gap: 4px; padding: 4px 5px; }
   }
   .btn:hover { background: rgba(127, 150, 175, 0.22); }
@@ -197,7 +207,7 @@
   #radial-menu .rad-btn {
     position: absolute; left: 50%; top: 50%;
     pointer-events: auto;
-    min-width: 66px; min-height: 36px; padding: 0 9px;
+    min-width: 78px; min-height: 36px; padding: 0 9px; gap: 4px;
     border-radius: 999px; border: 1px solid var(--glass-border);
     background: var(--glass); color: var(--ink);
     box-shadow: 0 6px 18px rgba(15, 32, 54, 0.16);
@@ -308,6 +318,7 @@
 
 <div id="top-bar" class="hud-panel">
   <div class="brand">
+    <img class="brand-logo" src="./icons/logo-64.png" alt="TactileCAD Logo" />
     <span id="backend-dot" class="dot offline" title="Kernel status"></span>
     <span id="brand-label">TactileCAD</span>
   </div>
@@ -318,9 +329,9 @@
       <option value="enclosure">Shelled Enclosure</option>
     </select>
     <button class="btn" id="btn-kernel" title="Toggle C++20 DCEL vs OpenCASCADE 7.9.2 Kernel">DCEL</button>
-    <button class="btn" id="btn-undo" title="Undo (2-finger tap)">Undo</button>
-    <button class="btn" id="btn-redo" title="Redo (3-finger tap)">Redo</button>
-    <button class="btn" id="btn-inspector" title="Feature History & Metrology">Tree</button>
+    <button class="btn" id="btn-undo" title="Undo (2-finger tap)"><img class="ic" src="./icons/icon-undo.png" alt="" /><span class="hide-sm">Undo</span></button>
+    <button class="btn" id="btn-redo" title="Redo (3-finger tap)"><img class="ic" src="./icons/icon-redo.png" alt="" /><span class="hide-sm">Redo</span></button>
+    <button class="btn" id="btn-inspector" title="Feature History & Metrology"><img class="ic" src="./icons/icon-tree.png" alt="" /><span class="hide-sm">Tree</span></button>
     <button class="btn" id="btn-hand" title="Mirror Left / Right Handed Ergonomics">RH</button>
     <button class="btn" id="btn-guide" title="Animated Gesture Guide & Guided Tour">?</button>
     <button class="btn" id="btn-theme" title="Toggle Studio Light / Dark Slate">Theme</button>
@@ -486,7 +497,7 @@ function solveHudLayout(env, query) {
   };
 
   if (query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick) {
-    const tbMaxMm = (work.h < 450) ? 165 : 202;
+    const tbMaxMm = (work.h < 450) ? 170 : 230;
     const tbW = Math.min(work.w, Math.max(300, Math.min(work.w, tbMaxMm * pxMmX)));
     const tbH = Math.max(btnH + 8, 10.5 * pxMmY);
     const tb = { x: work.x + 0.5 * (work.w - tbW), y: work.y, w: tbW, h: tbH };
@@ -508,7 +519,8 @@ function solveHudLayout(env, query) {
       obstacles.push(cb);
       usedArea += rectArea(cb);
     } else {
-      const cw = Math.min(work.w, Math.max(count * (btnW + 38) + 32, 425));
+      const minCtxW = (work.h < 450) ? 430 : 515;
+      const cw = Math.min(work.w, Math.max(count * (btnW + 46) + 34, minCtxW));
       const ch = Math.max(btnH + 10, 11.0 * pxMmY);
       const cb = clampRect({ x: work.x + 0.5 * (work.w - cw), y: rectBottom(work) - ch, w: cw, h: ch }, work);
       out.contextBar = { visible: true, vertical: false, bounds: cb };
@@ -1598,21 +1610,21 @@ function openRadialMenu(cx, cy) {
   menu.style.left = `${Math.round(x)}px`;
   menu.style.top = `${Math.round(y)}px`;
   const items = [
-    { id: "pull",    label: "Push/Pull", primary: true },
-    { id: "sketch",  label: "Sketch" },
-    { id: "fillet",  label: "Fillet +1" },
+    { id: "pull",    label: "Push/Pull", icon: "icon-extrude.png", primary: true },
+    { id: "sketch",  label: "Sketch",    icon: "icon-sketch.png" },
+    { id: "fillet",  label: "Fillet +1", icon: "icon-fillet.png" },
     { id: "editdim", label: "Numpad" },
     { id: "align",   label: "Align Top" },
-    { id: "fit",     label: "Fit View" },
+    { id: "fit",     label: "Fit View",  icon: "icon-fit.png" },
   ];
   menu.innerHTML = `<div class="rad-ring"></div>`;
   items.forEach((it, idx) => {
     const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / items.length;
-    const rx = Math.round(78 * Math.cos(ang));
-    const ry = Math.round(78 * Math.sin(ang));
+    const rx = Math.round(84 * Math.cos(ang));
+    const ry = Math.round(84 * Math.sin(ang));
     const b = document.createElement("button");
     b.className = "rad-btn" + (it.primary ? " primary" : "");
-    b.textContent = it.label;
+    b.innerHTML = (it.icon ? `<img class="ic" src="./icons/${it.icon}" alt="" />` : "") + `<span>${it.label}</span>`;
     b.style.left = `calc(50% + ${rx}px)`;
     b.style.top  = `calc(50% + ${ry}px)`;
     b.onclick = (ev) => {
@@ -1775,34 +1787,34 @@ function renderContextActions() {
   let actions;
   if (state.fsmState === CadState.SketchActive) {
     actions = [
-      { id: "sk_hole", label: "Cut Hole", primary: true },
-      { id: "sk_pocket", label: "Cut Pocket", primary: true },
-      { id: "sk_boss", label: "Extrude Boss" },
-      { id: "sk_clear", label: "Clear Ink" },
-      { id: "sk_exit", label: "Done Sketch" },
+      { id: "sk_hole", label: "Cut Hole", icon: "icon-sketch.png", primary: true },
+      { id: "sk_pocket", label: "Cut Pocket", icon: "icon-shell.png", primary: true },
+      { id: "sk_boss", label: "Boss", icon: "icon-extrude.png" },
+      { id: "sk_clear", label: "Clear" },
+      { id: "sk_exit", label: "Done" },
     ];
   } else if (state.selectedPickId > 0) {
     actions = [
-      { id: "pull", label: "Pull +2", primary: true },
+      { id: "pull", label: "Pull +2", icon: "icon-extrude.png", primary: true },
       { id: "editdim", label: "Numpad" },
-      { id: "sketch", label: "Sketch" },
-      { id: "fillet", label: "Fillet +1" },
-      { id: "clear", label: "Deselect" },
+      { id: "sketch", label: "Sketch", icon: "icon-sketch.png" },
+      { id: "fillet", label: "Fillet", icon: "icon-fillet.png" },
+      { id: "clear", label: "Clear" },
     ];
   } else {
     actions = [
-      { id: "sketch", label: "Sketch", primary: true },
-      { id: "housing", label: "Housing" },
-      { id: "flange", label: "Revolve" },
-      { id: "enclosure", label: "Shell" },
-      { id: "fit", label: "Fit View" },
+      { id: "sketch", label: "Sketch", icon: "icon-sketch.png", primary: true },
+      { id: "housing", label: "Housing", icon: "logo-64.png" },
+      { id: "flange", label: "Revolve", icon: "icon-revolve.png" },
+      { id: "enclosure", label: "Shell", icon: "icon-shell.png" },
+      { id: "fit", label: "Fit", icon: "icon-fit.png" },
     ];
   }
   bar.innerHTML = "";
   for (const a of actions.slice(0, 7)) {
     const b = document.createElement("button");
     b.className = "btn" + (a.primary ? " primary" : "");
-    b.textContent = a.label;
+    b.innerHTML = (a.icon ? `<img class="ic" src="./icons/${a.icon}" alt="" />` : "") + `<span>${a.label}</span>`;
     b.onclick = () => onContextAction(a.id);
     bar.appendChild(b);
   }

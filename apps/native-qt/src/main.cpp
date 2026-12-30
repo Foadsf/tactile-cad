@@ -17,12 +17,15 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QMainWindow>
 #include <QMouseEvent>
@@ -55,6 +58,37 @@
 using namespace tcad;
 
 namespace {
+
+QString resolve_icon_path(const QString& filename) {
+    const QString app_dir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        app_dir + "/../assets/icons/" + filename,
+        app_dir + "/assets/icons/" + filename,
+        "assets/icons/" + filename
+    };
+    for (const auto& c : candidates) {
+        if (QFileInfo::exists(c)) return c;
+    }
+    return {};
+}
+
+QIcon load_cad_icon(const QString& filename, bool light_pill = false) {
+    const QString p = resolve_icon_path(filename);
+    if (p.isEmpty()) return {};
+    QPixmap pm(p);
+    if (pm.isNull()) return {};
+    if (!light_pill) return QIcon(pm);
+    // Subtle translucent white pill behind dark-navy icon strokes on dark primary/accent buttons
+    QPixmap badged(64, 64);
+    badged.fill(Qt::transparent);
+    QPainter pt(&badged);
+    pt.setRenderHint(QPainter::Antialiasing, true);
+    pt.setBrush(QColor(255, 255, 255, 232));
+    pt.setPen(Qt::NoPen);
+    pt.drawRoundedRect(2, 2, 60, 60, 14, 14);
+    pt.drawPixmap(6, 6, pm.scaled(52, 52, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    return QIcon(badged);
+}
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -1285,6 +1319,7 @@ class TactileCadWindow : public QMainWindow {
 public:
     TactileCadWindow(bool force_tour) {
         setWindowTitle("TactileCAD - Native C++20 DCEL & OpenCASCADE CAD");
+        setWindowIcon(load_cad_icon("tactilecad_logo_512.png"));
         resize(1280, 800);
 
         viewport_ = new CadViewportWidget(this);
@@ -1538,7 +1573,7 @@ private:
     }
 
     void open_radial_menu(QPointF pt) {
-        const int sz = 216;
+        const int sz = 236;
         const int x = std::clamp(static_cast<int>(pt.x()) - sz / 2, 16, std::max(16, viewport_->width() - sz - 16));
         const int y = std::clamp(static_cast<int>(pt.y()) - sz / 2, 72, std::max(72, viewport_->height() - sz - 80));
         radial_open_ = true;
@@ -1608,14 +1643,25 @@ private:
         auto* tbl = new QHBoxLayout(top_bar_);
         tbl->setContentsMargins(10, 4, 10, 4); tbl->setSpacing(6);
 
+        const QString logo_path = resolve_icon_path("tactilecad_logo_64.png");
+        if (!logo_path.isEmpty()) {
+            auto* logo_lbl = new QLabel(top_bar_);
+            logo_lbl->setPixmap(QPixmap(logo_path).scaled(26, 26, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            logo_lbl->setFixedSize(26, 26);
+            tbl->addWidget(logo_lbl);
+        }
+
         auto* brand = new QLabel("TactileCAD", top_bar_);
         brand->setObjectName("brandLabel");
         tbl->addWidget(brand);
 
         preset_combo_ = new QComboBox(top_bar_);
         preset_combo_->setAccessibleName("Part Preset Selector");
-        preset_combo_->addItems({"Sensor Housing", "Turned Flange", "Shelled Enclosure"});
-        preset_combo_->setMinimumWidth(136);
+        preset_combo_->addItem(load_cad_icon("tactilecad_logo_64.png"), "Sensor Housing");
+        preset_combo_->addItem(load_cad_icon("icon_revolve.png"), "Turned Flange");
+        preset_combo_->addItem(load_cad_icon("icon_shell.png"), "Shelled Enclosure");
+        preset_combo_->setIconSize(QSize(16, 16));
+        preset_combo_->setMinimumWidth(148);
         connect(preset_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
             push_undo(); close_radial_menu(); preset_idx_ = idx; doc_ = make_preset(idx); rebuild_model(true);
         });
@@ -1629,15 +1675,18 @@ private:
         connect(btn_kernel_, &QPushButton::clicked, this, [this]() { set_kernel_occt(!use_occt_); });
         tbl->addWidget(btn_kernel_);
 
-        auto* btn_undo = new QPushButton("Undo", top_bar_);
+        auto* btn_undo = new QPushButton(load_cad_icon("icon_undo.png"), "Undo", top_bar_);
+        btn_undo->setIconSize(QSize(16, 16));
         connect(btn_undo, &QPushButton::clicked, this, [this]() { do_undo(false); });
         tbl->addWidget(btn_undo);
 
-        auto* btn_redo = new QPushButton("Redo", top_bar_);
+        auto* btn_redo = new QPushButton(load_cad_icon("icon_redo.png"), "Redo", top_bar_);
+        btn_redo->setIconSize(QSize(16, 16));
         connect(btn_redo, &QPushButton::clicked, this, [this]() { do_redo(false); });
         tbl->addWidget(btn_redo);
 
-        auto* btn_tree = new QPushButton("Tree", top_bar_);
+        auto* btn_tree = new QPushButton(load_cad_icon("icon_tree.png"), "Tree", top_bar_);
+        btn_tree->setIconSize(QSize(16, 16));
         btn_tree->setAccessibleName("Toggle Feature Tree");
         connect(btn_tree, &QPushButton::clicked, this, [this]() { inspector_detent_ = inspector_detent_ == 0 ? 1 : 0; update_hud_layout(); });
         tbl->addWidget(btn_tree);
@@ -1705,21 +1754,25 @@ private:
         // 4. Contextual Radial / Pie Marking Menu (6 radial buttons around picked entity)
         radial_frame_ = new QWidget(viewport_);
         radial_frame_->setAttribute(Qt::WA_TranslucentBackground, true);
-        struct RadItem { QString label; const char* prop; std::function<void()> fn; };
+        struct RadItem { QString label; QString icon; const char* prop; std::function<void()> fn; };
         std::vector<RadItem> rad_items = {
-            {"Push/Pull", "accent",  [this]() { close_radial_menu(); if (!doc_.features.empty()) { push_undo(); doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0); rebuild_model(false); } }},
-            {"Sketch",    "primary", [this]() { enter_sketch_mode(); }},
-            {"Fillet +1", nullptr,   [this]() { close_radial_menu(); for (auto& f : doc_.features) if (f.type == FeatureType::CornerFillet) { push_undo(); for (auto& [i, r] : f.corner_radii) r = std::min(14.0, r + 1.0); rebuild_model(false); break; } }},
-            {"Numpad",    nullptr,   [this]() { open_numpad(); }},
-            {"Align Top", nullptr,   [this]() { close_radial_menu(); snap_standard_view("TOP"); }},
-            {"Fit View",  nullptr,   [this]() { close_radial_menu(); snap_standard_view("ISO"); }},
+            {"Push/Pull", "icon_extrude.png", "accent",  [this]() { close_radial_menu(); if (!doc_.features.empty()) { push_undo(); doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0); rebuild_model(false); } }},
+            {"Sketch",    "icon_sketch.png",  "primary", [this]() { enter_sketch_mode(); }},
+            {"Fillet +1", "icon_fillet.png",  nullptr,   [this]() { close_radial_menu(); for (auto& f : doc_.features) if (f.type == FeatureType::CornerFillet) { push_undo(); for (auto& [i, r] : f.corner_radii) r = std::min(14.0, r + 1.0); rebuild_model(false); break; } }},
+            {"Numpad",    "",                 nullptr,   [this]() { open_numpad(); }},
+            {"Align Top", "",                 nullptr,   [this]() { close_radial_menu(); snap_standard_view("TOP"); }},
+            {"Fit View",  "icon_fit.png",     nullptr,   [this]() { close_radial_menu(); snap_standard_view("ISO"); }},
         };
         for (std::size_t i = 0; i < rad_items.size(); ++i) {
             const double ang = -kPi / 2.0 + (static_cast<double>(i) * 2.0 * kPi) / rad_items.size();
-            const int bw = 74, bh = 32;
-            const int bx = static_cast<int>(108 + 72.0 * std::cos(ang)) - bw / 2;
-            const int by = static_cast<int>(108 + 72.0 * std::sin(ang)) - bh / 2;
+            const int bw = 92, bh = 34;
+            const int bx = static_cast<int>(118 + 78.0 * std::cos(ang)) - bw / 2;
+            const int by = static_cast<int>(118 + 78.0 * std::sin(ang)) - bh / 2;
             auto* b = new QPushButton(rad_items[i].label, radial_frame_);
+            if (!rad_items[i].icon.isEmpty()) {
+                b->setIcon(load_cad_icon(rad_items[i].icon, rad_items[i].prop != nullptr));
+                b->setIconSize(QSize(16, 16));
+            }
             if (rad_items[i].prop) b->setProperty(rad_items[i].prop, true);
             b->setGeometry(bx, by, bw, bh);
             connect(b, &QPushButton::clicked, this, rad_items[i].fn);
@@ -1731,35 +1784,39 @@ private:
         context_bar_->setObjectName("hudCard");
         auto* cbl = new QHBoxLayout(context_bar_);
         cbl->setContentsMargins(8, 4, 8, 4); cbl->setSpacing(6);
-        auto add_ctx = [&](const QString& text, const char* prop, auto fn) {
+        auto add_ctx = [&](const QString& text, const QString& icon_name, const char* prop, auto fn) {
             auto* b = new QPushButton(text, context_bar_);
+            if (!icon_name.isEmpty()) {
+                b->setIcon(load_cad_icon(icon_name, prop != nullptr));
+                b->setIconSize(QSize(17, 17));
+            }
             if (prop) b->setProperty(prop, true);
             connect(b, &QPushButton::clicked, this, fn);
             cbl->addWidget(b);
         };
-        add_ctx("Sketch", "primary", [this]() { enter_sketch_mode(); });
-        add_ctx("Push/Pull +2", "accent", [this]() {
+        add_ctx("Sketch", "icon_sketch.png", "primary", [this]() { enter_sketch_mode(); });
+        add_ctx("Push/Pull +2", "icon_extrude.png", "accent", [this]() {
             if (!doc_.features.empty() && doc_.features[0].height_or_depth > 0) {
                 push_undo(); doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0);
                 rebuild_model(false); complete_coach_step(1);
             }
         });
-        add_ctx("Push/Pull -2", nullptr, [this]() {
+        add_ctx("Push/Pull -2", "icon_extrude.png", nullptr, [this]() {
             if (!doc_.features.empty() && doc_.features[0].height_or_depth > 8.0) {
                 push_undo(); doc_.features[0].height_or_depth = std::max(6.0, doc_.features[0].height_or_depth - 2.0);
                 rebuild_model(false);
             }
         });
-        add_ctx("Fillet +1", nullptr, [this]() {
+        add_ctx("Fillet +1", "icon_fillet.png", nullptr, [this]() {
             for (auto& f : doc_.features) if (f.type == FeatureType::CornerFillet) {
                 push_undo(); for (auto& [idx, r] : f.corner_radii) r = std::min(14.0, r + 1.0);
                 rebuild_model(false); break;
             }
         });
-        add_ctx("Numpad", nullptr, [this]() {
+        add_ctx("Numpad", "", nullptr, [this]() {
             if (fsm_state_ == 5) { fsm_state_ = 0; update_hud_layout(); } else open_numpad();
         });
-        add_ctx("Fit View", nullptr, [this]() { snap_standard_view("ISO"); });
+        add_ctx("Fit View", "icon_fit.png", nullptr, [this]() { snap_standard_view("ISO"); });
 
         // 5b. Floating 2D Sketch-on-Face Action Bar
         sketch_bar_ = new QFrame(viewport_);
@@ -2270,6 +2327,7 @@ int main(int argc, char** argv) {
     QSurfaceFormat::setDefaultFormat(fmt);
 
     QApplication app(argc, argv);
+    app.setWindowIcon(load_cad_icon("tactilecad_logo_512.png"));
 
     QString screenshot_path;
     bool gpu_test = false, sketch_test = false, open_tree = false, start_occt = false, open_num = false;

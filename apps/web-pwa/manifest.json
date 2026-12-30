@@ -5,5 +5,10 @@
   "display": "standalone",
   "background_color": "#11161d",
   "theme_color": "#123a63",
-  "description": "Vendor-agnostic FLOSS touch- and stylus-first parametric B-Rep CAD with deterministic responsive HUD layout and STEP AP242 / 3MF / STL export."
+  "description": "Vendor-agnostic FLOSS touch- and stylus-first parametric B-Rep CAD with deterministic responsive HUD layout and STEP AP242 / 3MF / STL export.",
+  "icons": [
+    { "src": "./icons/logo-64.png",  "sizes": "64x64",   "type": "image/png" },
+    { "src": "./icons/logo-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icons/logo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
 }
