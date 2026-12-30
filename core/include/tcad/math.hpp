@@ -77,6 +77,9 @@ struct Vec3 {
 
 inline std::pair<Vec3, Vec3> orthonormal_basis(const Vec3& normal) {
     const Vec3 n = normal.norm();
+    if (std::abs(n.z) > 0.999999) {
+        return {Vec3{1.0, 0.0, 0.0}, (n.z >= 0.0) ? Vec3{0.0, 1.0, 0.0} : Vec3{0.0, -1.0, 0.0}};
+    }
     const Vec3 ref = (std::abs(n.x) < 0.9) ? Vec3{1.0, 0.0, 0.0} : Vec3{0.0, 1.0, 0.0};
     const Vec3 u = ref.cross(n).norm();
     const Vec3 v = n.cross(u).norm();

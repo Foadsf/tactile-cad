@@ -60,23 +60,30 @@
 
   #top-bar {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 0 10px; gap: 6px;
+    padding: 0 8px; gap: 6px;
   }
-  .brand { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 13px; white-space: nowrap; }
+  .brand { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-hi); flex-shrink: 0; }
   .dot.offline { background: var(--warn); }
-  .bar-group { display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+  .bar-group { display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
   .bar-group::-webkit-scrollbar { display: none; }
   .btn {
     border: 1px solid var(--glass-border);
     background: rgba(127, 150, 175, 0.12);
     color: var(--ink);
     border-radius: 10px;
-    padding: 0 10px;
-    min-height: 36px; min-width: 36px;
+    padding: 0 9px;
+    min-height: 34px; min-width: 34px;
     font-size: 12px; font-weight: 600;
-    cursor: pointer; white-space: nowrap;
+    cursor: pointer; white-space: nowrap; flex-shrink: 0;
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  }
+  select.btn { padding-right: 22px; min-width: 118px; appearance: auto; }
+  @media (max-width: 620px) {
+    #brand-label { display: none; }
+    select.btn { min-width: 92px; padding: 0 6px; font-size: 11px; }
+    .btn { padding: 0 6px; font-size: 11px; min-width: 30px; }
+    #context-bar { gap: 4px; padding: 4px 5px; }
   }
   .btn:hover { background: rgba(127, 150, 175, 0.22); }
   .btn.active, .btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
@@ -137,8 +144,8 @@
   #loupe canvas { width: 100%; height: 100%; display: block; }
 
   #toast {
-    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
-    z-index: 30; padding: 8px 14px; border-radius: 999px;
+    position: fixed; left: 50%; top: 64px; transform: translateX(-50%);
+    z-index: 30; padding: 7px 14px; border-radius: 999px;
     background: var(--ink); color: var(--bg); font-size: 12px; font-weight: 600;
     opacity: 0; pointer-events: none; transition: opacity 180ms ease;
     max-width: 90vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -281,7 +288,7 @@ function solveHudLayout(env, query) {
   };
 
   if (query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick) {
-    const tbW = Math.min(work.w, Math.max(260, Math.min(work.w, 138 * pxMmX)));
+    const tbW = Math.min(work.w, Math.max(300, Math.min(work.w, 175 * pxMmX)));
     const tbH = Math.max(btnH + 8, 10.5 * pxMmY);
     const tb = { x: work.x + 0.5 * (work.w - tbW), y: work.y, w: tbW, h: tbH };
     out.topBar = { visible: true, bounds: tb };
@@ -302,7 +309,7 @@ function solveHudLayout(env, query) {
       obstacles.push(cb);
       usedArea += rectArea(cb);
     } else {
-      const cw = Math.min(work.w, Math.max(count * (btnW + 6) + 16, 260));
+      const cw = Math.min(work.w, Math.max(count * (btnW + 30) + 28, 390));
       const ch = Math.max(btnH + 10, 11.0 * pxMmY);
       const cb = clampRect({ x: work.x + 0.5 * (work.w - cw), y: rectBottom(work) - ch, w: cw, h: ch }, work);
       out.contextBar = { visible: true, vertical: false, bounds: cb };
@@ -777,10 +784,24 @@ void main() {
 
 const lineProg = makeProgram(`#version 300 es
 layout(location=0) in vec3 aPos;
-uniform mat4 uViewProj; uniform float uBias;
-void main() { vec4 clip = uViewProj * vec4(aPos, 1.0); clip.z -= uBias * clip.w; gl_Position = clip; }`, `#version 300 es
-precision highp float; uniform vec4 uColor; out vec4 fragColor;
-void main() { fragColor = uColor; }`);
+uniform mat4 uViewProj;
+out vec3 vWorld;
+void main() { vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `#version 300 es
+precision highp float;
+in vec3 vWorld;
+uniform vec4 uColor;
+uniform vec3 uFadeCenter;
+uniform float uFadeRadius;
+out vec4 fragColor;
+void main() {
+  float a = uColor.a;
+  if (uFadeRadius > 0.5) {
+    float d = length(vWorld.xy - uFadeCenter.xy);
+    a *= (1.0 - smoothstep(uFadeRadius * 0.45, uFadeRadius, d));
+    if (a < 0.01) discard;
+  }
+  fragColor = vec4(uColor.rgb, a);
+}`);
 
 const pickProg = makeProgram(`#version 300 es
 layout(location=0) in vec3 aPos; layout(location=2) in float aPickId;
@@ -856,7 +877,23 @@ const posVbo = gl.createBuffer(), normVbo = gl.createBuffer(), pickVbo = gl.crea
 const edgeVao = gl.createVertexArray(), edgeVbo = gl.createBuffer();
 let indexCount = 0, edgeVertCount = 0;
 
-function uploadMesh(mesh) {
+function computeMeshBounds(mesh) {
+  const p = mesh.positions || [];
+  if (p.length < 3) return { center: [40, 25, 9], radius: 50, minZ: 0 };
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < p.length; i += 3) {
+    if (p[i] < x0) x0 = p[i]; if (p[i] > x1) x1 = p[i];
+    if (p[i+1] < y0) y0 = p[i+1]; if (p[i+1] > y1) y1 = p[i+1];
+    if (p[i+2] < z0) z0 = p[i+2]; if (p[i+2] > z1) z1 = p[i+2];
+  }
+  return {
+    center: [0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)],
+    radius: Math.max(15, 0.5 * Math.hypot(x1 - x0, y1 - y0, z1 - z0)),
+    minZ: z0,
+  };
+}
+
+function uploadMesh(mesh, fitCamera = false) {
   gl.bindVertexArray(meshVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, posVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.positions), gl.DYNAMIC_DRAW);
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
@@ -871,6 +908,13 @@ function uploadMesh(mesh) {
   gl.bindBuffer(gl.ARRAY_BUFFER, edgeVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.edge_positions || []), gl.DYNAMIC_DRAW);
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
   edgeVertCount = (mesh.edge_positions || []).length / 3;
+
+  const b = computeMeshBounds(mesh);
+  state.meshBounds = b;
+  if (fitCamera) {
+    state.camera.target = [...b.center];
+    state.camera.dist = Math.max(75, b.radius * 2.55);
+  }
 }
 
 /* ============================================================================
@@ -924,7 +968,7 @@ function syncCameraForPreset(doc) {
   }
 }
 
-async function rebuild() {
+async function rebuild(fitCamera = false) {
   let built = null;
   if (state.kernelMode === "occt" && state.backend.occt) {
     try {
@@ -950,7 +994,7 @@ async function rebuild() {
           state.lastStep = j.step || "";
         }
       }
-    } catch {}
+    } catch (err) { console.error("OCCT bridge error:", err); }
   }
   if (!built && state.backend.cli) {
     try {
@@ -966,11 +1010,11 @@ async function rebuild() {
           state.lastStep = j.step || "";
         }
       }
-    } catch {}
+    } catch (err) { console.error("DCEL bridge error:", err); }
   }
   if (!built) built = buildOfflineMesh(state.doc);
   state.mesh = built;
-  uploadMesh(built);
+  uploadMesh(built, fitCamera);
   renderInspector();
   renderScene();
 }
@@ -1102,25 +1146,35 @@ function renderScene() {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
 
+  // Horizon-fading metric grid centered on part
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.useProgram(lineProg);
   gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uViewProj"), false, vp);
-  gl.uniform1f(gl.getUniformLocation(lineProg, "uBias"), 0.0);
-  gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.22 : 0.80, dark ? 0.27 : 0.83, dark ? 0.34 : 0.88, 1.0);
+  gl.uniform3f(gl.getUniformLocation(lineProg, "uFadeCenter"), state.camera.target[0], state.camera.target[1], 0.0);
+  gl.uniform1f(gl.getUniformLocation(lineProg, "uFadeRadius"), 160.0);
+  gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.30 : 0.68, dark ? 0.36 : 0.73, dark ? 0.44 : 0.79, 0.55);
   gl.bindVertexArray(gridVao); gl.drawArrays(gl.LINES, 0, gridLines.length / 3);
+  gl.disable(gl.BLEND);
 
+  // Studio PBR solid with hardware polygonOffset (prevents z-fighting with zero back-edge bleed!)
   if (indexCount > 0) {
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.0, 1.0);
     gl.useProgram(pbrProg);
     gl.uniformMatrix4fv(gl.getUniformLocation(pbrProg, "uViewProj"), false, vp);
     gl.uniform3f(gl.getUniformLocation(pbrProg, "uEye"), eye[0], eye[1], eye[2]);
     gl.uniform1f(gl.getUniformLocation(pbrProg, "uSelectedPick"), state.selectedPickId);
     gl.uniform1f(gl.getUniformLocation(pbrProg, "uDark"), dark ? 1.0 : 0.0);
     gl.bindVertexArray(meshVao); gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
   }
+  // Analytical B-Rep edges with ZERO depth-bias (strict depth test eliminates back-edge bleed-through!)
   if (edgeVertCount > 0) {
     gl.useProgram(lineProg);
     gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uViewProj"), false, vp);
-    gl.uniform1f(gl.getUniformLocation(lineProg, "uBias"), 0.0006);
-    gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.86 : 0.11, dark ? 0.91 : 0.16, dark ? 0.96 : 0.22, 1.0);
+    gl.uniform1f(gl.getUniformLocation(lineProg, "uFadeRadius"), 0.0);
+    gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.88 : 0.10, dark ? 0.92 : 0.15, dark ? 0.96 : 0.22, 1.0);
     gl.bindVertexArray(edgeVao); gl.drawArrays(gl.LINES, 0, edgeVertCount);
   }
   drawOverlay(vp, dpr);
@@ -1232,14 +1286,15 @@ function commitSketchFeature(mode) {
 
 function onContextAction(id) {
   if (id === "fit") {
-    state.camera.yaw = 0.72; state.camera.pitch = 0.52; state.camera.dist = 128; renderScene();
+    state.camera.yaw = 0.72; state.camera.pitch = 0.52;
+    if (state.meshBounds) { state.camera.target = [...state.meshBounds.center]; state.camera.dist = Math.max(75, state.meshBounds.radius * 2.55); }
+    renderScene();
   } else if (id === "housing" || id === "flange" || id === "enclosure") {
     pushUndo();
     state.presetKind = id;
     state.doc = makePreset(id);
     document.getElementById("preset-select").value = id;
-    syncCameraForPreset(state.doc);
-    rebuild();
+    rebuild(true);
     showToast(`Loaded ${state.doc.name}`);
   } else if (id === "pull") {
     pushUndo();
@@ -1665,7 +1720,7 @@ window.__TACTILE_CAD__ = {
     }
   } catch {}
   updateHud();
-  await rebuild();
+  await rebuild(true);
 })();
 })();
 </script>

@@ -7,7 +7,8 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(TCAD_WITH_OCCT "Build opt-in LGPL-2.1 OpenCASCADE adapter and CLI" OFF)
-option(TCAD_WITH_NATIVE_APP "Build native SDL2 + OpenGL 3.3 desktop viewport app" OFF)
+option(TCAD_WITH_QT_STUDIO "Build native Qt6 + OpenGL 3.3 TactileCAD Studio desktop MVP" OFF)
+option(TCAD_WITH_NATIVE_APP "Build minimal SDL2 + OpenGL 3.3 GPU viewport harness" OFF)
 
 # 1. Core MIT/Apache-2.0 Static Library & C99 ABI
 add_library(tactile_cad STATIC core/src/c_api.cpp)
@@ -57,7 +58,21 @@ if(TCAD_WITH_OCCT)
     add_test(NAME occt_bridge COMMAND test_occt_bridge)
 endif()
 
-# 4. Opt-in Native SDL2 + OpenGL 3.3 Desktop Viewport App
+# 4. Opt-in Native Qt6 + OpenGL 3.3 TactileCAD Studio Desktop MVP
+if(TCAD_WITH_QT_STUDIO)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets)
+    find_package(GLEW REQUIRED)
+    find_package(OpenGL REQUIRED)
+    add_executable(tcad-studio apps/native-qt/src/main.cpp)
+    target_link_libraries(tcad-studio PRIVATE tactile_cad Qt6::Widgets Qt6::OpenGLWidgets GLEW::GLEW OpenGL::GL)
+    if(TCAD_WITH_OCCT)
+        target_compile_definitions(tcad-studio PRIVATE TCAD_HAS_OCCT=1)
+        target_link_libraries(tcad-studio PRIVATE tactile_cad_occt)
+    endif()
+    add_test(NAME qt_studio_gpu_and_sketch COMMAND tcad-studio --gpu-test --sketch-test)
+endif()
+
+# 5. Opt-in Minimal SDL2 + OpenGL 3.3 GPU Viewport Harness
 if(TCAD_WITH_NATIVE_APP)
     find_package(SDL2 REQUIRED)
     find_package(GLEW REQUIRED)

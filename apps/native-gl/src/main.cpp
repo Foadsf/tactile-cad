@@ -82,9 +82,7 @@ const char* kEdgeVert = R"GLSL(
 layout(location = 0) in vec3 aPos;
 uniform mat4 uViewProj;
 void main() {
-    vec4 clip = uViewProj * vec4(aPos, 1.0);
-    clip.z -= 0.0005 * clip.w;
-    gl_Position = clip;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
 }
 )GLSL";
 
@@ -672,39 +670,25 @@ int main(int argc, char** argv) {
             glBindVertexArray(grid_vao);
             glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(grid_verts.size() / 3));
 
-            // Studio PBR Solid
+            // Studio PBR Solid with hardware polygonOffset (prevents z-fighting with zero back-edge bleed)
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(1.0f, 1.0f);
             glUseProgram(prog_pbr);
             glUniformMatrix4fv(glGetUniformLocation(prog_pbr, "uViewProj"), 1, GL_FALSE, vp.m);
             glUniform3f(glGetUniformLocation(prog_pbr, "uEyePos"), static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z));
             glUniform1ui(glGetUniformLocation(prog_pbr, "uSelectedPickId"), selected_pick_id);
             glBindVertexArray(mesh_vao);
             glDrawElements(GL_TRIANGLES, index_count, GL_UNSIGNED_INT, nullptr);
+            glDisable(GL_POLYGON_OFFSET_FILL);
 
-            // Analytical B-Rep Edges
+            // Analytical B-Rep Edges (strict depth test, zero bleed-through)
             glUseProgram(prog_edge);
             glUniformMatrix4fv(glGetUniformLocation(prog_edge, "uViewProj"), 1, GL_FALSE, vp.m);
             glUniform4f(glGetUniformLocation(prog_edge, "uColor"), 0.12f, 0.16f, 0.22f, 1.0f);
             glBindVertexArray(edge_vao);
             glDrawArrays(GL_LINES, 0, edge_vert_count);
 
-            // Responsive HUD rectangles driven by canonical C99 tcad_solve_hud_layout()
-            tcad_viewport_env_t env{};
-            env.width_px = dw; env.height_px = dh; env.dpi_x = 120; env.dpi_y = 120; env.font_scale = 1.0;
-            tcad_hud_query_t q{};
-            q.state = selected_pick_id ? 2 : 0;
-            q.selection_count = selected_pick_id ? 1 : 0;
-            q.primary_topo_kind = selected_pick_id ? 4 : 0;
-            tcad_hud_layout_t hud{};
-            if (tcad_solve_hud_layout(&env, &q, &hud) == 0) {
-                glDisable(GL_DEPTH_TEST);
-                glEnable(GL_BLEND);
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                if (hud.top_bar_visible) draw_hud_rect(hud.top_bar, 0.10f, 0.15f, 0.22f, 0.78f, dw, dh);
-                if (hud.context_bar_visible) draw_hud_rect(hud.context_bar, 0.10f, 0.35f, 0.62f, 0.85f, dw, dh);
-                if (hud.dimension_pill_visible) draw_hud_rect(hud.dimension_pill, 0.08f, 0.48f, 0.42f, 0.88f, dw, dh);
-                glDisable(GL_BLEND);
-            }
-
+            (void)draw_hud_rect;
             SDL_GL_SwapWindow(win);
         }
 

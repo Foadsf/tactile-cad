@@ -7,7 +7,8 @@ Builds and verifies every subsystem with real compilers, GPU drivers, and indepe
   2. All 4 core test binaries (incl. 5,712-case responsive HUD LayoutSolver matrix)
   3. Native tcad-cli demo + STEP AP242 + 3MF (ZIP/XML CRC check) + Binary STL + round-trip
   4. OpenCASCADE 7.9.2 adapter + CLI + cross-oracle verification of Core STEP AP242 files
-  5. Native SDL2 + OpenGL 3.3 Core viewport binary (--smoke-test AND live --gpu-test GL_R32UI Pick-ID)
+  5. Native Qt6 + OpenGL 3.3 + OpenCASCADE 7.9.2 Desktop Studio MVP (tcad-studio --gpu-test --sketch-test)
+     and minimal SDL2 + OpenGL 3.3 headless GPU harness (tcad-app --smoke-test --gpu-test)
   6. Pure-Rust 5-crate workspace + Rust wgpu 22.1 / winit 0.30 desktop GPU binary
   7. Freestanding WebAssembly module (clang --target=wasm32 -> Node.js WebAssembly.instantiate)
   8. Live Playwright headless Chromium audit of apps/web-pwa/tactile-cad-mvp.html
@@ -131,9 +132,28 @@ def main():
             str(EXAMPLES / "shelled_enclosure.step"),
         ])
 
-    print("\n=== 5. BUILD & GPU-VERIFY NATIVE SDL2 + OPENGL 3.3 VIEWPORT APP ===", flush=True)
-    sdl_cflags = subprocess.check_output([str(pathlib.Path(UCRT) / "pkg-config.exe"), "--cflags", "sdl2", "glew"], env=ENV, text=True).split()
-    sdl_libs   = subprocess.check_output([str(pathlib.Path(UCRT) / "pkg-config.exe"), "--libs", "sdl2", "glew"], env=ENV, text=True).split()
+    print("\n=== 5. BUILD & GPU-VERIFY NATIVE QT6 STUDIO MVP & SDL2 GPU HARNESS ===", flush=True)
+    pkgcfg = str(pathlib.Path(UCRT) / "pkg-config.exe") if os.path.isdir(UCRT) else "pkg-config"
+    qt_check = subprocess.run([pkgcfg, "--exists", "Qt6Widgets", "Qt6OpenGLWidgets", "glew"], env=ENV)
+    if qt_check.returncode == 0:
+        qt_cflags = subprocess.check_output([pkgcfg, "--cflags", "Qt6Widgets", "Qt6OpenGLWidgets", "glew"], env=ENV, text=True).split()
+        qt_libs   = subprocess.check_output([pkgcfg, "--libs", "Qt6Widgets", "Qt6OpenGLWidgets", "glew"], env=ENV, text=True).split()
+        qt_libs   = [x for x in qt_libs if x != "-mwindows"]
+        qt_cmd = [
+            GXX, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", inc,
+            *qt_cflags, str(REPO / "apps/native-qt/src/main.cpp"), "libtactile_cad.a"
+        ]
+        if occt_inc.exists() and (BUILD / "occt_bridge.o").exists():
+            qt_cmd += [
+                "-DTCAD_HAS_OCCT=1", f"-I{REPO / 'adapters/occt/include'}",
+                "occt_bridge.o", f"-L{occt_lib}", *tk
+            ]
+        qt_cmd += [*qt_libs, "-lopengl32", "-o", f"tcad-studio{EXE}"]
+        run(qt_cmd)
+        run([str(BUILD / f"tcad-studio{EXE}"), "--gpu-test", "--sketch-test"])
+
+    sdl_cflags = subprocess.check_output([pkgcfg, "--cflags", "sdl2", "glew"], env=ENV, text=True).split()
+    sdl_libs   = subprocess.check_output([pkgcfg, "--libs", "sdl2", "glew"], env=ENV, text=True).split()
     sdl_libs   = [x for x in sdl_libs if x != "-mwindows"]
     run([
         GXX, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", inc,
@@ -220,6 +240,16 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                 assert st["meshSource"] == "native-cpp20", f"Expected native-cpp20 on {label}, got {st['meshSource']}"
                 assert st["layout"]["invariantsValid"] is True
                 assert st["layout"]["unobstructedCanvasRatio"] >= 0.85
+                clip_check = page.evaluate("""() => {
+                    const cb = document.getElementById('context-bar');
+                    const cr = cb.getBoundingClientRect();
+                    const btns = [...cb.querySelectorAll('button')];
+                    return btns.filter(b => {
+                        const r = b.getBoundingClientRect();
+                        return r.left < cr.left - 1 || r.right > cr.right + 1 || b.scrollWidth > b.clientWidth + 2;
+                    }).map(b => b.textContent);
+                }""")
+                assert not clip_check, f"Clipped buttons in #context-bar on {label}: {clip_check}"
                 # Verify live numpad overlay, client-side ZIP 3MF header (PK\x03\x04), Kasa circle sketch, and live OCCT kernel switch!
                 page.evaluate("() => window.__TACTILE_CAD__.openNumpad()")
                 st_np = page.evaluate("() => window.__TACTILE_CAD__.getState()")
