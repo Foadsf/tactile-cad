@@ -1,0 +1,9 @@
+[package]
+name = "cad-solver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "2D Powell DogLeg geometric constraint solver with analytic Jacobians and DOF diagnostics"
+
+[dependencies]
+cad-math = { path = "../cad-math" }

@@ -1,0 +1,1767 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TactileCAD LayoutSolver - Canonical Responsive Matrix</title>
+<style>
+  :root {
+    --wb-bg: #0d1117;
+    --wb-panel: #161b22;
+    --wb-card: #1c222b;
+    --wb-border: rgba(230, 237, 243, 0.12);
+    --wb-text: #e6edf3;
+    --wb-muted: #8b949e;
+    --studio-bg: #f4f1ea;
+    --teal: #1b6b63;
+    --teal-bright: #2dd4bf;
+    --teal-soft: rgba(45, 212, 191, 0.14);
+    --copper: #b5651d;
+    --copper-bright: #e59044;
+    --copper-soft: rgba(229, 144, 68, 0.16);
+    --pass: #2ea043;
+    --pass-bg: rgba(46, 160, 67, 0.16);
+    --fail: #f85149;
+    --fail-bg: rgba(248, 81, 73, 0.16);
+    --font: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--wb-bg);
+    color: var(--wb-text);
+    font-family: var(--font);
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  /* Workbench Shell */
+  #workbench {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100dvh;
+  }
+
+  /* Top Header Bar */
+  #topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    background: var(--wb-panel);
+    border-bottom: 1px solid var(--wb-border);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-badge {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    background: var(--teal-bright);
+    box-shadow: 0 0 0 3px var(--teal-soft);
+  }
+
+  .brand-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    color: var(--wb-muted);
+    font-weight: 500;
+  }
+
+  .view-tabs {
+    display: flex;
+    background: var(--wb-bg);
+    border: 1px solid var(--wb-border);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 3px;
+  }
+
+  .tab-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--wb-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .tab-btn.active {
+    background: var(--teal);
+    color: #fff;
+  }
+
+  /* Telemetry Strip */
+  #telemetry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 16px;
+    background: #11161d;
+    border-bottom: 1px solid var(--wb-border);
+    flex-shrink: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  #telemetry::-webkit-scrollbar { display: none; }
+
+  .inv-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .inv-pill {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .inv-pill.pass {
+    background: var(--pass-bg);
+    color: #56d364;
+    border-color: rgba(46, 160, 67, 0.35);
+  }
+  .inv-pill.fail {
+    background: var(--fail-bg);
+    color: #ff7b72;
+    border-color: rgba(248, 81, 73, 0.45);
+  }
+
+  .metrics-group {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--wb-muted);
+  }
+
+  .metric-val {
+    color: var(--wb-text);
+    font-weight: 700;
+    font-family: var(--mono);
+  }
+
+  .mode-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--copper-soft);
+    color: var(--copper-bright);
+    border: 1px solid rgba(229, 144, 68, 0.35);
+    white-space: nowrap;
+  }
+
+  /* Main Split Body */
+  #mainBody {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* Left Control Panel */
+  #sidebar {
+    width: 310px;
+    flex-shrink: 0;
+    background: var(--wb-panel);
+    border-right: 1px solid var(--wb-border);
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .ctrl-section {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .ctrl-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--wb-muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  select {
+    width: 100%;
+    background: var(--wb-card);
+    color: var(--wb-text);
+    border: 1px solid var(--wb-border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .seg-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 5px;
+  }
+
+  .seg-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
+
+  .ctrl-btn {
+    appearance: none;
+    border: 1px solid var(--wb-border);
+    background: var(--wb-card);
+    color: var(--wb-text);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 7px 8px;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: center;
+    transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+
+  .ctrl-btn:hover {
+    border-color: rgba(45, 212, 191, 0.45);
+  }
+
+  .ctrl-btn.active {
+    background: var(--teal);
+    border-color: var(--teal-bright);
+    color: #fff;
+  }
+
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+  }
+
+  .slider-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--teal-bright);
+    cursor: pointer;
+  }
+
+  .slider-val {
+    min-width: 52px;
+    text-align: right;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--wb-text);
+    font-weight: 600;
+  }
+
+  .audit-btn {
+    appearance: none;
+    width: 100%;
+    border: 1px solid var(--teal-bright);
+    background: linear-gradient(135deg, #1b6b63, #134e48);
+    color: #fff;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 10px 12px;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: transform 0.1s, filter 0.15s;
+  }
+  .audit-btn:hover { filter: brightness(1.1); }
+  .audit-btn:active { transform: scale(0.98); }
+
+  #auditBox {
+    background: var(--wb-bg);
+    border: 1px solid var(--wb-border);
+    border-radius: 10px;
+    padding: 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--wb-muted);
+    display: none;
+  }
+  #auditBox.show { display: block; }
+
+  .hint-box {
+    background: rgba(45, 212, 191, 0.06);
+    border: 1px solid rgba(45, 212, 191, 0.22);
+    border-radius: 10px;
+    padding: 9px 10px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--wb-muted);
+  }
+  .hint-box strong { color: var(--teal-bright); }
+
+  /* Right Stage Area */
+  #stageWrap {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 45%, #171d26, #0b0e14);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #singleCanvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+  }
+  #singleCanvas:active { cursor: grabbing; }
+
+  /* 6-Up Matrix Wall */
+  #matrixWall {
+    display: none;
+    width: 100%;
+    height: 100%;
+    padding: 12px;
+    gap: 12px;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(2, 1fr);
+    overflow: auto;
+  }
+  #matrixWall.active { display: grid; }
+
+  .matrix-card {
+    background: var(--wb-panel);
+    border: 1px solid var(--wb-border);
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: 220px;
+  }
+
+  .matrix-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 10px;
+    background: #12171e;
+    border-bottom: 1px solid var(--wb-border);
+    font-size: 11px;
+    font-weight: 700;
+    gap: 6px;
+  }
+
+  .matrix-canvas-wrap {
+    flex: 1;
+    position: relative;
+    min-height: 0;
+  }
+
+  .matrix-canvas-wrap canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  @media (max-width: 960px) {
+    #mainBody { flex-direction: column; }
+    #sidebar {
+      width: 100%;
+      max-height: 36dvh;
+      border-right: none;
+      border-bottom: 1px solid var(--wb-border);
+    }
+    #matrixWall {
+      grid-template-columns: repeat(2, 1fr);
+      grid-template-rows: repeat(3, minmax(220px, 1fr));
+    }
+  }
+
+  @media (max-width: 600px) {
+    #matrixWall {
+      grid-template-columns: 1fr;
+      grid-template-rows: repeat(6, minmax(220px, 1fr));
+    }
+  }
+</style>
+</head>
+<body>
+<div id="workbench">
+  <!-- Top Header -->
+  <header id="topbar">
+    <div class="brand">
+      <div class="brand-badge"></div>
+      <div>
+        <div class="brand-title">TactileCAD LayoutSolver - Canonical Responsive Matrix</div>
+        <div class="brand-sub">Exact 1:1 Port of C++20 <code>tcad::solve_hud_layout</code> &amp; <code>verify_layout_invariants</code></div>
+      </div>
+    </div>
+    <div class="view-tabs">
+      <button class="tab-btn active" id="tabSingle">Single Device Inspector</button>
+      <button class="tab-btn" id="tabMatrix">6-Up Live Matrix Wall</button>
+    </div>
+  </header>
+
+  <!-- Live Invariant Telemetry Strip -->
+  <div id="telemetry">
+    <div class="inv-group" id="invPills"></div>
+    <div class="metrics-group tabular">
+      <span>Canvas: <span class="metric-val" id="mCanvas">91.2%</span></span>
+      <span>Min Btn: <span class="metric-val" id="mMinBtn">9.0 mm</span></span>
+      <span>Loupe: <span class="metric-val" id="mLoupe">-</span></span>
+      <span class="mode-badge" id="mMode">Standard</span>
+    </div>
+  </div>
+
+  <!-- Main Body -->
+  <div id="mainBody">
+    <!-- Left Control Panel -->
+    <aside id="sidebar">
+      <div class="ctrl-section">
+        <div class="ctrl-label">
+          <span>Hardware Preset (14 Devices)</span>
+          <span class="tabular" id="lblSpec">1206×2622 @ 460</span>
+        </div>
+        <select id="selDevice"></select>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label"><span>Custom Viewport Override</span></div>
+        <div class="slider-row">
+          <span style="width:24px;color:var(--wb-muted)">W</span>
+          <input type="range" id="rngW" min="320" max="5120" step="8">
+          <span class="slider-val tabular" id="valW">1206 px</span>
+        </div>
+        <div class="slider-row">
+          <span style="width:24px;color:var(--wb-muted)">H</span>
+          <input type="range" id="rngH" min="320" max="3000" step="8">
+          <span class="slider-val tabular" id="valH">2622 px</span>
+        </div>
+        <div class="slider-row">
+          <span style="width:24px;color:var(--wb-muted)">PPI</span>
+          <input type="range" id="rngDpi" min="96" max="520" step="1">
+          <span class="slider-val tabular" id="valDpi">460 ppi</span>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label"><span>CAD Interaction State (6)</span></div>
+        <div class="seg-grid" id="stateBtns"></div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label"><span>Input Modality &amp; Handedness</span></div>
+        <div class="seg-grid">
+          <button class="ctrl-btn active" data-mod="Finger">Finger (≥9.0mm)</button>
+          <button class="ctrl-btn" data-mod="ActiveStylus">Stylus (≥6.5mm)</button>
+        </div>
+        <div class="seg-grid">
+          <button class="ctrl-btn active" data-hand="Right">Right-Handed</button>
+          <button class="ctrl-btn" data-hand="Left">Left-Handed</button>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label"><span>Inspector Detent &amp; Font Scale</span></div>
+        <div class="seg-grid-3">
+          <button class="ctrl-btn active" data-detent="0">0 (Closed)</button>
+          <button class="ctrl-btn" data-detent="1">1 (Peek)</button>
+          <button class="ctrl-btn" data-detent="2">2 (Expand)</button>
+        </div>
+        <div class="slider-row">
+          <span style="color:var(--wb-muted)">Font</span>
+          <input type="range" id="rngFont" min="1.0" max="1.5" step="0.05" value="1.0">
+          <span class="slider-val tabular" id="valFont">1.00×</span>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <button class="audit-btn" id="btnAudit">▶ Run Full 5,712-Case Invariant Audit</button>
+        <div id="auditBox" class="tabular"></div>
+      </div>
+
+      <div class="hint-box">
+        <strong>Interactive Anchor:</strong> Drag the copper touch reticle directly inside the simulated screen-into corners, against the Dynamic Island notch, or across a foldable hinge-to watch the loupe, numpad, and dimension pill evade collisions in real time.
+      </div>
+    </aside>
+
+    <!-- Right Stage -->
+    <main id="stageWrap">
+      <canvas id="singleCanvas"></canvas>
+      <div id="matrixWall"></div>
+    </main>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ============================================================================
+   * 1. 14 CANONICAL HARDWARE DEVICE PRESETS
+   * ============================================================================ */
+  const DEVICES = [
+    { id: 'se_port',    name: '1. iPhone SE 4" Portrait',                  w: 640,  h: 1136, dpi: 326, insets: { top: 40,  right: 0,   bottom: 0,   left: 0   }, hinge: null },
+    { id: 'se_land',    name: '2. iPhone SE 4" Landscape',                 w: 1136, h: 640,  dpi: 326, insets: { top: 0,   right: 0,   bottom: 0,   left: 0   }, hinge: null },
+    { id: 'ip16_port',  name: '3. iPhone 16 Pro Portrait (Dynamic Island)',w: 1206, h: 2622, dpi: 460, insets: { top: 177, right: 0,   bottom: 102, left: 0   }, hinge: null },
+    { id: 'ip16_land',  name: '4. iPhone 16 Pro Short Landscape',          w: 2622, h: 1206, dpi: 460, insets: { top: 0,   right: 102, bottom: 63,  left: 177 }, hinge: null },
+    { id: 'xp_port',    name: '5. Xperia 21:9 Portrait',                   w: 1080, h: 2520, dpi: 449, insets: { top: 96,  right: 0,   bottom: 72,  left: 0   }, hinge: null },
+    { id: 'xp_land',    name: '6. Xperia 21:9 Short Landscape',            w: 2520, h: 1080, dpi: 449, insets: { top: 0,   right: 72,  bottom: 48,  left: 96  }, hinge: null },
+    { id: 'zf_cover',   name: '7. Galaxy Z Fold Cover 9:23 Narrow',        w: 968,  h: 2376, dpi: 410, insets: { top: 110, right: 0,   bottom: 68,  left: 0   }, hinge: null },
+    { id: 'zf_unfold',  name: '8. Galaxy Z Fold Unfolded (Vertical Hinge)',w: 1856, h: 2160, dpi: 374, insets: { top: 72,  right: 0,   bottom: 60,  left: 0   }, hinge: { x: 908, y: 0, w: 40, h: 2160 } },
+    { id: 'zflip_flex', name: '9. Galaxy Z Flip Flex (Horizontal Hinge)',  w: 1080, h: 2640, dpi: 425, insets: { top: 88,  right: 0,   bottom: 64,  left: 0   }, hinge: { x: 0, y: 1295, w: 1080, h: 50 } },
+    { id: 'ipad_slide', name: '10. iPadOS 1/3 Slide Over Split',           w: 640,  h: 2048, dpi: 264, insets: { top: 48,  right: 0,   bottom: 40,  left: 0   }, hinge: null },
+    { id: 'ipad_mini',  name: '11. iPad Mini 8.3" Landscape',              w: 2266, h: 1488, dpi: 326, insets: { top: 48,  right: 0,   bottom: 40,  left: 0   }, hinge: null },
+    { id: 'ipad_pro',   name: '12. iPad Pro 13" Portrait',                 w: 2064, h: 2752, dpi: 264, insets: { top: 48,  right: 0,   bottom: 40,  left: 0   }, hinge: null },
+    { id: 'tab_ultra',  name: '13. Galaxy Tab S10 Ultra 16:10',            w: 2960, h: 1848, dpi: 239, insets: { top: 40,  right: 0,   bottom: 36,  left: 0   }, hinge: null },
+    { id: 'ultrawide',  name: '14. Monitor 32:9 Super-Ultrawide',          w: 5120, h: 1440, dpi: 109, insets: { top: 0,   right: 0,   bottom: 48,  left: 0   }, hinge: null }
+  ];
+
+  const MATRIX_IDS = ['se_port', 'ip16_land', 'zf_cover', 'zf_unfold', 'zflip_flex', 'ultrawide'];
+
+  const CAD_STATES = [
+    'IdleNavigate',
+    'LoupePrecisionPick',
+    'EntitySelected',
+    'DirectManipulate',
+    'SketchActive',
+    'NumericEditOverlay'
+  ];
+
+  /* ============================================================================
+   * 2. EXACT 1:1 PORT OF C++20 `tcad::solve_hud_layout` & `verify_layout_invariants`
+   * ============================================================================ */
+  function rectArea(r) { return Math.max(0, r.w) * Math.max(0, r.h); }
+
+  function rectsOverlap(a, b, eps = 0.25) {
+    return (a.x + a.w - eps > b.x) && (b.x + b.w - eps > a.x) &&
+           (a.y + a.h - eps > b.y) && (b.y + b.h - eps > a.y);
+  }
+
+  function rectInside(inner, outer, eps = 0.5) {
+    return inner.x >= outer.x - eps &&
+           inner.y >= outer.y - eps &&
+           inner.x + inner.w <= outer.x + outer.w + eps &&
+           inner.y + inner.h <= outer.y + outer.h + eps;
+  }
+
+  function rectIntersectsCircle(r, cx, cy, rad, eps = 0.25) {
+    const closestX = Math.max(r.x, Math.min(cx, r.x + r.w));
+    const closestY = Math.max(r.y, Math.min(cy, r.y + r.h));
+    const dx = cx - closestX;
+    const dy = cy - closestY;
+    const effR = Math.max(0, rad - eps);
+    return (dx * dx + dy * dy) < effR * effR;
+  }
+
+  function clampRectToPane(r, pane) {
+    const w = Math.min(r.w, pane.w);
+    const h = Math.min(r.h, pane.h);
+    const x = Math.max(pane.x, Math.min(r.x, pane.x + pane.w - w));
+    const y = Math.max(pane.y, Math.min(r.y, pane.y + pane.h - h));
+    return { x, y, w, h };
+  }
+
+  /**
+   * Deterministic Constraint-Driven HUD Layout Solver (`tcad::solve_hud_layout`)
+   */
+  function solveHudLayout(env, state, anchorPx, inspectorDetent = 0) {
+    const pxMm = 0.5 * (env.dpi_x + env.dpi_y) / 25.4;
+    const minTargetMm = env.modality === 'Finger' ? 9.0 : 6.5;
+    const btnMm = Math.max(minTargetMm, (env.modality === 'Finger' ? 6.8 : 5.4) * env.font_scale);
+    const btnPx = btnMm * pxMm;
+    const minTargetPx = minTargetMm * pxMm;
+    const marginMm = env.ui_margin_mm ?? 1.5;
+    const marginPx = marginMm * pxMm;
+    const gapPx = Math.max(2, 1.0 * pxMm);
+    const occRadiusMm = env.modality === 'Finger' ? 5.5 : 1.5;
+    const occRadiusPx = occRadiusMm * pxMm;
+
+    // 1. Safe Area Rectangle
+    const safe = {
+      x: env.safe_insets.left,
+      y: env.safe_insets.top,
+      w: Math.max(1, env.width_px - env.safe_insets.left - env.safe_insets.right),
+      h: Math.max(1, env.height_px - env.safe_insets.top - env.safe_insets.bottom)
+    };
+    const safeWMm = safe.w / pxMm;
+    const safeHMm = safe.h / pxMm;
+    const safeAspect = safe.w / safe.h;
+
+    // 2. Hinge-Free Pane Partitioning & Ultrawide Clamping
+    let layoutMode = 'Standard';
+    let hingeType = 'none';
+    let dominantPane = { ...safe };
+    let auxiliaryPane = { ...safe };
+    let chromeBounds = { ...safe };
+    let panes = [safe];
+
+    if (env.fold_hinge_px) {
+      const h = env.fold_hinge_px;
+      if (h.h >= h.w) {
+        // Vertical Hinge (e.g., Z Fold Unfolded)
+        hingeType = 'vertical';
+        layoutMode = 'Vertical Hinge Split';
+        const leftPane = {
+          x: safe.x,
+          y: safe.y,
+          w: Math.max(1, h.x - safe.x),
+          h: safe.h
+        };
+        const rightX = Math.max(safe.x, h.x + h.w);
+        const rightPane = {
+          x: rightX,
+          y: safe.y,
+          w: Math.max(1, safe.x + safe.w - rightX),
+          h: safe.h
+        };
+        panes = [leftPane, rightPane];
+        if (env.handedness === 'Right') {
+          dominantPane = rightPane;
+          auxiliaryPane = leftPane;
+        } else {
+          dominantPane = leftPane;
+          auxiliaryPane = rightPane;
+        }
+        chromeBounds = { ...dominantPane };
+      } else {
+        // Horizontal Hinge (e.g., Z Flip Flex Mode)
+        hingeType = 'horizontal';
+        layoutMode = 'Flex Mode (Horiz Hinge)';
+        const topPane = {
+          x: safe.x,
+          y: safe.y,
+          w: safe.w,
+          h: Math.max(1, h.y - safe.y)
+        };
+        const botY = Math.max(safe.y, h.y + h.h);
+        const botPane = {
+          x: safe.x,
+          y: botY,
+          w: safe.w,
+          h: Math.max(1, safe.y + safe.h - botY)
+        };
+        panes = [topPane, botPane];
+        dominantPane = botPane;
+        auxiliaryPane = topPane;
+        chromeBounds = { ...botPane };
+      }
+    } else if (safeAspect > 2.2 && safeWMm > 220) {
+      // Ultrawide ergonomic span clamping
+      layoutMode = 'Ultrawide Clamped';
+      const spanW = Math.min(safe.w, Math.max(210 * pxMm, safe.h * 2.0));
+      chromeBounds = {
+        x: safe.x + (safe.w - spanW) * 0.5,
+        y: safe.y,
+        w: spanW,
+        h: safe.h
+      };
+      dominantPane = { ...chromeBounds };
+      auxiliaryPane = { ...chromeBounds };
+    }
+
+    // 3. Short Landscape Side-Rail Mode
+    const isShortLandscape = (hingeType === 'none') && (safeHMm < 72 && safeAspect > 1.35);
+    if (isShortLandscape) {
+      layoutMode = 'Short Landscape Rails';
+    }
+
+    const totalViewportArea = env.width_px * env.height_px;
+    const widgets = []; // { id, kind, rect, interactive, buttonCount, minBtnMm, label, meta }
+    const placedRects = [];
+
+    const addWidget = (w) => {
+      widgets.push(w);
+      placedRects.push(w.rect);
+    };
+
+    // Helper: check if rect is collision-free against placedRects, hinge, and optional occlusion
+    const isFree = (r, pane, checkOcc = false) => {
+      if (!rectInside(r, pane, 0.25)) return false;
+      if (env.fold_hinge_px && rectsOverlap(r, env.fold_hinge_px, 0.1)) return false;
+      for (const p of placedRects) {
+        if (rectsOverlap(r, p, 0.25)) return false;
+      }
+      if (checkOcc && rectIntersectsCircle(r, anchorPx.x, anchorPx.y, occRadiusPx, 0.25)) return false;
+      return true;
+    };
+
+    // DirectManipulate auto-hides TopMinimalBar, ContextActionBar, InspectorSheet
+    const showChrome = (state !== 'DirectManipulate');
+
+    // 4. TopMinimalBar & ContextActionBar Placement
+    if (showChrome) {
+      const wantTopBtns = 4; // Undo, Redo, Snap, Inspector
+      const wantCtxBtns = state === 'SketchActive' ? 5 : (state === 'EntitySelected' ? 5 : 4);
+
+      if (isShortLandscape) {
+        // Vertical rails on left & right margins
+        const railW = btnPx;
+        const maxRailH = Math.max(btnPx, chromeBounds.h - 2 * marginPx);
+        const maxAreaAllowed = 0.145 * totalViewportArea;
+        const maxBtnsBySpan = Math.max(1, Math.floor((maxRailH + gapPx) / (btnPx + gapPx)));
+
+        // TopMinimalBar on non-dominant side
+        const topCount = Math.min(wantTopBtns, maxBtnsBySpan, Math.max(1, Math.floor((maxAreaAllowed * 0.45) / (railW * btnPx))));
+        const topH = topCount * btnPx + (topCount - 1) * gapPx;
+        const topX = env.handedness === 'Right'
+          ? chromeBounds.x + marginPx
+          : chromeBounds.x + chromeBounds.w - marginPx - railW;
+        const topY = chromeBounds.y + (chromeBounds.h - topH) * 0.5;
+        addWidget({
+          id: 'TopMinimalBar',
+          kind: 'bar',
+          vertical: true,
+          rect: { x: topX, y: topY, w: railW, h: topH },
+          interactive: true,
+          buttonCount: topCount,
+          overflowed: topCount < wantTopBtns,
+          minBtnMm: btnPx / pxMm,
+          label: 'Top Rail'
+        });
+
+        // ContextActionBar on dominant side
+        const remArea = Math.max(railW * btnPx, maxAreaAllowed - rectArea(placedRects[0]));
+        const ctxCount = Math.min(wantCtxBtns, maxBtnsBySpan, Math.max(1, Math.floor(remArea / (railW * btnPx))));
+        const ctxH = ctxCount * btnPx + (ctxCount - 1) * gapPx;
+        const ctxX = env.handedness === 'Right'
+          ? chromeBounds.x + chromeBounds.w - marginPx - railW
+          : chromeBounds.x + marginPx;
+        const ctxY = chromeBounds.y + (chromeBounds.h - ctxH) * 0.5;
+        addWidget({
+          id: 'ContextActionBar',
+          kind: 'bar',
+          vertical: true,
+          rect: { x: ctxX, y: ctxY, w: railW, h: ctxH },
+          interactive: true,
+          buttonCount: ctxCount,
+          overflowed: ctxCount < wantCtxBtns,
+          minBtnMm: btnPx / pxMm,
+          label: state === 'SketchActive' ? 'Sketch Rail' : 'Context Rail'
+        });
+      } else {
+        // Horizontal bars inside chromeBounds (or botPane in Flex Mode)
+        const barH = btnPx;
+        const availW = Math.max(btnPx, chromeBounds.w - 2 * marginPx);
+        const maxBtnsBySpan = Math.max(1, Math.floor((availW + gapPx) / (btnPx + gapPx)));
+        // Viewport Supremacy Budget: <= 14.5% of total viewport area in IdleNavigate
+        const budgetArea = 0.145 * totalViewportArea;
+        const maxTotalBtnsByArea = Math.max(2, Math.floor(budgetArea / (btnPx * barH)));
+
+        const topCount = Math.min(wantTopBtns, maxBtnsBySpan, Math.max(1, Math.floor(maxTotalBtnsByArea * 0.45)));
+        const topW = topCount * btnPx + (topCount - 1) * gapPx;
+        const topX = hingeType === 'vertical'
+          ? auxiliaryPane.x + marginPx
+          : chromeBounds.x + marginPx;
+        const topY = hingeType === 'vertical'
+          ? auxiliaryPane.y + marginPx
+          : chromeBounds.y + marginPx;
+
+        // Clamp topW to its pane
+        const topPane = hingeType === 'vertical' ? auxiliaryPane : chromeBounds;
+        const finalTopCount = Math.min(topCount, Math.max(1, Math.floor(((topPane.w - 2 * marginPx) + gapPx) / (btnPx + gapPx))));
+        const finalTopW = finalTopCount * btnPx + (finalTopCount - 1) * gapPx;
+
+        addWidget({
+          id: 'TopMinimalBar',
+          kind: 'bar',
+          vertical: false,
+          rect: { x: topX, y: topY, w: finalTopW, h: barH },
+          interactive: true,
+          buttonCount: finalTopCount,
+          overflowed: finalTopCount < wantTopBtns,
+          minBtnMm: btnPx / pxMm,
+          label: 'Top Bar'
+        });
+
+        // ContextActionBar at bottom of dominantPane / chromeBounds
+        const remArea = Math.max(btnPx * barH, budgetArea - rectArea(placedRects[0]));
+        const ctxPane = dominantPane;
+        const ctxSpanBtns = Math.max(1, Math.floor(((ctxPane.w - 2 * marginPx) + gapPx) / (btnPx + gapPx)));
+        const ctxAreaBtns = Math.max(1, Math.floor(remArea / (btnPx * barH)));
+        const ctxCount = Math.min(wantCtxBtns, ctxSpanBtns, ctxAreaBtns);
+        const ctxW = ctxCount * btnPx + (ctxCount - 1) * gapPx;
+        const ctxX = ctxPane.x + (ctxPane.w - ctxW) * 0.5;
+        const ctxY = ctxPane.y + ctxPane.h - marginPx - barH;
+
+        const ctxRect = { x: ctxX, y: ctxY, w: ctxW, h: barH };
+        if (!rectsOverlap(ctxRect, placedRects[0], 0.25)) {
+          addWidget({
+            id: 'ContextActionBar',
+            kind: 'bar',
+            vertical: false,
+            rect: ctxRect,
+            interactive: true,
+            buttonCount: ctxCount,
+            overflowed: ctxCount < wantCtxBtns,
+            minBtnMm: btnPx / pxMm,
+            label: state === 'SketchActive' ? 'Sketch Bar' : 'Context Bar'
+          });
+        }
+      }
+    }
+
+    // 5. Optional Inspector Sheet (Detent 1 = Peek, Detent 2 = Expanded)
+    if (showChrome && inspectorDetent > 0 && state !== 'NumericEditOverlay' && state !== 'LoupePrecisionPick') {
+      const sheetPane = hingeType === 'vertical' ? auxiliaryPane : dominantPane;
+      const frac = inspectorDetent === 1 ? 0.28 : 0.52;
+      if (isShortLandscape) {
+        const sw = Math.min(sheetPane.w * 0.34, 92 * pxMm);
+        const sh = Math.max(btnPx * 2, sheetPane.h - 2 * marginPx);
+        const sx = env.handedness === 'Right'
+          ? placedRects[0].x + placedRects[0].w + marginPx
+          : placedRects[0].x - marginPx - sw;
+        const sy = sheetPane.y + marginPx;
+        const r = { x: sx, y: sy, w: sw, h: sh };
+        if (isFree(r, sheetPane, false)) {
+          addWidget({ id: 'InspectorSheet', kind: 'sheet', rect: r, interactive: false, buttonCount: 0, minBtnMm: btnMm, label: 'Inspector' });
+        }
+      } else {
+        const ctxBar = widgets.find(w => w.id === 'ContextActionBar');
+        const topBar = widgets.find(w => w.id === 'TopMinimalBar');
+        const bottomLimit = (ctxBar && rectInside(ctxBar.rect, sheetPane, 1)) ? ctxBar.rect.y - marginPx : sheetPane.y + sheetPane.h - marginPx;
+        const topLimit = (topBar && rectInside(topBar.rect, sheetPane, 1)) ? topBar.rect.y + topBar.rect.h + marginPx : sheetPane.y + marginPx;
+        const maxH = Math.max(0, bottomLimit - topLimit);
+        const sh = Math.min(maxH, sheetPane.h * frac);
+        if (sh >= btnPx * 1.4) {
+          const sw = Math.min(sheetPane.w - 2 * marginPx, 110 * pxMm);
+          const r = {
+            x: sheetPane.x + (sheetPane.w - sw) * 0.5,
+            y: bottomLimit - sh,
+            w: sw,
+            h: sh
+          };
+          if (isFree(r, sheetPane, false)) {
+            addWidget({ id: 'InspectorSheet', kind: 'sheet', rect: r, interactive: false, buttonCount: 0, minBtnMm: btnMm, label: 'Inspector' });
+          }
+        }
+      }
+    }
+
+    // 6. State-Specific Floating Overlays
+    let numpadMode = null;
+    let loupeClearanceMm = null;
+
+    if (state === 'NumericEditOverlay') {
+      // Place CadExpressionNumpad FIRST, switching 4x4 <-> 6x3 automatically
+      const domPane = dominantPane;
+      const domWMm = domPane.w / pxMm;
+      const domHMm = domPane.h / pxMm;
+      const use6x3 = (domHMm < 62 && domWMm >= 60) || isShortLandscape;
+      const cols = use6x3 ? 6 : 4;
+      const rows = use6x3 ? 3 : 4;
+      numpadMode = use6x3 ? '6x3' : '4x4';
+
+      const keyGap = Math.max(2, 0.8 * pxMm);
+      const pad = Math.max(4, 1.5 * pxMm);
+      const headerH = Math.max(btnPx * 0.75, 7.5 * pxMm);
+      // Key size strictly >= minTargetPx
+      const keyW = Math.max(minTargetPx, Math.min(btnPx, (domPane.w - 2 * marginPx - 2 * pad - (cols - 1) * keyGap) / cols));
+      const keyH = Math.max(minTargetPx, Math.min(btnPx, (domPane.h - 2 * marginPx - 2 * pad - headerH - (rows - 1) * keyGap) / rows));
+      const npW = cols * keyW + (cols - 1) * keyGap + 2 * pad;
+      const npH = rows * keyH + (rows - 1) * keyGap + 2 * pad + headerH;
+
+      // Candidate positions across dominantPane then auxiliaryPane
+      const tryPanes = hingeType !== 'none' ? [dominantPane, auxiliaryPane] : [chromeBounds];
+      let placedNp = null;
+      for (const pane of tryPanes) {
+        const candidates = [
+          // Anchored near dominant bottom-center
+          { x: pane.x + (pane.w - npW) * 0.5, y: pane.y + pane.h - marginPx - btnPx - marginPx - npH },
+          // Anchored near anchor right/left
+          { x: anchorPx.x + occRadiusPx + marginPx, y: anchorPx.y - npH * 0.5 },
+          { x: anchorPx.x - occRadiusPx - marginPx - npW, y: anchorPx.y - npH * 0.5 },
+          // Center of pane
+          { x: pane.x + (pane.w - npW) * 0.5, y: pane.y + (pane.h - npH) * 0.5 },
+          // Top-right / top-left
+          { x: pane.x + pane.w - marginPx - npW, y: pane.y + marginPx },
+          { x: pane.x + marginPx, y: pane.y + marginPx }
+        ];
+        for (const c of candidates) {
+          const cl = clampRectToPane({ x: c.x, y: c.y, w: npW, h: npH }, pane);
+          if (isFree(cl, pane, true)) { placedNp = cl; break; }
+        }
+        if (placedNp) break;
+        // Relax occlusion check if pane is extremely tight
+        for (const c of candidates) {
+          const cl = clampRectToPane({ x: c.x, y: c.y, w: npW, h: npH }, pane);
+          if (isFree(cl, pane, false)) { placedNp = cl; break; }
+        }
+        if (placedNp) break;
+      }
+
+      if (placedNp) {
+        addWidget({
+          id: 'CadExpressionNumpad',
+          kind: 'numpad',
+          rect: placedNp,
+          interactive: true,
+          buttonCount: cols * rows,
+          minBtnMm: Math.min(keyW, keyH) / pxMm,
+          label: `Numpad ${numpadMode}`,
+          meta: { cols, rows, keyW, keyH, keyGap, pad, headerH }
+        });
+      }
+
+      // Place DimensionPill collision-free nearby
+      placeDimensionPill(anchorPx, btnPx, pxMm, marginPx, occRadiusPx, panes, isFree, addWidget);
+    } else if (state === 'EntitySelected' || state === 'DirectManipulate') {
+      placeDimensionPill(anchorPx, btnPx, pxMm, marginPx, occRadiusPx, panes, isFree, addWidget);
+    } else if (state === 'LoupePrecisionPick') {
+      // 2.5x Magnifying Loupe with >= 22.0 mm center-to-finger clearance
+      const loupeDiamMm = Math.min(26.0, Math.max(18.0, Math.min(safeWMm, safeHMm) * 0.28));
+      const loupeDiamPx = loupeDiamMm * pxMm;
+      const loupeRadPx = loupeDiamPx * 0.5;
+      const minClearancePx = 22.0 * pxMm;
+      const desiredDistPx = Math.max(minClearancePx + 1.0 * pxMm, loupeRadPx + occRadiusPx + 4.0 * pxMm);
+
+      // Angle sweep: straight above (-90deg) -> upper non-dominant -> side -> below (+90deg)
+      const nonDomSign = env.handedness === 'Right' ? -1 : 1;
+      const anglesDeg = [
+        -90, -90 + nonDomSign * 22, -90 - nonDomSign * 22,
+        -90 + nonDomSign * 45, -90 - nonDomSign * 45,
+        -90 + nonDomSign * 70, -90 - nonDomSign * 70,
+        nonDomSign > 0 ? 0 : 180, nonDomSign > 0 ? 180 : 0,
+        90 + nonDomSign * 45, 90 - nonDomSign * 45, 90
+      ];
+
+      // Determine preferred pane containing anchor, then fallback to other pane
+      const orderedPanes = panes.slice().sort((a, b) => {
+        const inA = anchorPx.x >= a.x && anchorPx.x <= a.x + a.w && anchorPx.y >= a.y && anchorPx.y <= a.y + a.h;
+        const inB = anchorPx.x >= b.x && anchorPx.x <= b.x + b.w && anchorPx.y >= b.y && anchorPx.y <= b.y + b.h;
+        return (inB ? 1 : 0) - (inA ? 1 : 0);
+      });
+
+      let placedLoupe = null;
+      const distMults = [1.0, 1.15, 1.35, 1.6];
+      outer:
+      for (const pane of orderedPanes) {
+        for (const mult of distMults) {
+          const dist = desiredDistPx * mult;
+          for (const deg of anglesDeg) {
+            const rad = deg * Math.PI / 180;
+            const cx = anchorPx.x + Math.cos(rad) * dist;
+            const cy = anchorPx.y + Math.sin(rad) * dist;
+            const r = { x: cx - loupeRadPx, y: cy - loupeRadPx, w: loupeDiamPx, h: loupeDiamPx };
+            const actualDist = Math.hypot(cx - anchorPx.x, cy - anchorPx.y);
+            if (actualDist >= minClearancePx - 0.5 && isFree(r, pane, true)) {
+              placedLoupe = { rect: r, cx, cy, distMm: actualDist / pxMm };
+              break outer;
+            }
+          }
+        }
+      }
+
+      // Deterministic grid fallback inside any pane if anchor is wedged in a tiny corner
+      if (!placedLoupe) {
+        for (const pane of orderedPanes) {
+          const step = Math.max(8, loupeDiamPx * 0.25);
+          for (let y = pane.y + marginPx; y + loupeDiamPx <= pane.y + pane.h - marginPx + 0.5; y += step) {
+            for (let x = pane.x + marginPx; x + loupeDiamPx <= pane.x + pane.w - marginPx + 0.5; x += step) {
+              const cx = x + loupeRadPx, cy = y + loupeRadPx;
+              const actualDist = Math.hypot(cx - anchorPx.x, cy - anchorPx.y);
+              const r = { x, y, w: loupeDiamPx, h: loupeDiamPx };
+              if (actualDist >= minClearancePx - 0.5 && isFree(r, pane, true)) {
+                placedLoupe = { rect: r, cx, cy, distMm: actualDist / pxMm };
+                break;
+              }
+            }
+            if (placedLoupe) break;
+          }
+          if (placedLoupe) break;
+        }
+      }
+
+      if (placedLoupe) {
+        loupeClearanceMm = placedLoupe.distMm;
+        addWidget({
+          id: 'MagnifyingLoupe',
+          kind: 'loupe',
+          rect: placedLoupe.rect,
+          interactive: false,
+          buttonCount: 0,
+          minBtnMm: minTargetMm,
+          label: '2.5× Loupe',
+          meta: { cx: placedLoupe.cx, cy: placedLoupe.cy, r: loupeRadPx }
+        });
+      }
+    }
+
+    // Compute unobstructed canvas ratio
+    let hudArea = 0;
+    for (const w of widgets) hudArea += rectArea(w.rect);
+    const unobstructedCanvasRatio = Math.max(0, 1.0 - hudArea / totalViewportArea);
+
+    return {
+      env,
+      state,
+      safe,
+      panes,
+      dominantPane,
+      auxiliaryPane,
+      chromeBounds,
+      widgets,
+      anchorPx,
+      occRadiusPx,
+      pxMm,
+      minTargetMm,
+      btnMm,
+      layoutMode: numpadMode ? `${layoutMode} · Numpad ${numpadMode}` : layoutMode,
+      unobstructedCanvasRatio,
+      loupeClearanceMm
+    };
+  }
+
+  function placeDimensionPill(anchorPx, btnPx, pxMm, marginPx, occRadiusPx, panes, isFree, addWidget) {
+    const pillW = Math.max(btnPx * 2.4, 24 * pxMm);
+    const pillH = Math.max(btnPx, 9.0 * pxMm);
+    const off = occRadiusPx + marginPx + 4 * pxMm;
+
+    const candidates = [
+      { x: anchorPx.x - pillW * 0.5, y: anchorPx.y - off - pillH },
+      { x: anchorPx.x + off, y: anchorPx.y - pillH * 0.5 },
+      { x: anchorPx.x - off - pillW, y: anchorPx.y - pillH * 0.5 },
+      { x: anchorPx.x - pillW * 0.5, y: anchorPx.y + off }
+    ];
+
+    for (const pane of panes) {
+      for (const c of candidates) {
+        const cl = clampRectToPane({ x: c.x, y: c.y, w: pillW, h: pillH }, pane);
+        if (isFree(cl, pane, true)) {
+          addWidget({
+            id: 'DimensionPill',
+            kind: 'pill',
+            rect: cl,
+            interactive: true,
+            buttonCount: 1,
+            minBtnMm: pillH / pxMm,
+            label: '+14.0 mm'
+          });
+          return;
+        }
+      }
+    }
+    // Fallback grid scan
+    for (const pane of panes) {
+      const step = Math.max(10, pillH * 0.6);
+      for (let y = pane.y + marginPx; y + pillH <= pane.y + pane.h - marginPx + 0.5; y += step) {
+        for (let x = pane.x + marginPx; x + pillW <= pane.x + pane.w - marginPx + 0.5; x += step) {
+          const r = { x, y, w: pillW, h: pillH };
+          if (isFree(r, pane, true)) {
+            addWidget({
+              id: 'DimensionPill',
+              kind: 'pill',
+              rect: r,
+              interactive: true,
+              buttonCount: 1,
+              minBtnMm: pillH / pxMm,
+              label: '+14.0 mm'
+            });
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Exact 7-Invariant Mathematical Verifier (`tcad::verify_layout_invariants`)
+   */
+  function verifyLayoutInvariants(layout) {
+    const res = {
+      SAFE_AREA: true,
+      ZERO_OVERLAP: true,
+      HINGE_CLEAR: true,
+      OCCLUSION_CLEAR: true,
+      TARGET_MM: true,
+      CANVAS_RATIO: true,
+      LOUPE_22MM: true,
+      minBtnMm: Infinity
+    };
+
+    const { widgets, safe, env, anchorPx, occRadiusPx, minTargetMm, state, unobstructedCanvasRatio, loupeClearanceMm } = layout;
+
+    for (let i = 0; i < widgets.length; i++) {
+      const w = widgets[i];
+      if (!rectInside(w.rect, safe, 0.75)) res.SAFE_AREA = false;
+      if (env.fold_hinge_px && rectsOverlap(w.rect, env.fold_hinge_px, 0.25)) res.HINGE_CLEAR = false;
+      if (w.interactive) {
+        res.minBtnMm = Math.min(res.minBtnMm, w.minBtnMm);
+        if (w.minBtnMm < minTargetMm - 0.05) res.TARGET_MM = false;
+      }
+      if ((w.kind === 'loupe' || w.kind === 'pill') && rectIntersectsCircle(w.rect, anchorPx.x, anchorPx.y, occRadiusPx, 0.5)) {
+        res.OCCLUSION_CLEAR = false;
+      }
+      for (let j = i + 1; j < widgets.length; j++) {
+        if (rectsOverlap(w.rect, widgets[j].rect, 0.5)) res.ZERO_OVERLAP = false;
+      }
+    }
+
+    if (state === 'IdleNavigate' && !widgets.some(w => w.id === 'InspectorSheet')) {
+      if (unobstructedCanvasRatio < 0.85 - 1e-4) res.CANVAS_RATIO = false;
+    } else if (state === 'DirectManipulate') {
+      if (unobstructedCanvasRatio < 0.90 - 1e-4) res.CANVAS_RATIO = false;
+    }
+
+    if (state === 'LoupePrecisionPick') {
+      if (loupeClearanceMm === null || loupeClearanceMm < 22.0 - 0.15) res.LOUPE_22MM = false;
+    }
+
+    if (!Number.isFinite(res.minBtnMm)) res.minBtnMm = minTargetMm;
+    res.allPass = res.SAFE_AREA && res.ZERO_OVERLAP && res.HINGE_CLEAR && res.OCCLUSION_CLEAR && res.TARGET_MM && res.CANVAS_RATIO && res.LOUPE_22MM;
+    return res;
+  }
+
+  /* ============================================================================
+   * 3. 3D ROTATING FILLETED L-BRACKET RENDERER (Canvas2D Studio Projection)
+   * ============================================================================ */
+  function buildLBracketMesh() {
+    // Concave L-bracket extruded in Z
+    const profile = [
+      [-14, -10], [14, -10], [14, -2], [-4, -2], [-4, 12], [-14, 12]
+    ];
+    const h = 10;
+    const faces = [];
+    const edges = [];
+
+    // Bottom & Top faces (split into 2 convex quads for clean painter's sort)
+    const q1 = [[-14,-10], [14,-10], [14,-2], [-14,-2]];
+    const q2 = [[-14,-2], [-4,-2], [-4,12], [-14,12]];
+    for (const q of [q1, q2]) {
+      faces.push({ pts: q.map(([x,y]) => [x, y, h/2]), n: [0, 0, 1] });
+      faces.push({ pts: q.slice().reverse().map(([x,y]) => [x, y, -h/2]), n: [0, 0, -1] });
+    }
+    // Side walls
+    for (let i = 0; i < profile.length; i++) {
+      const [x0, y0] = profile[i];
+      const [x1, y1] = profile[(i + 1) % profile.length];
+      const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
+      const nx = dy / len, ny = -dx / len;
+      faces.push({
+        pts: [[x0, y0, -h/2], [x1, y1, -h/2], [x1, y1, h/2], [x0, y0, h/2]],
+        n: [nx, ny, 0]
+      });
+      edges.push([[x0, y0, h/2], [x1, y1, h/2]]);
+      edges.push([[x0, y0, -h/2], [x1, y1, -h/2]]);
+      edges.push([[x0, y0, -h/2], [x0, y0, h/2]]);
+    }
+    return { faces, edges };
+  }
+
+  const L_BRACKET = buildLBracketMesh();
+
+  function drawStudio3D(ctx, rect, angle, isSelected) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rect.x, rect.y, rect.w, rect.h);
+    ctx.clip();
+
+    // Warm Studio Light background
+    const grad = ctx.createRadialGradient(
+      rect.x + rect.w * 0.5, rect.y + rect.h * 0.45, 10,
+      rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, Math.max(rect.w, rect.h) * 0.7
+    );
+    grad.addColorStop(0, '#f7f5ef');
+    grad.addColorStop(1, '#e8e3d8');
+    ctx.fillStyle = grad;
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+
+    // Subtle Metric Grid
+    const cx = rect.x + rect.w * 0.5;
+    const cy = rect.y + rect.h * 0.52;
+    const scale = Math.min(rect.w, rect.h) * 0.017;
+    const ca = Math.cos(angle), sa = Math.sin(angle);
+    const pitch = 0.62, cp = Math.cos(pitch), sp = Math.sin(pitch);
+
+    const proj = (x, y, z) => {
+      const rx = x * ca - y * sa;
+      const ry = x * sa + y * ca;
+      const py = ry * cp - z * sp;
+      const pz = ry * sp + z * cp;
+      const persp = 95 / (95 - pz);
+      return { x: cx + rx * scale * persp, y: cy - py * scale * persp, z: pz };
+    };
+
+    ctx.strokeStyle = 'rgba(28, 33, 38, 0.07)';
+    ctx.lineWidth = 1;
+    for (let g = -30; g <= 30; g += 10) {
+      const a = proj(g, -30, -5), b = proj(g, 30, -5);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      const c = proj(-30, g, -5), d = proj(30, g, -5);
+      ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.stroke();
+    }
+
+    // Painter's sort faces
+    const lightDir = [0.5, 0.6, 0.8];
+    const lLen = Math.hypot(...lightDir);
+    const lx = lightDir[0]/lLen, ly = lightDir[1]/lLen, lz = lightDir[2]/lLen;
+
+    const sortedFaces = L_BRACKET.faces.map(f => {
+      const p2 = f.pts.map(([x,y,z]) => proj(x,y,z));
+      const avgZ = p2.reduce((s, p) => s + p.z, 0) / p2.length;
+      // Rotate normal
+      const nx = f.n[0] * ca - f.n[1] * sa;
+      const ny = f.n[0] * sa + f.n[1] * ca;
+      const nz = f.n[2];
+      const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
+      return { p2, avgZ, diff, isTop: f.n[2] > 0.5 };
+    }).sort((a, b) => a.avgZ - b.avgZ);
+
+    for (const f of sortedFaces) {
+      const shade = Math.round(165 + f.diff * 62);
+      if (isSelected && f.isTop) {
+        ctx.fillStyle = `rgb(${Math.round(27 + f.diff * 35)}, ${Math.round(107 + f.diff * 55)}, ${Math.round(99 + f.diff * 50)})`;
+      } else {
+        ctx.fillStyle = `rgb(${shade}, ${shade + 2}, ${shade + 3})`;
+      }
+      ctx.beginPath();
+      f.p2.forEach((p, idx) => idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(20, 24, 28, 0.42)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /* ============================================================================
+   * 4. SIMULATED DEVICE & HUD RENDERER
+   * ============================================================================ */
+  function renderDeviceSimulation(canvas, layout, inv, angle, showOverlayLabels = true) {
+    const dpr = window.devicePixelRatio || 1;
+    const cw = canvas.clientWidth, ch = canvas.clientHeight;
+    if (cw <= 0 || ch <= 0) return null;
+    if (canvas.width !== Math.floor(cw * dpr) || canvas.height !== Math.floor(ch * dpr)) {
+      canvas.width = Math.floor(cw * dpr);
+      canvas.height = Math.floor(ch * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+
+    const env = layout.env;
+    const pad = showOverlayLabels ? 24 : 10;
+    const scale = Math.min((cw - pad * 2) / env.width_px, (ch - pad * 2) / env.height_px);
+    const devW = env.width_px * scale;
+    const devH = env.height_px * scale;
+    const ox = (cw - devW) * 0.5;
+    const oy = (ch - devH) * 0.5;
+
+    const toS = (r) => ({ x: ox + r.x * scale, y: oy + r.y * scale, w: r.w * scale, h: r.h * scale });
+
+    // Device outer bezel shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.55)';
+    ctx.shadowBlur = 24;
+    ctx.fillStyle = '#090c10';
+    roundRect(ctx, ox - 4, oy - 4, devW + 8, devH + 8, 12);
+    ctx.fill();
+    ctx.restore();
+
+    // 1. Full-bleed 3D CAD Viewport
+    drawStudio3D(ctx, { x: ox, y: oy, w: devW, h: devH }, angle, layout.state === 'EntitySelected' || layout.state === 'DirectManipulate');
+
+    // 2. Darkened Safe-Area Insets (Notch / Dynamic Island / Gesture Bar)
+    ctx.fillStyle = 'rgba(13, 17, 23, 0.32)';
+    const ins = env.safe_insets;
+    if (ins.top > 0) ctx.fillRect(ox, oy, devW, ins.top * scale);
+    if (ins.bottom > 0) ctx.fillRect(ox, oy + devH - ins.bottom * scale, devW, ins.bottom * scale);
+    if (ins.left > 0) ctx.fillRect(ox, oy, ins.left * scale, devH);
+    if (ins.right > 0) ctx.fillRect(ox + devW - ins.right * scale, oy, ins.right * scale, devH);
+
+    // 3. Striped Foldable Hinge Dead-Zone
+    if (env.fold_hinge_px) {
+      const hr = toS(env.fold_hinge_px);
+      ctx.save();
+      ctx.fillStyle = 'rgba(181, 101, 29, 0.28)';
+      ctx.fillRect(hr.x, hr.y, hr.w, hr.h);
+      ctx.strokeStyle = 'rgba(181, 101, 29, 0.75)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(hr.x, hr.y, hr.w, hr.h);
+      ctx.restore();
+    }
+
+    // 4. Ultrawide Clamped Working Span guide
+    if (layout.layoutMode.startsWith('Ultrawide')) {
+      const cb = toS(layout.chromeBounds);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(27, 107, 99, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
+      ctx.restore();
+    }
+
+    // 5. Render Solved HUD Widgets
+    for (const w of layout.widgets) {
+      const r = toS(w.rect);
+      ctx.save();
+      if (w.kind === 'bar') {
+        ctx.fillStyle = 'rgba(252, 250, 246, 0.88)';
+        ctx.strokeStyle = 'rgba(27, 107, 99, 0.45)';
+        ctx.lineWidth = 1.2;
+        roundRect(ctx, r.x, r.y, r.w, r.h, Math.min(r.w, r.h) * 0.45);
+        ctx.fill();
+        ctx.stroke();
+
+        // Draw individual button cells
+        const n = w.buttonCount;
+        for (let i = 0; i < n; i++) {
+          const bx = w.vertical ? r.x + 2 : r.x + (i / n) * r.w + 2;
+          const by = w.vertical ? r.y + (i / n) * r.h + 2 : r.y + 2;
+          const bw = w.vertical ? r.w - 4 : (r.w / n) - 4;
+          const bh = w.vertical ? (r.h / n) - 4 : r.h - 4;
+          ctx.fillStyle = (i === 0 && w.id === 'ContextActionBar') ? '#1b6b63' : 'rgba(27, 107, 99, 0.14)';
+          roundRect(ctx, bx, by, Math.max(2, bw), Math.max(2, bh), 4);
+          ctx.fill();
+          if (w.overflowed && i === n - 1 && Math.min(bw, bh) > 8) {
+            ctx.fillStyle = '#1c2126';
+            ctx.font = `700 ${Math.max(8, Math.min(11, bh * 0.55))}px sans-serif`;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText('···', bx + bw * 0.5, by + bh * 0.5);
+          }
+        }
+      } else if (w.kind === 'sheet') {
+        ctx.fillStyle = 'rgba(252, 250, 246, 0.92)';
+        ctx.strokeStyle = 'rgba(28, 33, 38, 0.25)';
+        ctx.lineWidth = 1;
+        roundRect(ctx, r.x, r.y, r.w, r.h, 8);
+        ctx.fill(); ctx.stroke();
+        if (r.h > 18) {
+          ctx.fillStyle = '#5c6570';
+          ctx.font = '700 9px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('INSPECTOR', r.x + r.w * 0.5, r.y + 12);
+        }
+      } else if (w.kind === 'pill') {
+        ctx.fillStyle = 'rgba(252, 250, 246, 0.95)';
+        ctx.strokeStyle = '#1b6b63';
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, r.x, r.y, r.w, r.h, r.h * 0.5);
+        ctx.fill(); ctx.stroke();
+        if (r.h > 9) {
+          ctx.fillStyle = '#1c2126';
+          ctx.font = `700 ${Math.max(8, Math.min(12, r.h * 0.52))}px monospace`;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(w.label, r.x + r.w * 0.5, r.y + r.h * 0.52);
+        }
+      } else if (w.kind === 'numpad') {
+        ctx.fillStyle = 'rgba(252, 250, 246, 0.95)';
+        ctx.strokeStyle = '#1b6b63';
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, r.x, r.y, r.w, r.h, 8);
+        ctx.fill(); ctx.stroke();
+
+        const { cols, rows, keyW, keyH, keyGap, pad: npPad, headerH } = w.meta;
+        const startX = r.x + npPad * scale;
+        const startY = r.y + (npPad + headerH) * scale;
+        const kw = keyW * scale, kh = keyH * scale, kg = keyGap * scale;
+        for (let rr = 0; rr < rows; rr++) {
+          for (let cc = 0; cc < cols; cc++) {
+            const kx = startX + cc * (kw + kg);
+            const ky = startY + rr * (kh + kg);
+            const isOk = rr === rows - 1 && cc === cols - 1;
+            ctx.fillStyle = isOk ? '#1b6b63' : 'rgba(28, 33, 38, 0.09)';
+            roundRect(ctx, kx, ky, Math.max(2, kw), Math.max(2, kh), 3);
+            ctx.fill();
+          }
+        }
+      } else if (w.kind === 'loupe') {
+        const lcx = ox + w.meta.cx * scale;
+        const lcy = oy + w.meta.cy * scale;
+        const lr = w.meta.r * scale;
+        const ax = ox + layout.anchorPx.x * scale;
+        const ay = oy + layout.anchorPx.y * scale;
+
+        // Clearance vector line
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = '#b5651d';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(lcx, lcy); ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Loupe lens
+        ctx.fillStyle = 'rgba(252, 250, 246, 0.94)';
+        ctx.strokeStyle = '#1b6b63';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(lcx, lcy, lr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+        // Crosshair
+        ctx.strokeStyle = '#b5651d';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(lcx - lr * 0.45, lcy); ctx.lineTo(lcx + lr * 0.45, lcy);
+        ctx.moveTo(lcx, lcy - lr * 0.45); ctx.lineTo(lcx, lcy + lr * 0.45);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 6. Draggable Touch / Selection Anchor + Fingertip Occlusion Disc
+    const ax = ox + layout.anchorPx.x * scale;
+    const ay = oy + layout.anchorPx.y * scale;
+    const occR = layout.occRadiusPx * scale;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(181, 101, 29, 0.22)';
+    ctx.strokeStyle = '#b5651d';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(ax, ay, Math.max(4, occR), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#b5651d';
+    ctx.beginPath(); ctx.arc(ax, ay, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    return { ox, oy, scale, devW, devH };
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    const rr = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  /* ============================================================================
+   * 5. WORKBENCH STATE, UI WIRING & 5,712-CASE EXHAUSTIVE INVARIANT AUDIT
+   * ============================================================================ */
+  const wb = {
+    viewMode: 'single', // 'single' | 'matrix'
+    deviceIdx: 2,       // iPhone 16 Pro Portrait
+    customW: 1206,
+    customH: 2622,
+    customDpi: 460,
+    state: 'LoupePrecisionPick',
+    modality: 'Finger',
+    handedness: 'Right',
+    inspectorDetent: 0,
+    fontScale: 1.0,
+    anchorNorm: { x: 0.52, y: 0.22 }, // Normalized inside device [0..1]
+    angle: 0.5,
+    lastTransform: null,
+    draggingAnchor: false
+  };
+
+  function currentEnv() {
+    const d = DEVICES[wb.deviceIdx];
+    const scaleX = wb.customW / d.w;
+    const scaleY = wb.customH / d.h;
+    return {
+      width_px: wb.customW,
+      height_px: wb.customH,
+      dpi_x: wb.customDpi,
+      dpi_y: wb.customDpi,
+      safe_insets: {
+        top: Math.round(d.insets.top * scaleY),
+        right: Math.round(d.insets.right * scaleX),
+        bottom: Math.round(d.insets.bottom * scaleY),
+        left: Math.round(d.insets.left * scaleX)
+      },
+      fold_hinge_px: d.hinge ? {
+        x: Math.round(d.hinge.x * scaleX),
+        y: Math.round(d.hinge.y * scaleY),
+        w: Math.round(d.hinge.w * scaleX),
+        h: Math.round(d.hinge.h * scaleY)
+      } : null,
+      modality: wb.modality,
+      handedness: wb.handedness,
+      font_scale: wb.fontScale,
+      ui_margin_mm: 1.5
+    };
+  }
+
+  function envFromDevice(d) {
+    return {
+      width_px: d.w,
+      height_px: d.h,
+      dpi_x: d.dpi,
+      dpi_y: d.dpi,
+      safe_insets: { ...d.insets },
+      fold_hinge_px: d.hinge ? { ...d.hinge } : null,
+      modality: wb.modality,
+      handedness: wb.handedness,
+      font_scale: wb.fontScale,
+      ui_margin_mm: 1.5
+    };
+  }
+
+  // Populate device selector
+  const selDevice = document.getElementById('selDevice');
+  DEVICES.forEach((d, idx) => {
+    const opt = document.createElement('option');
+    opt.value = idx;
+    opt.textContent = d.name;
+    selDevice.appendChild(opt);
+  });
+  selDevice.value = wb.deviceIdx;
+
+  function syncSlidersFromDevice() {
+    const d = DEVICES[wb.deviceIdx];
+    wb.customW = d.w; wb.customH = d.h; wb.customDpi = d.dpi;
+    document.getElementById('rngW').value = d.w;
+    document.getElementById('rngH').value = d.h;
+    document.getElementById('rngDpi').value = d.dpi;
+    updateSliderLabels();
+  }
+
+  function updateSliderLabels() {
+    document.getElementById('valW').textContent = `${wb.customW} px`;
+    document.getElementById('valH').textContent = `${wb.customH} px`;
+    document.getElementById('valDpi').textContent = `${wb.customDpi} ppi`;
+    document.getElementById('lblSpec').textContent = `${wb.customW}×${wb.customH} @ ${wb.customDpi}`;
+    document.getElementById('valFont').textContent = `${wb.fontScale.toFixed(2)}×`;
+  }
+
+  selDevice.onchange = () => { wb.deviceIdx = Number(selDevice.value); syncSlidersFromDevice(); };
+  document.getElementById('rngW').oninput = (e) => { wb.customW = Number(e.target.value); updateSliderLabels(); };
+  document.getElementById('rngH').oninput = (e) => { wb.customH = Number(e.target.value); updateSliderLabels(); };
+  document.getElementById('rngDpi').oninput = (e) => { wb.customDpi = Number(e.target.value); updateSliderLabels(); };
+  document.getElementById('rngFont').oninput = (e) => { wb.fontScale = Number(e.target.value); updateSliderLabels(); };
+
+  // Populate 6 CAD state buttons
+  const stateBtns = document.getElementById('stateBtns');
+  CAD_STATES.forEach(st => {
+    const b = document.createElement('button');
+    b.className = 'ctrl-btn' + (st === wb.state ? ' active' : '');
+    b.textContent = st.replace('PrecisionPick', '').replace('Overlay', '');
+    b.onclick = () => {
+      wb.state = st;
+      stateBtns.querySelectorAll('.ctrl-btn').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+    };
+    stateBtns.appendChild(b);
+  });
+
+  document.querySelectorAll('[data-mod]').forEach(b => {
+    b.onclick = () => {
+      wb.modality = b.dataset.mod;
+      document.querySelectorAll('[data-mod]').forEach(x => x.classList.toggle('active', x === b));
+    };
+  });
+  document.querySelectorAll('[data-hand]').forEach(b => {
+    b.onclick = () => {
+      wb.handedness = b.dataset.hand;
+      document.querySelectorAll('[data-hand]').forEach(x => x.classList.toggle('active', x === b));
+    };
+  });
+  document.querySelectorAll('[data-detent]').forEach(b => {
+    b.onclick = () => {
+      wb.inspectorDetent = Number(b.dataset.detent);
+      document.querySelectorAll('[data-detent]').forEach(x => x.classList.toggle('active', x === b));
+    };
+  });
+
+  // View Mode Switch
+  const singleCanvas = document.getElementById('singleCanvas');
+  const matrixWall = document.getElementById('matrixWall');
+  const matrixEntries = [];
+
+  MATRIX_IDS.forEach(id => {
+    const dev = DEVICES.find(d => d.id === id);
+    const card = document.createElement('div');
+    card.className = 'matrix-card';
+    card.innerHTML = `
+      <div class="matrix-head">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${dev.name.replace(/^\d+\.\s*/, '')}</span>
+        <span class="inv-pill pass tabular">PASS</span>
+      </div>
+      <div class="matrix-canvas-wrap"><canvas></canvas></div>
+    `;
+    matrixWall.appendChild(card);
+    matrixEntries.push({
+      dev,
+      badge: card.querySelector('.inv-pill'),
+      canvas: card.querySelector('canvas')
+    });
+  });
+
+  document.getElementById('tabSingle').onclick = () => {
+    wb.viewMode = 'single';
+    document.getElementById('tabSingle').classList.add('active');
+    document.getElementById('tabMatrix').classList.remove('active');
+    singleCanvas.style.display = 'block';
+    matrixWall.classList.remove('active');
+  };
+  document.getElementById('tabMatrix').onclick = () => {
+    wb.viewMode = 'matrix';
+    document.getElementById('tabMatrix').classList.add('active');
+    document.getElementById('tabSingle').classList.remove('active');
+    singleCanvas.style.display = 'none';
+    matrixWall.classList.add('active');
+  };
+
+  // Draggable Touch Anchor on Single Device Canvas
+  function updateAnchorFromPointer(e) {
+    if (!wb.lastTransform) return;
+    const rect = singleCanvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const { ox, oy, devW, devH } = wb.lastTransform;
+    wb.anchorNorm.x = Math.max(0.02, Math.min(0.98, (px - ox) / devW));
+    wb.anchorNorm.y = Math.max(0.02, Math.min(0.98, (py - oy) / devH));
+  }
+  singleCanvas.addEventListener('pointerdown', (e) => {
+    singleCanvas.setPointerCapture(e.pointerId);
+    wb.draggingAnchor = true;
+    updateAnchorFromPointer(e);
+  });
+  singleCanvas.addEventListener('pointermove', (e) => {
+    if (wb.draggingAnchor) updateAnchorFromPointer(e);
+  });
+  singleCanvas.addEventListener('pointerup', () => { wb.draggingAnchor = false; });
+
+  // Full 5,712-Case Exhaustive Invariant Audit
+  // 14 devices × 6 states × 2 modalities × 2 handedness × 17 canonical stress-test anchors = 5,712 cases
+  document.getElementById('btnAudit').onclick = () => {
+    const t0 = performance.now();
+    const anchors = [
+      [0.50, 0.50], [0.05, 0.05], [0.95, 0.05], [0.05, 0.95], [0.95, 0.95],
+      [0.50, 0.06], [0.50, 0.94], [0.06, 0.50], [0.94, 0.50],
+      [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75],
+      [0.48, 0.50], [0.52, 0.50], [0.50, 0.48], [0.50, 0.52]
+    ];
+    let total = 0, passed = 0;
+    let worstCanvas = 1.0, worstBtnMm = Infinity, worstLoupeMm = Infinity;
+
+    for (const d of DEVICES) {
+      for (const st of CAD_STATES) {
+        for (const mod of ['Finger', 'ActiveStylus']) {
+          for (const hand of ['Right', 'Left']) {
+            const env = {
+              width_px: d.w, height_px: d.h, dpi_x: d.dpi, dpi_y: d.dpi,
+              safe_insets: d.insets, fold_hinge_px: d.hinge,
+              modality: mod, handedness: hand, font_scale: wb.fontScale, ui_margin_mm: 1.5
+            };
+            for (const [ax, ay] of anchors) {
+              total++;
+              const layout = solveHudLayout(env, st, { x: d.w * ax, y: d.h * ay }, 0);
+              const inv = verifyLayoutInvariants(layout);
+              if (inv.allPass) passed++;
+              if (st === 'IdleNavigate') worstCanvas = Math.min(worstCanvas, layout.unobstructedCanvasRatio);
+              worstBtnMm = Math.min(worstBtnMm, inv.minBtnMm);
+              if (st === 'LoupePrecisionPick' && layout.loupeClearanceMm !== null) {
+                worstLoupeMm = Math.min(worstLoupeMm, layout.loupeClearanceMm);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const dt = (performance.now() - t0).toFixed(1);
+    const box = document.getElementById('auditBox');
+    box.classList.add('show');
+    const ok = passed === total;
+    box.innerHTML = `
+      <div style="color:${ok ? '#56d364' : '#ff7b72'};font-weight:700">${ok ? '✓ ALL INVARIANTS PASSED' : '✗ FAILURES DETECTED'}: ${passed} / ${total}</div>
+      <div>Worst Idle Canvas: <b>${(worstCanvas * 100).toFixed(1)}%</b> (≥ 85.0%)</div>
+      <div>Worst Button Size: <b>${worstBtnMm.toFixed(2)} mm</b></div>
+      <div>Worst Loupe Clear: <b>${worstLoupeMm.toFixed(2)} mm</b> (≥ 22.0 mm)</div>
+      <div>Runtime: <b>${dt} ms</b></div>
+    `;
+  };
+
+  // Telemetry Update
+  const INV_KEYS = ['SAFE_AREA', 'ZERO_OVERLAP', 'HINGE_CLEAR', 'OCCLUSION_CLEAR', 'TARGET_MM', 'CANVAS_RATIO', 'LOUPE_22MM'];
+  const invPillsEl = document.getElementById('invPills');
+  INV_KEYS.forEach(k => {
+    const s = document.createElement('span');
+    s.className = 'inv-pill pass';
+    s.dataset.inv = k;
+    s.textContent = k;
+    invPillsEl.appendChild(s);
+  });
+
+  function updateTelemetry(layout, inv) {
+    INV_KEYS.forEach(k => {
+      const el = invPillsEl.querySelector(`[data-inv="${k}"]`);
+      el.className = 'inv-pill ' + (inv[k] ? 'pass' : 'fail');
+      el.textContent = `${inv[k] ? '✓' : '✗'} ${k}`;
+    });
+    document.getElementById('mCanvas').textContent = `${(layout.unobstructedCanvasRatio * 100).toFixed(1)}%`;
+    document.getElementById('mMinBtn').textContent = `${inv.minBtnMm.toFixed(1)} mm`;
+    document.getElementById('mLoupe').textContent = layout.loupeClearanceMm !== null ? `${layout.loupeClearanceMm.toFixed(1)} mm` : '-';
+    document.getElementById('mMode').textContent = layout.layoutMode;
+  }
+
+  // Main Animation Loop
+  function tick() {
+    wb.angle += 0.008;
+    const env = currentEnv();
+    const anchorPx = { x: env.width_px * wb.anchorNorm.x, y: env.height_px * wb.anchorNorm.y };
+    const layout = solveHudLayout(env, wb.state, anchorPx, wb.inspectorDetent);
+    const inv = verifyLayoutInvariants(layout);
+    updateTelemetry(layout, inv);
+
+    if (wb.viewMode === 'single') {
+      wb.lastTransform = renderDeviceSimulation(singleCanvas, layout, inv, wb.angle, true);
+    } else {
+      for (const entry of matrixEntries) {
+        const mEnv = envFromDevice(entry.dev);
+        const mAnchor = { x: mEnv.width_px * wb.anchorNorm.x, y: mEnv.height_px * wb.anchorNorm.y };
+        const mLayout = solveHudLayout(mEnv, wb.state, mAnchor, wb.inspectorDetent);
+        const mInv = verifyLayoutInvariants(mLayout);
+        entry.badge.className = 'inv-pill tabular ' + (mInv.allPass ? 'pass' : 'fail');
+        entry.badge.textContent = `${mInv.allPass ? 'PASS' : 'FAIL'} · ${(mLayout.unobstructedCanvasRatio * 100).toFixed(0)}%`;
+        renderDeviceSimulation(entry.canvas, mLayout, mInv, wb.angle, false);
+      }
+    }
+
+    requestAnimationFrame(tick);
+  }
+
+  syncSlidersFromDevice();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

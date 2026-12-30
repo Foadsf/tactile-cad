@@ -1,0 +1,9 @@
+{
+  "name": "TactileCAD - Touch-First B-Rep CAD",
+  "short_name": "TactileCAD",
+  "start_url": "./tactile-cad-mvp.html",
+  "display": "standalone",
+  "background_color": "#11161d",
+  "theme_color": "#123a63",
+  "description": "Vendor-agnostic FLOSS touch- and stylus-first parametric B-Rep CAD with deterministic responsive HUD layout and STEP AP242 / 3MF / STL export."
+}

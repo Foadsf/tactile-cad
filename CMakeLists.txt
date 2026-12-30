@@ -1,0 +1,68 @@
+cmake_minimum_required(VERSION 3.20)
+project(tactile_cad VERSION 0.3.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+option(TCAD_WITH_OCCT "Build opt-in LGPL-2.1 OpenCASCADE adapter and CLI" OFF)
+option(TCAD_WITH_NATIVE_APP "Build native SDL2 + OpenGL 3.3 desktop viewport app" OFF)
+
+# 1. Core MIT/Apache-2.0 Static Library & C99 ABI
+add_library(tactile_cad STATIC core/src/c_api.cpp)
+target_include_directories(tactile_cad PUBLIC core/include)
+if(MSVC)
+    target_compile_options(tactile_cad PRIVATE /W4 /WX)
+else()
+    target_compile_options(tactile_cad PRIVATE -Wall -Wextra -Werror -Wpedantic)
+endif()
+
+add_executable(tcad-cli core/src/tcad_cli.cpp)
+target_link_libraries(tcad-cli PRIVATE tactile_cad)
+
+# 2. Core Verification Test Suite
+enable_testing()
+add_executable(test_canonical core/tests/test_canonical.cpp)
+target_link_libraries(test_canonical PRIVATE tactile_cad)
+add_test(NAME canonical_cpp20 COMMAND test_canonical)
+
+add_executable(test_layout_matrix core/tests/test_layout_matrix.cpp)
+target_link_libraries(test_layout_matrix PRIVATE tactile_cad)
+add_test(NAME responsive_layout_matrix COMMAND test_layout_matrix)
+
+add_executable(test_mvp core/tests/test_mvp.cpp)
+target_link_libraries(test_mvp PRIVATE tactile_cad)
+add_test(NAME mvp_end_to_end COMMAND test_mvp)
+
+add_executable(test_c99_consumer core/tests/test_c99_consumer.c)
+target_link_libraries(test_c99_consumer PRIVATE tactile_cad m)
+add_test(NAME c99_ffi_abi COMMAND test_c99_consumer)
+
+# 3. Opt-in OpenCASCADE 7.9+/8.x Adapter (LGPL-2.1-only WITH OCCT-exception-1.0)
+if(TCAD_WITH_OCCT)
+    find_package(OpenCASCADE REQUIRED)
+    add_library(tactile_cad_occt STATIC adapters/occt/src/occt_bridge.cpp)
+    target_include_directories(tactile_cad_occt PUBLIC adapters/occt/include ${OpenCASCADE_INCLUDE_DIR})
+    target_link_libraries(tactile_cad_occt PUBLIC
+        TKDESTEP TKXSBase TKFillet TKOffset TKBO TKBool TKPrim TKMesh
+        TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel
+    )
+
+    add_executable(tcad-occt-cli adapters/occt/src/tcad_occt_cli.cpp)
+    target_link_libraries(tcad-occt-cli PRIVATE tactile_cad_occt)
+
+    add_executable(test_occt_bridge adapters/occt/tests/test_occt_bridge.cpp)
+    target_link_libraries(test_occt_bridge PRIVATE tactile_cad_occt)
+    add_test(NAME occt_bridge COMMAND test_occt_bridge)
+endif()
+
+# 4. Opt-in Native SDL2 + OpenGL 3.3 Desktop Viewport App
+if(TCAD_WITH_NATIVE_APP)
+    find_package(SDL2 REQUIRED)
+    find_package(GLEW REQUIRED)
+    find_package(OpenGL REQUIRED)
+    add_executable(tcad-app apps/native-gl/src/main.cpp)
+    target_link_libraries(tcad-app PRIVATE tactile_cad SDL2::SDL2 GLEW::GLEW OpenGL::GL)
+    add_test(NAME native_gl_smoke COMMAND tcad-app --smoke-test)
+endif()

@@ -1,0 +1,9 @@
+[package]
+name = "cad-brep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Analytic B-Rep solid modeler (Plane + Cylinder surfaces), fillets, bores, persistent TopoKey naming, and STEP AP242 export"
+
+[dependencies]
+cad-math = { path = "../cad-math" }

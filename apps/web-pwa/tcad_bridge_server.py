@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""
+TactileCAD Local Native Bridge Server (Zero-Dependency Python stdlib).
+
+Serves apps/web-pwa/ locally AND exposes REST JSON endpoints backed by the
+real compiled C++20 DCEL core (tcad-cli) and opt-in OpenCASCADE 7.9.2 binary
+(tcad-occt-cli), enabling real B-Rep rebuilds, OCCT 3D booleans/fillets,
+STEP AP242 validation, 3MF/STL export, and C++20 LayoutSolver queries
+directly from any phone, tablet, or desktop browser.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.server
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import urllib.parse
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+WEB_DIR = pathlib.Path(__file__).resolve().parent
+BUILD_DIR = REPO_ROOT / "build"
+
+
+def find_exe(name: str) -> pathlib.Path | None:
+    for cand in [BUILD_DIR / f"{name}.exe", BUILD_DIR / name, REPO_ROOT / "core" / f"{name}.exe", REPO_ROOT / "core" / name]:
+        if cand.exists():
+            return cand
+    return None
+
+
+def make_env() -> dict[str, str]:
+    env = os.environ.copy()
+    ucrt = r"C:\msys64\ucrt64\bin"
+    if os.path.isdir(ucrt) and ucrt not in env.get("PATH", ""):
+        env["PATH"] = ucrt + os.pathsep + env.get("PATH", "")
+    return env
+
+
+class TactileHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(WEB_DIR), **kwargs)
+
+    def _send_json(self, code: int, payload: dict):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/health":
+            cli = find_exe("tcad-cli")
+            occt = find_exe("tcad-occt-cli")
+            return self._send_json(200, {
+                "ok": True,
+                "tcad_cli": str(cli) if cli else None,
+                "tcad_occt_cli": str(occt) if occt else None,
+            })
+        if parsed.path == "/":
+            self.path = "/tactile-cad-mvp.html"
+        return super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception as ex:
+            return self._send_json(400, {"ok": False, "error": f"Invalid JSON: {ex}"})
+
+        if parsed.path == "/api/build":
+            cli = find_exe("tcad-cli")
+            if not cli:
+                return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})
+            tcad_json = body.get("tcad_json")
+            if not isinstance(tcad_json, str):
+                tcad_json = json.dumps(body.get("project", body), indent=2)
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                in_f = tdp / "part.tcad"
+                mesh_f = tdp / "mesh.json"
+                step_f = tdp / "part.step"
+                in_f.write_text(tcad_json, encoding="utf-8")
+                p = subprocess.run(
+                    [str(cli), "build", str(in_f), "--mesh-json", str(mesh_f), "--step", str(step_f)],
+                    env=make_env(), capture_output=True, text=True, timeout=30
+                )
+                if p.returncode != 0:
+                    return self._send_json(422, {"ok": False, "stdout": p.stdout, "stderr": p.stderr})
+                mesh = json.loads(mesh_f.read_text(encoding="utf-8"))
+                step_txt = step_f.read_text(encoding="utf-8")
+                return self._send_json(200, {"ok": True, "mesh": mesh, "step": step_txt, "log": p.stdout})
+
+        if parsed.path == "/api/layout":
+            cli = find_exe("tcad-cli")
+            if not cli:
+                return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})
+            cmd = [
+                str(cli), "layout-solve",
+                "--w", str(body.get("width_px", 390)),
+                "--h", str(body.get("height_px", 844)),
+                "--dpi", str(body.get("dpi", 160)),
+                "--state", str(body.get("state", 0)),
+                "--detent", str(body.get("detent", 0)),
+                "--modality", str(body.get("modality", 0)),
+                "--hand", str(body.get("handedness", 0)),
+                "--font", str(body.get("font_scale", 1.0)),
+                "--sel-count", str(body.get("selection_count", 0)),
+                "--topo", str(body.get("primary_topo_kind", 0)),
+            ]
+            p = subprocess.run(cmd, env=make_env(), capture_output=True, text=True, timeout=10)
+            if p.returncode != 0:
+                return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
+            return self._send_json(200, {"ok": True, "layout": json.loads(p.stdout)})
+
+        if parsed.path == "/api/occt/build":
+            occt = find_exe("tcad-occt-cli")
+            if not occt:
+                return self._send_json(503, {"ok": False, "error": "tcad-occt-cli binary not built"})
+            kind = body.get("kind", "housing")
+            if kind not in ("housing", "shell", "flange"):
+                return self._send_json(400, {"ok": False, "error": "kind must be housing|shell|flange"})
+            with tempfile.TemporaryDirectory() as td:
+                step_f = pathlib.Path(td) / f"{kind}.step"
+                cmd = [str(occt), kind, "--step", str(step_f)]
+                for k in ("w", "d", "h", "fillet", "pocket", "hole", "wall", "rim-fillet"):
+                    if k in body:
+                        cmd += [f"--{k}", str(body[k])]
+                p = subprocess.run(cmd, env=make_env(), capture_output=True, text=True, timeout=30)
+                if p.returncode != 0:
+                    return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
+                json_line = next((ln.strip() for ln in reversed(p.stdout.splitlines()) if ln.strip().startswith("{")), "")
+                if not json_line:
+                    return self._send_json(500, {"ok": False, "error": "No JSON report from tcad-occt-cli", "stdout": p.stdout})
+                return self._send_json(200, {
+                    "ok": True,
+                    "report": json.loads(json_line),
+                    "step": step_f.read_text(encoding="utf-8"),
+                })
+
+        return self._send_json(404, {"ok": False, "error": f"Unknown route: {parsed.path}"})
+
+
+def main():
+    ap = argparse.ArgumentParser(description="TactileCAD local PWA + native C++20/OCCT bridge server")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    args = ap.parse_args()
+    srv = http.server.ThreadingHTTPServer((args.host, args.port), TactileHandler)
+    print(f"TactileCAD Bridge serving http://{args.host}:{args.port}/ (Ctrl+C to stop)", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

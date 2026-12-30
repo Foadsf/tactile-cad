@@ -1,0 +1,17 @@
+[package]
+name = "tactile-cad-desktop"
+version = "0.3.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Cross-platform winit + wgpu interactive desktop shell for TactileCAD"
+
+[dependencies]
+cad-math = { path = "../../crates/cad-math" }
+cad-solver = { path = "../../crates/cad-solver" }
+cad-brep = { path = "../../crates/cad-brep" }
+cad-input = { path = "../../crates/cad-input" }
+cad-doc = { path = "../../crates/cad-doc" }
+cad-render = { path = "../../crates/cad-render" }
+wgpu = "22"
+winit = "0.30"
+pollster = "0.3"

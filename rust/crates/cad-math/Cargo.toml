@@ -1,0 +1,6 @@
+[package]
+name = "cad-math"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Exact f64 geometry primitives, camera transforms, quaternions, and dense linear solvers"

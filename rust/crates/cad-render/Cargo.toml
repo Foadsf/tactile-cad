@@ -1,0 +1,12 @@
+[package]
+name = "cad-render"
+version = "0.3.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Hardware-agnostic wgpu (Vulkan/Metal/DX12/WebGPU) CAD renderer with PBR, analytical edges, infinite grid, and R32Uint GPU picking"
+
+[dependencies]
+cad-math = { path = "../cad-math" }
+cad-brep = { path = "../cad-brep" }
+wgpu = "22"
+bytemuck = { version = "1.18", features = ["derive"] }

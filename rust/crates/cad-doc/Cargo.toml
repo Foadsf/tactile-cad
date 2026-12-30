@@ -1,0 +1,11 @@
+[package]
+name = "cad-doc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Event-sourced parametric OpLog, direct manipulation bridge, and lock-free snapshot engine"
+
+[dependencies]
+cad-math = { path = "../cad-math" }
+cad-solver = { path = "../cad-solver" }
+cad-brep = { path = "../cad-brep" }

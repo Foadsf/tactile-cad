@@ -1,0 +1,34 @@
+name: TactileCAD CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cpp20-core-ubsan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run C++20/C99 core + 5712-case layout matrix + MVP tests (UBSan)
+        run: |
+          mkdir -p build
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wpedantic -fsanitize=undefined -fno-sanitize-recover=all -D_GLIBCXX_DEBUG -Icore/include -c core/src/c_api.cpp -o build/c_api.o
+          ar rcs build/libtactile_cad.a build/c_api.o
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wpedantic -fsanitize=undefined -fno-sanitize-recover=all -D_GLIBCXX_DEBUG -Icore/include core/src/tcad_cli.cpp build/libtactile_cad.a -o build/tcad-cli
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wpedantic -fsanitize=undefined -fno-sanitize-recover=all -D_GLIBCXX_DEBUG -Icore/include core/tests/test_canonical.cpp build/libtactile_cad.a -o build/test_canonical
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wpedantic -fsanitize=undefined -fno-sanitize-recover=all -D_GLIBCXX_DEBUG -Icore/include core/tests/test_layout_matrix.cpp build/libtactile_cad.a -o build/test_layout_matrix
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wpedantic -fsanitize=undefined -fno-sanitize-recover=all -D_GLIBCXX_DEBUG -Icore/include core/tests/test_mvp.cpp build/libtactile_cad.a -o build/test_mvp
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Wpedantic -fsanitize=undefined -fno-sanitize-recover=all -Icore/include core/tests/test_c99_consumer.c build/libtactile_cad.a -lstdc++ -lm -o build/test_c99_consumer
+          ./build/test_canonical
+          ./build/test_layout_matrix
+          ./build/test_mvp
+          ./build/test_c99_consumer
+
+  rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run zero-dependency pure-Rust workspace tests
+        working-directory: rust
+        run: cargo test --workspace --offline

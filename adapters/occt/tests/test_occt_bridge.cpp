@@ -1,0 +1,91 @@
+#include "tcad_occt.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+#define REQUIRE(cond) do { if (!(cond)) { std::cerr << "OCCT TEST FAIL [" << __FILE__ << ":" << __LINE__ << "]: " #cond << "\n"; std::exit(1); } } while (0)
+
+int main(int argc, char** argv) {
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 1. OCCT 3D Housing: Box(80x50x18) + 4x R6 3D Fillets - Blind Pocket(32x26x8) - 2x R4 Bores + R3.5x5 Standoff Pin
+    {
+        tcad_occt_report_t rep{};
+        tcad_occt_mesh_t mesh{};
+        const char* step_path = "occt_sensor_housing.step";
+        REQUIRE(tcad_occt_build_housing(80.0, 50.0, 18.0, 6.0, 8.0, 4.0, 0.05, step_path, &rep, &mesh) == 0);
+        REQUIRE(rep.valid == 1 && rep.shape_valid_analyzer == 1 && rep.solid_count == 1);
+
+        // Exact closed-form volume:
+        // Base with R=6 fillets: (80*50 - (4-pi)*36)*18
+        // Minus pocket (32*26*8) - 2*(pi*16*18) + pi*3.5^2*5
+        const double v_base = (80.0 * 50.0 - (4.0 - kPi) * 36.0) * 18.0;
+        const double v_pocket = 32.0 * 26.0 * 8.0;
+        const double v_holes = 2.0 * kPi * 16.0 * 18.0;
+        const double v_pin = kPi * 3.5 * 3.5 * 5.0;
+        const double exact_vol = v_base - v_pocket - v_holes + v_pin;
+        const double rel_err = std::abs(rep.volume_mm3 - exact_vol) / exact_vol;
+        REQUIRE(rel_err < 1e-6);
+
+        // Verify exact analytic normals are unit vectors!
+        REQUIRE(mesh.vertex_count > 100 && mesh.triangle_count > 100);
+        double max_norm_err = 0.0;
+        for (uint32_t i = 0; i < mesh.vertex_count; ++i) {
+            const double nx = mesh.normals[3 * i + 0];
+            const double ny = mesh.normals[3 * i + 1];
+            const double nz = mesh.normals[3 * i + 2];
+            max_norm_err = std::max(max_norm_err, std::abs(std::sqrt(nx * nx + ny * ny + nz * nz) - 1.0));
+        }
+        REQUIRE(max_norm_err < 1e-4);
+        tcad_occt_mesh_free(&mesh);
+
+        // Round-trip STEP AP242 back through STEPControl_Reader!
+        tcad_occt_report_t rt{};
+        REQUIRE(tcad_occt_verify_step_file(step_path, 0.05, &rt, nullptr) == 0);
+        REQUIRE(rt.valid == 1 && rt.shape_valid_analyzer == 1);
+        REQUIRE(std::abs(rt.volume_mm3 - rep.volume_mm3) / rep.volume_mm3 < 1e-6);
+
+        std::cout << "[PASS] OCCT 7.9.2 3D Boolean Housing + Rolling-Ball Fillets + STEP AP242 Round-Trip "
+                  << "(vol=" << rep.volume_mm3 << " mm^3, exact_err=" << rel_err
+                  << ", max_normal_err=" << max_norm_err << ", faces=" << rep.face_count << ")\n";
+    }
+
+    // 2. OCCT 3D Shelled Enclosure via BRepOffsetAPI_MakeThickSolid
+    {
+        tcad_occt_report_t rep{};
+        REQUIRE(tcad_occt_build_shelled_enclosure(60.0, 40.0, 20.0, 6.0, 2.5, 0.05, "occt_shelled_enclosure.step", &rep, nullptr) == 0);
+        REQUIRE(rep.valid == 1 && rep.shape_valid_analyzer == 1 && rep.solid_count == 1);
+        const double a_out = 2400.0 - (4.0 - kPi) * 36.0;
+        const double a_in  = 55.0 * 35.0 - (4.0 - kPi) * 12.25;
+        const double exact_vol = a_out * 20.0 - a_in * 17.5;
+        const double rel_err = std::abs(rep.volume_mm3 - exact_vol) / exact_vol;
+        REQUIRE(rel_err < 1e-5);
+        std::cout << "[PASS] OCCT 7.9.2 BRepOffsetAPI_MakeThickSolid Shelling (vol=" << rep.volume_mm3
+                  << " mm^3, exact_err=" << rel_err << ", faces=" << rep.face_count << ")\n";
+    }
+
+    // 3. OCCT 3D Axisymmetric Revolve Flange + 3D Rim Rolling-Ball Fillet
+    {
+        tcad_occt_report_t rep{};
+        REQUIRE(tcad_occt_build_revolve_flange(10.0, 32.0, 18.0, 6.0, 22.0, 1.5, 0.05, "occt_revolve_flange.step", &rep, nullptr) == 0);
+        REQUIRE(rep.valid == 1 && rep.shape_valid_analyzer == 1 && rep.solid_count == 1);
+        REQUIRE(rep.volume_mm3 > 30000.0 && rep.volume_mm3 < 33000.0);
+        std::cout << "[PASS] OCCT 7.9.2 BRepPrimAPI_MakeRevol + 3D Rim Fillet (vol=" << rep.volume_mm3
+                  << " mm^3, faces=" << rep.face_count << ")\n";
+    }
+
+    // 4. Optional Independent Cross-Oracle: Import external STEP files produced by pure C++20 core!
+    for (int i = 1; i < argc; ++i) {
+        tcad_occt_report_t ext{};
+        REQUIRE(tcad_occt_verify_step_file(argv[i], 0.05, &ext, nullptr) == 0);
+        REQUIRE(ext.valid == 1 && ext.face_count >= 6 && ext.volume_mm3 > 100.0);
+        std::cout << "[PASS] OCCT Cross-Oracle Imported Core STEP '" << argv[i]
+                  << "' (analyzer=" << ext.shape_valid_analyzer << ", solids=" << ext.solid_count
+                  << ", faces=" << ext.face_count << ", vol=" << ext.volume_mm3 << " mm^3)\n";
+    }
+
+    std::cout << "\nALL OPENCASCADE 7.9.2 ADAPTER TESTS PASSED.\n";
+    return 0;
+}

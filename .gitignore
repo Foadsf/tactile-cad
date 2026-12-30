@@ -1,0 +1,11 @@
+build/
+rust/target/
+*.o
+*.a
+*.exe
+*.step
+*.3mf
+*.stl
+__pycache__/
+*.pyc
+.DS_Store

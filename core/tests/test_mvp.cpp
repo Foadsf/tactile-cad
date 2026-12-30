@@ -1,0 +1,177 @@
+#include "tcad/features.hpp"
+#include "tcad/interop.hpp"
+#include "tcad/project_io.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+
+using namespace tcad;
+
+#define REQUIRE(cond) do { if (!(cond)) { std::cerr << "MVP FAIL [" << __FILE__ << ":" << __LINE__ << "]: " #cond << "\n"; std::exit(1); } } while (0)
+
+static void test_revolve_flange_and_step_roundtrip() {
+    // Stepped flange with inner bore R=10, flange R=32 (h=6), tapered neck to R=18 at z=22
+    const std::vector<Vec2> rz = {
+        {10.0, 0.0}, {32.0, 0.0}, {32.0, 6.0},
+        {22.0, 6.0}, {18.0, 22.0}, {10.0, 22.0}
+    };
+    const Workplane3D wp = Workplane3D::from_origin_normal({5.0, -3.0, 2.0}, {1.0, 1.0, 2.0});
+    const Solid flange = revolve_profile_on_workplane(10, wp, rz, 0.01);
+    const auto mrep = flange.verify_manifold();
+    REQUIRE(mrep.valid && mrep.genus == 1);
+
+    const double exact_vol = exact_revolve_volume_mm3(rz);
+    const double exact_area = exact_revolve_surface_area_mm2(rz);
+    const auto mesh = tessellate_solid(flange, 0.005);
+    const double vol_err = std::abs(mesh.mesh_volume_mm3() - exact_vol) / exact_vol;
+    const double area_err = std::abs(mesh.mesh_surface_area_mm2() - exact_area) / exact_area;
+    REQUIRE(vol_err < 1e-3);
+    REQUIRE(area_err < 1e-3);
+
+    // Full AP242 STEP export (with PRODUCT_DEFINITION tree) + round-trip import!
+    const std::string step = export_step_ap242_full(flange, "SteppedFlange");
+    REQUIRE(step.find("PRODUCT_DEFINITION_SHAPE") != std::string::npos);
+    REQUIRE(step.find("SHAPE_DEFINITION_REPRESENTATION") != std::string::npos);
+    REQUIRE(step.find("CONICAL_SURFACE") != std::string::npos);
+    REQUIRE(step.find("CYLINDRICAL_SURFACE") != std::string::npos);
+    REQUIRE(validate_step_ap242(step).valid);
+
+    const Solid reimported = import_step_ap242(step);
+    REQUIRE(reimported.verify_manifold().valid);
+    REQUIRE(reimported.faces.size() == flange.faces.size());
+
+    std::cout << "[PASS] Analytic 3D Revolve Flange (genus=1 DCEL OK, exact_vol=" << exact_vol
+              << " mm^3, vol_err=" << vol_err << ", full STEP AP242 round-trip OK)\n";
+}
+
+static void test_multi_face_boss_pocket_sidewall_and_roundtrip() {
+    // 80 x 50 x 18 mm block with R=6 fillets + 2x R=4 through-holes
+    std::vector<Vec2> rect = {{0, 0}, {80, 0}, {80, 50}, {0, 50}};
+    auto base_segs = fillet_polygon_corners(rect, {{0, 6}, {1, 6}, {2, 6}, {3, 6}}, false);
+    std::vector<ThroughHoleSpec> holes = {{1, {12, 25}, 4.0}, {2, {68, 25}, 4.0}};
+    Solid s = extrude_profile_on_workplane(1, Workplane3D::xy(), base_segs, holes, 18.0);
+    const double v_base = s.exact_extruded_volume_mm3();
+
+    // 1. Cut rounded blind pocket 32 x 26 x 8 mm (R=3 corners) into CapTop
+    const std::size_t cap_top_idx = resolve_host_face_index(s, "CapTop");
+    const auto pocket_prof = make_rect_profile_2d(24.0, 12.0, 32.0, 26.0, 3.0);
+    apply_face_boss_or_pocket(s, 2, cap_top_idx, pocket_prof, 8.0, true, 0.01);
+    const double v_pocket = (32.0 * 26.0 - (4.0 - kPi) * 9.0) * 8.0;
+
+    // 2. Extrude cylindrical standoff boss (R=3.5, h=5) ON TOP of the recessed PocketFloor!
+    const std::size_t floor_idx = resolve_host_face_index(s, "PocketFloor:2");
+    apply_face_boss_or_pocket(s, 3, floor_idx, make_circle_profile_2d({40.0, 25.0}, 3.5), 5.0, false, 0.01);
+    const double v_pin = kPi * 3.5 * 3.5 * 5.0;
+
+    // 3. Cut a connector recess pocket (16 x 8 x 3 mm) directly into a vertical SidePlane!
+    const std::size_t side_idx = resolve_host_face_index(s, "SidePlane:1");
+    // Local frame on SidePlane:1 (y=0 face, x in [6..74], z in [0..18]):
+    // Place pocket safely centered using host face bounds!
+    const auto& sf = s.faces[side_idx];
+    const Workplane3D swp = workplane_from_face(s, side_idx);
+    Vec2 cmin{1e9, 1e9}, cmax{-1e9, -1e9};
+    for (std::size_t hi : s.loops[sf.loops[0]].half_edges) {
+        const Vec3 lp = swp.to_local(s.vertices[s.half_edges[hi].origin_vertex].pos);
+        cmin.x = std::min(cmin.x, lp.x); cmax.x = std::max(cmax.x, lp.x);
+        cmin.y = std::min(cmin.y, lp.y); cmax.y = std::max(cmax.y, lp.y);
+    }
+    const Vec2 sc{0.5 * (cmin.x + cmax.x), 0.5 * (cmin.y + cmax.y)};
+    const double sw = std::min(16.0, 0.4 * (cmax.x - cmin.x));
+    const double sh = std::min(8.0, 0.4 * (cmax.y - cmin.y));
+    apply_face_boss_or_pocket(s, 4, side_idx, make_rect_profile_2d(sc.x - 0.5 * sw, sc.y - 0.5 * sh, sw, sh, 0.0), 3.0, true, 0.01);
+    const double v_side_cut = sw * sh * 3.0;
+
+    // Verify full DCEL 2-manifold after 4 nested 3D features!
+    const auto mrep = s.verify_manifold();
+    REQUIRE(mrep.valid);
+
+    const double expected_vol = v_base - v_pocket + v_pin - v_side_cut;
+    const auto mesh = tessellate_solid(s, 0.008);
+    const double rel_err = std::abs(mesh.mesh_volume_mm3() - expected_vol) / expected_vol;
+    REQUIRE(rel_err < 5e-4);
+
+    // Full STEP AP242 Export -> Import Round-Trip -> Verify Manifold & Volume!
+    const std::string step = export_step_ap242_full(s, "MultiFaceHousing");
+    REQUIRE(validate_step_ap242(step).valid);
+    const Solid reimported = import_step_ap242(step);
+    const auto rrep = reimported.verify_manifold();
+    REQUIRE(rrep.valid);
+    REQUIRE(reimported.faces.size() == s.faces.size());
+    const auto rmesh = tessellate_solid(reimported, 0.008);
+    const double rt_err = std::abs(rmesh.mesh_volume_mm3() - expected_vol) / expected_vol;
+    REQUIRE(rt_err < 1e-3);
+
+    std::cout << "[PASS] Multi-Face Boss + Blind Pocket + Nested Pin + Side-Wall Cut (DCEL manifold OK, vol="
+              << mesh.mesh_volume_mm3() << " vs exact=" << expected_vol << ", STEP round-trip err=" << rt_err << ")\n";
+}
+
+static void test_shell_hollowing_and_project_persistence_rollback() {
+    ProjectDocument doc;
+    doc.name = "ShelledEnclosure_MVP";
+
+    FeatureNode base;
+    base.id = 1; base.type = FeatureType::BaseExtrude; base.name = "Box 60x40x20";
+    base.profile_pts = {{0, 0}, {60, 0}, {60, 40}, {0, 40}};
+    base.height_or_depth = 20.0;
+    doc.features.push_back(base);
+
+    FeatureNode fil;
+    fil.id = 2; fil.type = FeatureType::CornerFillet; fil.name = "Fillets R6";
+    fil.corner_radii = {{0, 6.0}, {1, 6.0}, {2, 6.0}, {3, 6.0}};
+    doc.features.push_back(fil);
+
+    FeatureNode sh;
+    sh.id = 3; sh.type = FeatureType::Shell; sh.name = "Shell Wall 2.5mm";
+    sh.wall_thickness = 2.5;
+    doc.features.push_back(sh);
+
+    // 1. Build full shelled enclosure and verify closed-form volume:
+    // Outer area: 60*40 - (4-pi)*6^2; Inner cavity: 55*35 - (4-pi)*3.5^2, cavity depth = 17.5 mm
+    const auto b_full = build_project(doc, 0.01);
+    REQUIRE(b_full.manifold.valid);
+    const double a_out = 2400.0 - (4.0 - kPi) * 36.0;
+    const double a_in  = 55.0 * 35.0 - (4.0 - kPi) * 12.25;
+    const double expected_shell_vol = a_out * 20.0 - a_in * 17.5;
+    REQUIRE(std::abs(b_full.mesh_volume_mm3 - expected_shell_vol) / expected_shell_vol < 5e-4);
+
+    // 2. Lossless .tcad JSON save -> reload round-trip
+    const std::string saved_json = serialize_project_tcad(doc);
+    ProjectDocument reloaded = deserialize_project_tcad(saved_json);
+    const auto b_reloaded = build_project(reloaded, 0.01);
+    REQUIRE(b_reloaded.manifold.valid);
+    REQUIRE(std::abs(b_reloaded.mesh_volume_mm3 - b_full.mesh_volume_mm3) < 1e-9);
+
+    // 3. Rollback cursor to feature 2 (before Shell) -> recovers solid un-shelled volume!
+    reloaded.rollback_count = 2;
+    const auto b_rolled = build_project(reloaded, 0.01);
+    REQUIRE(b_rolled.manifold.valid);
+    REQUIRE(std::abs(b_rolled.mesh_volume_mm3 - a_out * 20.0) / (a_out * 20.0) < 5e-4);
+
+    // 4. Edit parameter in history (change wall thickness to 4.0mm) & suppress/unsuppress
+    reloaded.rollback_count = 999;
+    reloaded.find_feature(3)->wall_thickness = 4.0;
+    const auto b_edited = build_project(reloaded, 0.01);
+    REQUIRE(b_edited.manifold.valid && b_edited.mesh_volume_mm3 > b_full.mesh_volume_mm3);
+
+    reloaded.toggle_suppress(3);
+    const auto b_supp = build_project(reloaded, 0.01);
+    REQUIRE(std::abs(b_supp.mesh_volume_mm3 - b_rolled.mesh_volume_mm3) < 1e-6);
+
+    // 5. Export 3MF & Binary STL bytes and check headers
+    const auto tmf = export_3mf_bytes(b_full.mesh, doc.name);
+    REQUIRE(tmf.size() > 500 && tmf[0] == 'P' && tmf[1] == 'K');
+    const auto stl = export_stl_binary(b_full.mesh, doc.name);
+    const std::size_t expected_stl_len = 84 + (b_full.mesh.triangle_indices.size() / 3) * 50;
+    REQUIRE(stl.size() == expected_stl_len);
+
+    std::cout << "[PASS] Shell Hollowing + .tcad JSON Persistence + Rollback/Edit/Suppress + 3MF & Binary STL OK\n";
+}
+
+int main() {
+    test_revolve_flange_and_step_roundtrip();
+    test_multi_face_boss_pocket_sidewall_and_roundtrip();
+    test_shell_hollowing_and_project_persistence_rollback();
+    std::cout << "\nALL C++20 MVP END-TO-END TESTS PASSED.\n";
+    return 0;
+}
