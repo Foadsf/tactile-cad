@@ -92,6 +92,7 @@ QIcon load_cad_icon(const QString& filename, bool light_pill = false) {
     badged.fill(Qt::transparent);
     QPainter pt(&badged);
     pt.setRenderHint(QPainter::Antialiasing, true);
+    pt.setRenderHint(QPainter::SmoothPixmapTransform, true);
     pt.setBrush(QColor(255, 255, 255, 232));
     pt.setPen(Qt::NoPen);
     pt.drawRoundedRect(2, 2, 60, 60, 14, 14);
@@ -162,27 +163,150 @@ void main() {
 }
 )GLSL";
 
-const char* kLineVert = R"GLSL(
+const char* kGridVert = R"GLSL(
 #version 330 core
-layout(location = 0) in vec3 aPos;
-layout(location = 2) in uint aPickId;
+layout(location = 0) in vec2 aQuad;
 uniform mat4 uViewProj;
+uniform vec2 uCenter;
+uniform float uExtent;
 out vec3 vWorld;
-flat out uint vPickId;
 void main() {
-    vWorld = aPos;
-    vPickId = aPickId;
-    gl_Position = uViewProj * vec4(aPos, 1.0);
+    vWorld = vec3(uCenter + aQuad * uExtent, -0.05);
+    gl_Position = uViewProj * vec4(vWorld, 1.0);
 }
 )GLSL";
 
-const char* kLineFrag = R"GLSL(
+const char* kGridFrag = R"GLSL(
+#version 330 core
+in vec3 vWorld;
+uniform vec2 uCenter;
+uniform float uFadeRadius;
+uniform float uDark;
+out vec4 FragColor;
+
+float gridLine(vec2 p, float stepSize, float widthScale) {
+    vec2 coord = p / stepSize;
+    vec2 deriv = max(fwidth(coord), vec2(1e-4));
+    vec2 grid = abs(fract(coord - 0.5) - 0.5) / deriv;
+    float line = min(grid.x, grid.y);
+    return 1.0 - smoothstep(0.0, widthScale, line);
+}
+
+void main() {
+    vec2 p = vWorld.xy;
+    float dist = length(p - uCenter);
+    float fade = 1.0 - smoothstep(uFadeRadius * 0.35, uFadeRadius, dist);
+    if (fade < 0.005) discard;
+
+    float minor = gridLine(p, 10.0, 1.15);
+    float major = gridLine(p, 50.0, 1.45);
+    vec2 d10 = fwidth(p / 10.0);
+    minor *= (1.0 - smoothstep(0.22, 0.55, max(d10.x, d10.y)));
+
+    vec2 dp = max(fwidth(p), vec2(1e-4));
+    float xAxis = (p.x >= -0.5 && p.x <= 42.0) ? (1.0 - smoothstep(0.0, 1.8, abs(p.y) / dp.y)) : 0.0;
+    float yAxis = (p.y >= -0.5 && p.y <= 42.0) ? (1.0 - smoothstep(0.0, 1.8, abs(p.x) / dp.x)) : 0.0;
+
+    vec3 minorCol = mix(vec3(0.70, 0.75, 0.81), vec3(0.25, 0.31, 0.39), uDark);
+    vec3 majorCol = mix(vec3(0.52, 0.60, 0.70), vec3(0.36, 0.44, 0.54), uDark);
+    vec3 col = minorCol;
+    float a = minor * 0.34;
+    if (major > 0.001) {
+        float ma = major * 0.56;
+        col = mix(col, majorCol, ma / max(a + ma, 1e-4));
+        a = max(a, ma);
+    }
+    if (xAxis > 0.01) { col = vec3(0.84, 0.22, 0.20); a = max(a, xAxis * 0.86); }
+    if (yAxis > 0.01) { col = vec3(0.10, 0.62, 0.38); a = max(a, yAxis * 0.86); }
+
+    a *= fade;
+    if (a < 0.008) discard;
+    FragColor = vec4(col, a);
+}
+)GLSL";
+
+const char* kEdgeRibbonVert = R"GLSL(
+#version 330 core
+layout(location = 0) in vec3 aPosA;
+layout(location = 1) in vec3 aPosB;
+layout(location = 2) in vec2 aCorner;
+layout(location = 3) in uint aPickId;
+uniform mat4 uViewProj;
+uniform vec3 uEyePos;
+uniform vec2 uViewport;
+uniform float uLineWidthPx;
+uniform uint uSelectedPickId;
+uniform uint uHoveredPickId;
+uniform uint uFailingPickId;
+out vec3 vWorld;
+flat out uint vPickId;
+out float vDistPx;
+flat out float vHalfW;
+void main() {
+    vWorld = aPosA;
+    vPickId = aPickId;
+    vDistPx = 0.0;
+    vHalfW = 0.5 * uLineWidthPx;
+
+    vec3 toEyeA = uEyePos - aPosA;
+    vec3 toEyeB = uEyePos - aPosB;
+    float dA = max(length(toEyeA), 1e-3);
+    float dB = max(length(toEyeB), 1e-3);
+    vec3 pA = aPosA + (toEyeA / dA) * min(0.16, 0.0012 * dA);
+    vec3 pB = aPosB + (toEyeB / dB) * min(0.16, 0.0012 * dB);
+
+    vec4 clipA = uViewProj * vec4(pA, 1.0);
+    vec4 clipB = uViewProj * vec4(pB, 1.0);
+    const float kMinW = 0.05;
+    if (clipA.w < kMinW && clipB.w < kMinW) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+    vec3 wA = aPosA, wB = aPosB;
+    if (clipA.w < kMinW) {
+        float t = (kMinW - clipA.w) / (clipB.w - clipA.w);
+        clipA = mix(clipA, clipB, t);
+        wA = mix(aPosA, aPosB, t);
+    } else if (clipB.w < kMinW) {
+        float t = (kMinW - clipB.w) / (clipA.w - clipB.w);
+        clipB = mix(clipB, clipA, t);
+        wB = mix(aPosB, aPosA, t);
+    }
+
+    vec2 pxA = (clipA.xy / clipA.w) * 0.5 * uViewport;
+    vec2 pxB = (clipB.xy / clipB.w) * 0.5 * uViewport;
+    vec2 seg = pxB - pxA;
+    float segLen = length(seg);
+    vec2 dir = (segLen > 1e-3) ? (seg / segLen) : vec2(1.0, 0.0);
+    vec2 perp = vec2(-dir.y, dir.x);
+
+    bool fail = (uFailingPickId != 0u) && (aPickId == uFailingPickId);
+    bool sel  = (uSelectedPickId != 0u) && (aPickId == uSelectedPickId);
+    bool hov  = (uHoveredPickId != 0u) && (aPickId == uHoveredPickId) && !sel && !fail;
+    float lineW = uLineWidthPx * (fail ? 1.85 : (sel ? 1.75 : (hov ? 1.45 : 1.0)));
+    float halfW = 0.5 * lineW;
+    float ext = halfW + 1.15;
+
+    vec4 baseClip = mix(clipA, clipB, aCorner.x);
+    vWorld = mix(wA, wB, aCorner.x);
+    float endSign = (aCorner.x < 0.5) ? -1.0 : 1.0;
+    vec2 offsetPx = perp * (aCorner.y * ext) + dir * (endSign * min(halfW * 0.65, 0.85));
+    vec2 offsetNdc = offsetPx / (0.5 * max(uViewport, vec2(1.0)));
+    baseClip.xy += offsetNdc * baseClip.w;
+
+    gl_Position = baseClip;
+    vDistPx = aCorner.y * ext;
+    vHalfW = halfW;
+}
+)GLSL";
+
+const char* kEdgeRibbonFrag = R"GLSL(
 #version 330 core
 in vec3 vWorld;
 flat in uint vPickId;
+in float vDistPx;
+flat in float vHalfW;
 uniform vec4 uColor;
-uniform vec3 uFadeCenter;
-uniform float uFadeRadius;
 uniform vec4 uClipPlane;
 uniform uint uSelectedPickId;
 uniform uint uHoveredPickId;
@@ -192,17 +316,14 @@ void main() {
     if (dot(uClipPlane.xyz, uClipPlane.xyz) > 0.001) {
         if (dot(vWorld, uClipPlane.xyz) + uClipPlane.w > 0.0) discard;
     }
-    float a = uColor.a;
-    if (uFadeRadius > 0.5) {
-        float d = length(vWorld.xy - uFadeCenter.xy);
-        a *= (1.0 - smoothstep(uFadeRadius * 0.45, uFadeRadius, d));
-        if (a < 0.01) discard;
-    }
+    float cov = 1.0 - smoothstep(max(0.0, vHalfW - 0.55), vHalfW + 0.85, abs(vDistPx));
+    if (cov < 0.015) discard;
     bool fail = (uFailingPickId != 0u) && (vPickId == uFailingPickId);
     bool sel  = (uSelectedPickId != 0u) && (vPickId == uSelectedPickId);
     bool hov  = (uHoveredPickId != 0u) && (vPickId == uHoveredPickId) && !sel && !fail;
     vec3 rgb = fail ? vec3(0.88, 0.16, 0.14) : (sel ? vec3(0.85, 0.48, 0.10) : (hov ? vec3(0.08, 0.66, 0.58) : uColor.rgb));
-    FragColor = vec4(rgb, a);
+    float alpha = (fail || sel || hov) ? 1.0 : uColor.a;
+    FragColor = vec4(rgb, alpha * cov);
 }
 )GLSL";
 
@@ -222,6 +343,7 @@ in vec2 vUv;
 uniform sampler2D uColorTex;
 uniform sampler2D uDepthTex;
 uniform vec2 uTexelSize;
+uniform float uFxaaStrength;
 out vec4 FragColor;
 
 float linearize(float d) {
@@ -230,8 +352,34 @@ float linearize(float d) {
     return (2.0 * n * f) / (f + n - z * (f - n));
 }
 
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+vec3 sampleColorAA(vec2 uv) {
+    vec3 rgbM = texture(uColorTex, uv).rgb;
+    if (uFxaaStrength <= 0.01) return rgbM;
+    vec3 rgbNW = texture(uColorTex, uv + vec2(-1.0, -1.0) * uTexelSize).rgb;
+    vec3 rgbNE = texture(uColorTex, uv + vec2( 1.0, -1.0) * uTexelSize).rgb;
+    vec3 rgbSW = texture(uColorTex, uv + vec2(-1.0,  1.0) * uTexelSize).rgb;
+    vec3 rgbSE = texture(uColorTex, uv + vec2( 1.0,  1.0) * uTexelSize).rgb;
+    float lM = luma(rgbM), lNW = luma(rgbNW), lNE = luma(rgbNE), lSW = luma(rgbSW), lSE = luma(rgbSE);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    if (lMax - lMin < max(0.0312, lMax * 0.125)) return rgbM;
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), ((lNW + lSW) - (lNE + lSE)));
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-4.0), vec2(4.0)) * uTexelSize;
+    vec3 rgbA = 0.5 * (texture(uColorTex, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
+                       texture(uColorTex, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (texture(uColorTex, uv + dir * -0.5).rgb +
+                                     texture(uColorTex, uv + dir *  0.5).rgb);
+    float lB = luma(rgbB);
+    vec3 fx = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+    return mix(rgbM, fx, uFxaaStrength);
+}
+
 void main() {
-    vec4 col = texture(uColorTex, vUv);
+    vec4 col = vec4(sampleColorAA(vUv), texture(uColorTex, vUv).a);
     float d0 = texture(uDepthTex, vUv).r;
     if (d0 >= 0.9999) {
         FragColor = col;
@@ -620,6 +768,13 @@ struct EdgeGpuVertex {
     uint32_t pick_id;
 };
 
+struct EdgeRibbonVertex {
+    float posA[3];
+    float posB[3];
+    float corner[2];
+    uint32_t pick_id;
+};
+
 struct RenderMeshData {
     std::vector<GpuVertex> vertices;
     std::vector<uint32_t> indices;
@@ -667,6 +822,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
         const QRectF r = rect().adjusted(2, 2, -2, -2);
         p.setBrush(dark_theme ? QColor(14, 20, 30, 215) : QColor(18, 58, 99, 18));
         p.setPen(QPen(dark_theme ? QColor(210, 226, 244, 42) : QColor(18, 58, 99, 42), 1.0));
@@ -740,6 +896,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
         p.scale(width() / 62.0, height() / 62.0);
         p.setBrush(QColor(18, 58, 99, 16));
         p.setPen(Qt::NoPen);
@@ -835,6 +992,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
 
         const Vec3 eye{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
         const Mat4f vp = mat4_mul(perspective_gl(0.62f, 1.0f, 0.5f, 20.0f),
@@ -923,6 +1081,8 @@ protected:
         if (!draw_fn) return;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
         draw_fn(p);
     }
 };
@@ -1328,33 +1488,24 @@ protected:
         glewExperimental = GL_TRUE;
         if (glewInit() != GLEW_OK) throw std::runtime_error("GLEW init failed");
         while (glGetError() != GL_NO_ERROR) {}
-        prog_pbr_  = link_program(kPbrVert, kPbrFrag);
-        prog_line_ = link_program(kLineVert, kLineFrag);
-        prog_pick_ = link_program(kPickVert, kPickFrag);
-        prog_ssao_ = link_program(kSsaoVert, kSsaoFrag);
+        prog_pbr_         = link_program(kPbrVert, kPbrFrag);
+        prog_grid_        = link_program(kGridVert, kGridFrag);
+        prog_edge_ribbon_ = link_program(kEdgeRibbonVert, kEdgeRibbonFrag);
+        prog_pick_        = link_program(kPickVert, kPickFrag);
+        prog_ssao_        = link_program(kSsaoVert, kSsaoFrag);
         glGenVertexArrays(1, &ssao_vao_);
 
-        std::vector<float> gv;
-        for (int i = -180; i <= 180; i += 10) {
-            gv.insert(gv.end(), {static_cast<float>(i), -180.f, -0.06f, static_cast<float>(i), 180.f, -0.06f});
-            gv.insert(gv.end(), {-180.f, static_cast<float>(i), -0.06f, 180.f, static_cast<float>(i), -0.06f});
-        }
-        grid_vert_count_ = static_cast<GLsizei>(gv.size() / 3);
+        // Single 2-triangle quad for infinite analytic fwidth() vector floor grid + origin axes
+        const float quad_pts[12] = {-1.f, -1.f, 1.f, -1.f, 1.f, 1.f, -1.f, -1.f, 1.f, 1.f, -1.f, 1.f};
         glGenVertexArrays(1, &grid_vao_); glGenBuffers(1, &grid_vbo_);
         glBindVertexArray(grid_vao_); glBindBuffer(GL_ARRAY_BUFFER, grid_vbo_);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(gv.size() * sizeof(float)), gv.data(), GL_STATIC_DRAW);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
-        glEnableVertexAttribArray(0);
-
-        const float axes_pts[12] = {0.f, 0.f, -0.02f, 36.f, 0.f, -0.02f, 0.f, 0.f, -0.02f, 0.f, 36.f, -0.02f};
-        glGenVertexArrays(1, &axis_vao_); glGenBuffers(1, &axis_vbo_);
-        glBindVertexArray(axis_vao_); glBindBuffer(GL_ARRAY_BUFFER, axis_vbo_);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(axes_pts), axes_pts, GL_STATIC_DRAW);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(quad_pts), quad_pts, GL_STATIC_DRAW);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
         glEnableVertexAttribArray(0);
 
         glGenVertexArrays(1, &mesh_vao_); glGenBuffers(1, &mesh_vbo_); glGenBuffers(1, &mesh_ebo_);
         glGenVertexArrays(1, &edge_vao_); glGenBuffers(1, &edge_vbo_);
+        glGenVertexArrays(1, &edge_ribbon_vao_); glGenBuffers(1, &edge_ribbon_vbo_);
         gl_ready_ = true;
         upload_if_dirty();
     }
@@ -1367,9 +1518,11 @@ protected:
         const int dh = std::max(1, static_cast<int>(std::round(height() * dpr)));
         ensure_ssao_fbo(dw, dh);
 
-        // Pass 1: Render PBR solid + analytical edges + grid into offscreen RGBA8 + Depth24 SSAO FBO
-        glBindFramebuffer(GL_FRAMEBUFFER, ssao_fbo_);
+        // Pass 1: Render PBR solid + analytic fwidth() vector grid + SDF vector B-Rep edge ribbons into 8x/4x MSAA FBO
+        glBindFramebuffer(GL_FRAMEBUFFER, (msaa_samples_ > 1 && ssao_msaa_fbo_) ? ssao_msaa_fbo_ : ssao_fbo_);
+        if (msaa_samples_ > 1) glEnable(GL_MULTISAMPLE);
         glViewport(0, 0, dw, dh);
+        glDepthMask(GL_TRUE);
         glClearColor(dark_theme ? 0.07f : 0.94f, dark_theme ? 0.09f : 0.95f, dark_theme ? 0.12f : 0.97f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glEnable(GL_DEPTH_TEST);
@@ -1377,30 +1530,9 @@ protected:
         const Vec3 eye = compute_eye();
         const Mat4f vp = compute_vp(dw, dh);
 
-        glEnable(GL_BLEND);
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-        glUseProgram(prog_line_);
-        glUniformMatrix4fv(glGetUniformLocation(prog_line_, "uViewProj"), 1, GL_FALSE, vp.m);
-        glUniform3f(glGetUniformLocation(prog_line_, "uFadeCenter"), static_cast<float>(target.x), static_cast<float>(target.y), 0.0f);
-        glUniform1f(glGetUniformLocation(prog_line_, "uFadeRadius"), 165.0f);
-        glUniform4f(glGetUniformLocation(prog_line_, "uClipPlane"), 0.0f, 0.0f, 0.0f, 1.0f);
-        glUniform1ui(glGetUniformLocation(prog_line_, "uSelectedPickId"), 0u);
-        glUniform1ui(glGetUniformLocation(prog_line_, "uHoveredPickId"), 0u);
-        glUniform1ui(glGetUniformLocation(prog_line_, "uFailingPickId"), 0u);
-        glUniform4f(glGetUniformLocation(prog_line_, "uColor"),
-                    dark_theme ? 0.30f : 0.68f, dark_theme ? 0.36f : 0.73f, dark_theme ? 0.44f : 0.79f, 0.55f);
-        glBindVertexArray(grid_vao_);
-        glDrawArrays(GL_LINES, 0, grid_vert_count_);
-
-        glUniform1f(glGetUniformLocation(prog_line_, "uFadeRadius"), 0.0f);
-        glBindVertexArray(axis_vao_);
-        glUniform4f(glGetUniformLocation(prog_line_, "uColor"), 0.82f, 0.22f, 0.20f, 0.75f);
-        glDrawArrays(GL_LINES, 0, 2);
-        glUniform4f(glGetUniformLocation(prog_line_, "uColor"), 0.12f, 0.62f, 0.38f, 0.75f);
-        glDrawArrays(GL_LINES, 2, 2);
-        glDisable(GL_BLEND);
-
+        // 1A. Solid PBR B-Rep Mesh (writes clean MSAA depth for both grid occlusion and Pass-2 SSAO)
         if (index_count_ > 0) {
+            glDisable(GL_BLEND);
             glEnable(GL_POLYGON_OFFSET_FILL);
             glPolygonOffset(1.0f, 1.0f);
             glUseProgram(prog_pbr_);
@@ -1418,22 +1550,48 @@ protected:
             glDisable(GL_POLYGON_OFFSET_FILL);
         }
 
-        if (edge_vert_count_ > 0) {
-            glUseProgram(prog_line_);
-            glUniformMatrix4fv(glGetUniformLocation(prog_line_, "uViewProj"), 1, GL_FALSE, vp.m);
-            glUniform1f(glGetUniformLocation(prog_line_, "uFadeRadius"), 0.0f);
-            if (section_enabled) glUniform4f(glGetUniformLocation(prog_line_, "uClipPlane"), 0.0f, 0.0f, 1.0f, static_cast<float>(-section_z));
-            else glUniform4f(glGetUniformLocation(prog_line_, "uClipPlane"), 0.0f, 0.0f, 0.0f, 1.0f);
-            glUniform1ui(glGetUniformLocation(prog_line_, "uSelectedPickId"), selected_pick_id);
-            glUniform1ui(glGetUniformLocation(prog_line_, "uHoveredPickId"), hovered_pick_id);
-            glUniform1ui(glGetUniformLocation(prog_line_, "uFailingPickId"), failing_pick_id);
-            glUniform4f(glGetUniformLocation(prog_line_, "uColor"),
-                        dark_theme ? 0.88f : 0.10f, dark_theme ? 0.92f : 0.15f, dark_theme ? 0.96f : 0.22f, 1.0f);
-            glBindVertexArray(edge_vao_);
-            glDrawArrays(GL_LINES, 0, edge_vert_count_);
+        // 1B. Procedural Infinite Analytic fwidth() Vector Floor Grid + Origin Axes (zero GL_LINES jaggies/moire)
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        glDepthMask(GL_FALSE);
+        glUseProgram(prog_grid_);
+        glUniformMatrix4fv(glGetUniformLocation(prog_grid_, "uViewProj"), 1, GL_FALSE, vp.m);
+        glUniform2f(glGetUniformLocation(prog_grid_, "uCenter"), static_cast<float>(target.x), static_cast<float>(target.y));
+        glUniform1f(glGetUniformLocation(prog_grid_, "uExtent"), 220.0f);
+        glUniform1f(glGetUniformLocation(prog_grid_, "uFadeRadius"), 175.0f);
+        glUniform1f(glGetUniformLocation(prog_grid_, "uDark"), dark_theme ? 1.0f : 0.0f);
+        glBindVertexArray(grid_vao_);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+
+        // 1C. Analytic Screen-Space Anti-Aliased Vector B-Rep Edge Ribbons (sub-pixel smoothstep SDF coverage)
+        if (edge_ribbon_vert_count_ > 0) {
+            glUseProgram(prog_edge_ribbon_);
+            glUniformMatrix4fv(glGetUniformLocation(prog_edge_ribbon_, "uViewProj"), 1, GL_FALSE, vp.m);
+            glUniform3f(glGetUniformLocation(prog_edge_ribbon_, "uEyePos"), static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z));
+            glUniform2f(glGetUniformLocation(prog_edge_ribbon_, "uViewport"), static_cast<float>(dw), static_cast<float>(dh));
+            glUniform1f(glGetUniformLocation(prog_edge_ribbon_, "uLineWidthPx"), static_cast<float>(1.35 * dpr));
+            if (section_enabled) glUniform4f(glGetUniformLocation(prog_edge_ribbon_, "uClipPlane"), 0.0f, 0.0f, 1.0f, static_cast<float>(-section_z));
+            else glUniform4f(glGetUniformLocation(prog_edge_ribbon_, "uClipPlane"), 0.0f, 0.0f, 0.0f, 1.0f);
+            glUniform1ui(glGetUniformLocation(prog_edge_ribbon_, "uSelectedPickId"), selected_pick_id);
+            glUniform1ui(glGetUniformLocation(prog_edge_ribbon_, "uHoveredPickId"), hovered_pick_id);
+            glUniform1ui(glGetUniformLocation(prog_edge_ribbon_, "uFailingPickId"), failing_pick_id);
+            glUniform4f(glGetUniformLocation(prog_edge_ribbon_, "uColor"),
+                        dark_theme ? 0.88f : 0.09f, dark_theme ? 0.92f : 0.14f, dark_theme ? 0.96f : 0.22f, dark_theme ? 0.92f : 0.88f);
+            glBindVertexArray(edge_ribbon_vao_);
+            glDrawArrays(GL_TRIANGLES, 0, edge_ribbon_vert_count_);
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+
+        // Resolve 8x/4x MSAA Offscreen FBO -> single-sampled color & depth textures for Pass-2 SSAO
+        if (msaa_samples_ > 1 && ssao_msaa_fbo_) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, ssao_msaa_fbo_);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ssao_fbo_);
+            glBlitFramebuffer(0, 0, dw, dh, 0, 0, dw, dh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBlitFramebuffer(0, 0, dw, dh, 0, 0, dw, dh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
         }
 
-        // Pass 2: True Depth-Buffer 12-Tap SSAO/GTAO Composite onto Default Framebuffer
+        // Pass 2: True Depth-Buffer 12-Tap SSAO/GTAO (+ adaptive FXAA fallback if MSAA < 4x) onto Default Framebuffer
         glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
         glViewport(0, 0, dw, dh);
         glDisable(GL_DEPTH_TEST);
@@ -1445,6 +1603,7 @@ protected:
         glBindTexture(GL_TEXTURE_2D, ssao_depth_tex_);
         glUniform1i(glGetUniformLocation(prog_ssao_, "uDepthTex"), 1);
         glUniform2f(glGetUniformLocation(prog_ssao_, "uTexelSize"), 1.0f / dw, 1.0f / dh);
+        glUniform1f(glGetUniformLocation(prog_ssao_, "uFxaaStrength"), (msaa_samples_ >= 4) ? 0.0f : 0.85f);
         glBindVertexArray(ssao_vao_);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glEnable(GL_DEPTH_TEST);
@@ -1987,6 +2146,27 @@ private:
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, ssao_depth_tex_, 0);
+
+        GLint max_s = 1;
+        glGetIntegerv(GL_MAX_SAMPLES, &max_s);
+        msaa_samples_ = std::clamp(static_cast<int>(max_s), 1, 8);
+        if (msaa_samples_ > 1) {
+            if (!ssao_msaa_fbo_) {
+                glGenFramebuffers(1, &ssao_msaa_fbo_);
+                glGenRenderbuffers(1, &ssao_msaa_color_rbo_);
+                glGenRenderbuffers(1, &ssao_msaa_depth_rbo_);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, ssao_msaa_fbo_);
+            glBindRenderbuffer(GL_RENDERBUFFER, ssao_msaa_color_rbo_);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_samples_, GL_RGBA8, w, h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, ssao_msaa_color_rbo_);
+            glBindRenderbuffer(GL_RENDERBUFFER, ssao_msaa_depth_rbo_);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_samples_, GL_DEPTH_COMPONENT24, w, h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, ssao_msaa_depth_rbo_);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                msaa_samples_ = 1;
+            }
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
     }
 
@@ -2030,6 +2210,32 @@ private:
         glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(EdgeGpuVertex), reinterpret_cast<void*>(offsetof(EdgeGpuVertex, pick_id)));
         glEnableVertexAttribArray(2);
         edge_vert_count_ = static_cast<GLsizei>(mesh_.edges.size());
+
+        // Expand B-Rep edge segments into screen-space analytic SDF vector quad ribbons (6 verts / segment)
+        std::vector<EdgeRibbonVertex> rib;
+        rib.reserve((mesh_.edges.size() / 2) * 6);
+        constexpr float kCorners[6][2] = {{0.f, -1.f}, {1.f, -1.f}, {1.f, 1.f}, {0.f, -1.f}, {1.f, 1.f}, {0.f, 1.f}};
+        for (std::size_t i = 0; i + 1 < mesh_.edges.size(); i += 2) {
+            const auto& a = mesh_.edges[i];
+            const auto& b = mesh_.edges[i + 1];
+            for (int k = 0; k < 6; ++k) {
+                rib.push_back({{a.position[0], a.position[1], a.position[2]},
+                               {b.position[0], b.position[1], b.position[2]},
+                               {kCorners[k][0], kCorners[k][1]}, a.pick_id});
+            }
+        }
+        glBindVertexArray(edge_ribbon_vao_);
+        glBindBuffer(GL_ARRAY_BUFFER, edge_ribbon_vbo_);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(rib.size() * sizeof(EdgeRibbonVertex)), rib.data(), GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(EdgeRibbonVertex), reinterpret_cast<void*>(offsetof(EdgeRibbonVertex, posA)));
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(EdgeRibbonVertex), reinterpret_cast<void*>(offsetof(EdgeRibbonVertex, posB)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(EdgeRibbonVertex), reinterpret_cast<void*>(offsetof(EdgeRibbonVertex, corner)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribIPointer(3, 1, GL_UNSIGNED_INT, sizeof(EdgeRibbonVertex), reinterpret_cast<void*>(offsetof(EdgeRibbonVertex, pick_id)));
+        glEnableVertexAttribArray(3);
+        edge_ribbon_vert_count_ = static_cast<GLsizei>(rib.size());
     }
 
     CadOverlayWidget* overlay_ = nullptr;
@@ -2041,13 +2247,15 @@ private:
     qint64 last_tap_ms_ = 0, last_hover_ms_ = 0;
     int touch_peak_ = 0; qint64 touch_start_ms_ = 0; bool touch_moved_ = false;
     double touch_dist0_ = 0.0; QPointF touch_mid0_; std::vector<QPointF> touch_last_pts_;
-    GLuint prog_pbr_ = 0, prog_line_ = 0, prog_pick_ = 0, prog_ssao_ = 0;
-    GLuint grid_vao_ = 0, grid_vbo_ = 0, axis_vao_ = 0, axis_vbo_ = 0, ssao_vao_ = 0;
+    GLuint prog_pbr_ = 0, prog_grid_ = 0, prog_edge_ribbon_ = 0, prog_pick_ = 0, prog_ssao_ = 0;
+    GLuint grid_vao_ = 0, grid_vbo_ = 0, ssao_vao_ = 0;
     GLuint mesh_vao_ = 0, mesh_vbo_ = 0, mesh_ebo_ = 0, edge_vao_ = 0, edge_vbo_ = 0;
+    GLuint edge_ribbon_vao_ = 0, edge_ribbon_vbo_ = 0;
     GLuint pick_fbo_ = 0, pick_tex_ = 0, pick_depth_ = 0;
     GLuint ssao_fbo_ = 0, ssao_color_tex_ = 0, ssao_depth_tex_ = 0;
-    int pick_w_ = 0, pick_h_ = 0, ssao_w_ = 0, ssao_h_ = 0;
-    GLsizei grid_vert_count_ = 0, index_count_ = 0, edge_vert_count_ = 0;
+    GLuint ssao_msaa_fbo_ = 0, ssao_msaa_color_rbo_ = 0, ssao_msaa_depth_rbo_ = 0;
+    int pick_w_ = 0, pick_h_ = 0, ssao_w_ = 0, ssao_h_ = 0, msaa_samples_ = 1;
+    GLsizei index_count_ = 0, edge_vert_count_ = 0, edge_ribbon_vert_count_ = 0;
     RenderMeshData mesh_;
 };
 
@@ -2140,7 +2348,7 @@ public:
                 }
                 if (finished) {
                     gizmo_undo_pushed_ = false;
-                    schedule_async_rebuild(0.02, false); // fine background refinement pass
+                    schedule_async_rebuild(0.004, false); // fine background refinement pass
                     complete_coach_step(1);
                 }
                 return;
@@ -2193,7 +2401,7 @@ public:
                 if (finished) {
                     gizmo_undo_pushed_ = false;
                     implicit_bool_fid_ = 0;
-                    schedule_async_rebuild(0.02, false);
+                    schedule_async_rebuild(0.004, false);
                     complete_coach_step(1);
                 }
                 return;
@@ -3089,7 +3297,7 @@ private:
                 schedule_async_rebuild(0.15, false);
             }
         });
-        connect(slider_height_, &QSlider::sliderReleased, this, [this]() { schedule_async_rebuild(0.02, false); });
+        connect(slider_height_, &QSlider::sliderReleased, this, [this]() { schedule_async_rebuild(0.004, false); });
         ibl->addWidget(slider_height_);
 
         lbl_section_ = new QLabel("Section Cut Z: Off", insp_body);
@@ -3193,7 +3401,7 @@ private:
             if (!doc_.features.empty() && doc_.features[0].type == FeatureType::BaseExtrude) {
                 doc_.features[0].height_or_depth = val;
                 viewport_->active_dim_mm = val;
-                schedule_async_rebuild(finished ? 0.02 : 0.15, false);
+                schedule_async_rebuild(finished ? 0.004 : 0.15, false);
             }
             refresh_status_labels();
         };
@@ -3230,7 +3438,7 @@ private:
         ProjectDocument doc;
         bool use_occt{false};
         int preset_idx{0};
-        double tol{0.02};
+        double tol{0.004};
         bool fit_camera{false};
     };
 
@@ -3243,7 +3451,7 @@ private:
 #ifdef TCAD_HAS_OCCT
         if (use_occt) {
             tcad_occt_report_t rep{}; tcad_occt_mesh_t om{};
-            const double occt_def = std::clamp(tol * 2.0, 0.03, 0.25);
+            const double occt_def = std::clamp(tol * 2.5, 0.012, 0.25);
             const std::string tcad_json = serialize_project_tcad(doc);
             int32_t rc = tcad_occt_eval_project(tcad_json.c_str(), occt_def, nullptr, &rep, &om);
             if (rc != 0) {
@@ -3352,7 +3560,7 @@ private:
         refresh_status_labels();
     }
 
-    void rebuild_model(bool fit_camera, double tol = 0.02) {
+    void rebuild_model(bool fit_camera, double tol = 0.004) {
         ++worker_seq_; // invalidate any in-flight async drag result
         auto res = build_mesh_snapshot(doc_, use_occt_, preset_idx_, tol);
         built_ = std::move(res.first);
@@ -4008,11 +4216,12 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QSurfaceFormat fmt;
     fmt.setVersion(3, 3);
     fmt.setProfile(QSurfaceFormat::CoreProfile);
     fmt.setDepthBufferSize(24);
-    fmt.setSamples(4);
+    fmt.setSamples(8);
     QSurfaceFormat::setDefaultFormat(fmt);
 
     QApplication app(argc, argv);

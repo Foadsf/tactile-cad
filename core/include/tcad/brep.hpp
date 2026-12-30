@@ -91,7 +91,7 @@ inline std::size_t arc_segment_count(double radius, double sweep_abs, double cho
     const double cos_half = std::clamp(1.0 - tol / std::max(radius, tol * 2.0), -1.0, 1.0);
     const double max_dtheta = std::max(1e-3, 2.0 * std::acos(cos_half));
     const auto n = static_cast<std::size_t>(std::ceil(sweep_abs / max_dtheta));
-    return std::clamp<std::size_t>(n, 4, 160);
+    return std::clamp<std::size_t>(n, 4, 256);
 }
 
 inline std::vector<Vec3> sample_curve3d(const Curve3D& curve, double chord_tol_mm) {

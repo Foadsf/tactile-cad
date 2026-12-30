@@ -1226,7 +1226,7 @@ function buildOfflineMesh(doc) {
     const H = base.height_or_depth || 18, W = x1 - x0, D = y1 - y0;
     const fil = active.find(f => f.type === "CornerFillet");
     const R = fil && fil.corner_radii?.length ? Math.min(fil.corner_radii[0][1], 0.45 * Math.min(W, D)) : 0;
-    const loop = [], arcN = 8;
+    const loop = [], arcN = 24;
     const corners = [[x1-R,y0+R,-Math.PI/2,0],[x1-R,y1-R,0,Math.PI/2],[x0+R,y1-R,Math.PI/2,Math.PI],[x0+R,y0+R,Math.PI,1.5*Math.PI]];
     if (R > 0.1) {
       for (const [cx, cy, a0, a1] of corners)
@@ -1258,7 +1258,7 @@ function buildOfflineMesh(doc) {
     for (const boss of active.filter(f => f.type === "FaceBoss")) {
       if (!boss.is_circle_profile) continue;
       const [bx, by] = boss.circle_center, br = boss.radius || 3.5, bh = boss.height_or_depth || 5;
-      const z0 = boss.host_face_tag?.startsWith("PocketFloor") ? H - 8 : H, z1 = z0 + bh, segs = 24;
+      const z0 = boss.host_face_tag?.startsWith("PocketFloor") ? H - 8 : H, z1 = z0 + bh, segs = 64;
       for (let s = 0; s < segs; ++s) {
         const a0 = 2 * Math.PI * s / segs, a1 = 2 * Math.PI * (s + 1) / segs;
         const p0 = [bx + br * Math.cos(a0), by + br * Math.sin(a0)], p1 = [bx + br * Math.cos(a1), by + br * Math.sin(a1)];
@@ -1269,7 +1269,7 @@ function buildOfflineMesh(doc) {
       volume += Math.PI * br * br * bh;
     }
     for (const hole of active.filter(f => f.type === "ThroughHole")) {
-      const [hx, hy] = hole.circle_center, hr = hole.radius || 4, segs = 24;
+      const [hx, hy] = hole.circle_center, hr = hole.radius || 4, segs = 64;
       for (let s = 0; s < segs; ++s) {
         const a0 = 2 * Math.PI * s / segs, a1 = 2 * Math.PI * (s + 1) / segs;
         pushEdge([hx + hr * Math.cos(a0), hy + hr * Math.sin(a0), H + 0.06], [hx + hr * Math.cos(a1), hy + hr * Math.sin(a1), H + 0.06]);
@@ -1354,17 +1354,123 @@ void main() {
   fragColor = vec4(pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`);
 
-const lineProg = makeProgram(`#version 300 es
-layout(location=0) in vec3 aPos;
-layout(location=2) in uint aPickId;
+const gridProg = makeProgram(`#version 300 es
+layout(location=0) in vec2 aQuad;
 uniform mat4 uViewProj;
-out vec3 vWorld; flat out uint vPick;
-void main() { vWorld = aPos; vPick = aPickId; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `#version 300 es
+uniform vec2 uCenter;
+uniform float uExtent;
+out vec3 vWorld;
+void main() {
+  vWorld = vec3(uCenter + aQuad * uExtent, -0.05);
+  gl_Position = uViewProj * vec4(vWorld, 1.0);
+}`, `#version 300 es
 precision highp float;
-in vec3 vWorld; flat in uint vPick;
-uniform vec4 uColor;
-uniform vec3 uFadeCenter;
+in vec3 vWorld;
+uniform vec2 uCenter;
 uniform float uFadeRadius;
+uniform float uDark;
+out vec4 fragColor;
+float gridLine(vec2 p, float stepSize, float widthScale) {
+  vec2 coord = p / stepSize;
+  vec2 deriv = max(fwidth(coord), vec2(1e-4));
+  vec2 grid = abs(fract(coord - 0.5) - 0.5) / deriv;
+  return 1.0 - smoothstep(0.0, widthScale, min(grid.x, grid.y));
+}
+void main() {
+  vec2 p = vWorld.xy;
+  float fade = 1.0 - smoothstep(uFadeRadius * 0.35, uFadeRadius, length(p - uCenter));
+  if (fade < 0.005) discard;
+  float minor = gridLine(p, 10.0, 1.15);
+  float major = gridLine(p, 50.0, 1.45);
+  vec2 d10 = fwidth(p / 10.0);
+  minor *= (1.0 - smoothstep(0.22, 0.55, max(d10.x, d10.y)));
+  vec2 dp = max(fwidth(p), vec2(1e-4));
+  float xAxis = (p.x >= -0.5 && p.x <= 42.0) ? (1.0 - smoothstep(0.0, 1.8, abs(p.y) / dp.y)) : 0.0;
+  float yAxis = (p.y >= -0.5 && p.y <= 42.0) ? (1.0 - smoothstep(0.0, 1.8, abs(p.x) / dp.x)) : 0.0;
+  vec3 minorCol = mix(vec3(0.70, 0.75, 0.81), vec3(0.25, 0.31, 0.39), uDark);
+  vec3 majorCol = mix(vec3(0.52, 0.60, 0.70), vec3(0.36, 0.44, 0.54), uDark);
+  vec3 col = minorCol;
+  float a = minor * 0.34;
+  if (major > 0.001) {
+    float ma = major * 0.56;
+    col = mix(col, majorCol, ma / max(a + ma, 1e-4));
+    a = max(a, ma);
+  }
+  if (xAxis > 0.01) { col = vec3(0.84, 0.22, 0.20); a = max(a, xAxis * 0.86); }
+  if (yAxis > 0.01) { col = vec3(0.10, 0.62, 0.38); a = max(a, yAxis * 0.86); }
+  a *= fade;
+  if (a < 0.008) discard;
+  fragColor = vec4(col, a);
+}`);
+
+const edgeRibbonProg = makeProgram(`#version 300 es
+precision highp float;
+precision highp int;
+layout(location=0) in vec3 aPosA;
+layout(location=1) in vec3 aPosB;
+layout(location=2) in vec2 aCorner;
+layout(location=3) in uint aPickId;
+uniform mat4 uViewProj;
+uniform vec3 uEye;
+uniform vec2 uViewport;
+uniform float uLineWidthPx;
+uniform uint uSelectedPick;
+uniform uint uHoveredPick;
+uniform uint uFailingPick;
+out vec3 vWorld;
+flat out uint vPick;
+out float vDistPx;
+flat out float vHalfW;
+void main() {
+  vWorld = aPosA;
+  vPick = aPickId;
+  vDistPx = 0.0;
+  vHalfW = 0.5 * uLineWidthPx;
+  vec3 toEyeA = uEye - aPosA, toEyeB = uEye - aPosB;
+  float dA = max(length(toEyeA), 1e-3), dB = max(length(toEyeB), 1e-3);
+  vec3 pA = aPosA + (toEyeA / dA) * min(0.16, 0.0012 * dA);
+  vec3 pB = aPosB + (toEyeB / dB) * min(0.16, 0.0012 * dB);
+  vec4 clipA = uViewProj * vec4(pA, 1.0);
+  vec4 clipB = uViewProj * vec4(pB, 1.0);
+  const float kMinW = 0.05;
+  if (clipA.w < kMinW && clipB.w < kMinW) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vec3 wA = aPosA, wB = aPosB;
+  if (clipA.w < kMinW) {
+    float t = (kMinW - clipA.w) / (clipB.w - clipA.w);
+    clipA = mix(clipA, clipB, t); wA = mix(aPosA, aPosB, t);
+  } else if (clipB.w < kMinW) {
+    float t = (kMinW - clipB.w) / (clipA.w - clipB.w);
+    clipB = mix(clipB, clipA, t); wB = mix(aPosB, aPosA, t);
+  }
+  vec2 pxA = (clipA.xy / clipA.w) * 0.5 * uViewport;
+  vec2 pxB = (clipB.xy / clipB.w) * 0.5 * uViewport;
+  vec2 seg = pxB - pxA;
+  float segLen = length(seg);
+  vec2 dir = (segLen > 1e-3) ? (seg / segLen) : vec2(1.0, 0.0);
+  vec2 perp = vec2(-dir.y, dir.x);
+  bool fail = (uFailingPick > 0u) && (aPickId == uFailingPick);
+  bool sel  = (uSelectedPick > 0u) && (aPickId == uSelectedPick);
+  bool hov  = (uHoveredPick > 0u) && (aPickId == uHoveredPick) && !sel && !fail;
+  float lineW = uLineWidthPx * (fail ? 1.85 : (sel ? 1.75 : (hov ? 1.45 : 1.0)));
+  float halfW = 0.5 * lineW;
+  float ext = halfW + 1.15;
+  vec4 baseClip = mix(clipA, clipB, aCorner.x);
+  vWorld = mix(wA, wB, aCorner.x);
+  float endSign = (aCorner.x < 0.5) ? -1.0 : 1.0;
+  vec2 offsetPx = perp * (aCorner.y * ext) + dir * (endSign * min(halfW * 0.65, 0.85));
+  vec2 offsetNdc = offsetPx / (0.5 * max(uViewport, vec2(1.0)));
+  baseClip.xy += offsetNdc * baseClip.w;
+  gl_Position = baseClip;
+  vDistPx = aCorner.y * ext;
+  vHalfW = halfW;
+}`, `#version 300 es
+precision highp float;
+precision highp int;
+in vec3 vWorld;
+flat in uint vPick;
+in float vDistPx;
+flat in float vHalfW;
+uniform vec4 uColor;
 uniform vec4 uClipPlane;
 uniform uint uSelectedPick;
 uniform uint uHoveredPick;
@@ -1374,17 +1480,14 @@ void main() {
   if (dot(uClipPlane.xyz, uClipPlane.xyz) > 0.001) {
     if (dot(vWorld, uClipPlane.xyz) + uClipPlane.w > 0.0) discard;
   }
-  float a = uColor.a;
-  if (uFadeRadius > 0.5) {
-    float d = length(vWorld.xy - uFadeCenter.xy);
-    a *= (1.0 - smoothstep(uFadeRadius * 0.45, uFadeRadius, d));
-    if (a < 0.01) discard;
-  }
+  float cov = 1.0 - smoothstep(max(0.0, vHalfW - 0.55), vHalfW + 0.85, abs(vDistPx));
+  if (cov < 0.015) discard;
   bool fail = (uFailingPick > 0u) && (vPick == uFailingPick);
   bool sel  = (uSelectedPick > 0u) && (vPick == uSelectedPick);
   bool hov  = (uHoveredPick > 0u) && (vPick == uHoveredPick) && !sel && !fail;
   vec3 rgb = fail ? vec3(0.88, 0.16, 0.14) : (sel ? vec3(0.85, 0.48, 0.10) : (hov ? vec3(0.08, 0.66, 0.58) : uColor.rgb));
-  fragColor = vec4(rgb, a);
+  float alpha = (fail || sel || hov) ? 1.0 : uColor.a;
+  fragColor = vec4(rgb, alpha * cov);
 }`);
 
 const ssaoProg = makeProgram(`#version 300 es
@@ -1399,13 +1502,38 @@ in vec2 vUv;
 uniform sampler2D uColorTex;
 uniform sampler2D uDepthTex;
 uniform vec2 uTexelSize;
+uniform float uFxaaStrength;
 out vec4 fragColor;
 float linearize(float d) {
   float z = d * 2.0 - 1.0;
   return (2.0 * 0.5 * 1600.0) / (1600.5 - z * 1599.5);
 }
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec4 sampleColorAA(vec2 uv) {
+  vec4 cM = texture(uColorTex, uv);
+  if (uFxaaStrength <= 0.01) return cM;
+  vec4 cNW = texture(uColorTex, uv + vec2(-1.0, -1.0) * uTexelSize);
+  vec4 cNE = texture(uColorTex, uv + vec2( 1.0, -1.0) * uTexelSize);
+  vec4 cSW = texture(uColorTex, uv + vec2(-1.0,  1.0) * uTexelSize);
+  vec4 cSE = texture(uColorTex, uv + vec2( 1.0,  1.0) * uTexelSize);
+  float lM = luma(cM.rgb), lNW = luma(cNW.rgb), lNE = luma(cNE.rgb), lSW = luma(cSW.rgb), lSE = luma(cSE.rgb);
+  float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+  float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+  if (lMax - lMin < max(0.0312, lMax * 0.125)) return cM;
+  vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), ((lNW + lSW) - (lNE + lSE)));
+  float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+  float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+  dir = clamp(dir * rcpDirMin, vec2(-4.0), vec2(4.0)) * uTexelSize;
+  vec4 cA = 0.5 * (texture(uColorTex, uv + dir * (1.0 / 3.0 - 0.5)) +
+                   texture(uColorTex, uv + dir * (2.0 / 3.0 - 0.5)));
+  vec4 cB = cA * 0.5 + 0.25 * (texture(uColorTex, uv + dir * -0.5) +
+                               texture(uColorTex, uv + dir *  0.5));
+  float lB = luma(cB.rgb);
+  vec4 fx = (lB < lMin || lB > lMax) ? cA : cB;
+  return mix(cM, fx, uFxaaStrength);
+}
 void main() {
-  vec4 col = texture(uColorTex, vUv);
+  vec4 col = sampleColorAA(vUv);
   float d0 = texture(uDepthTex, vUv).r;
   if (d0 >= 0.9999) { fragColor = col; return; }
   float z0 = linearize(d0);
@@ -1427,6 +1555,7 @@ void main() {
 }`);
 const ssaoVao = gl.createVertexArray();
 let ssaoFbo = null, ssaoColorTex = null, ssaoDepthTex = null, ssaoW = 0, ssaoH = 0;
+let ssaoMsaaFbo = null, ssaoMsaaColorRbo = null, ssaoMsaaDepthRbo = null, msaaSamples = 1;
 function ensureSsaoFbo(w, h) {
   if (ssaoFbo && ssaoW === w && ssaoH === h) return;
   ssaoW = w; ssaoH = h;
@@ -1450,6 +1579,24 @@ function ensureSsaoFbo(w, h) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, ssaoDepthTex, 0);
+
+  const maxS = gl.getParameter(gl.MAX_SAMPLES) || 1;
+  msaaSamples = Math.max(1, Math.min(4, maxS));
+  if (msaaSamples > 1) {
+    if (!ssaoMsaaFbo) {
+      ssaoMsaaFbo = gl.createFramebuffer();
+      ssaoMsaaColorRbo = gl.createRenderbuffer();
+      ssaoMsaaDepthRbo = gl.createRenderbuffer();
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ssaoMsaaFbo);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, ssaoMsaaColorRbo);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, msaaSamples, gl.RGBA8, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, ssaoMsaaColorRbo);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, ssaoMsaaDepthRbo);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, msaaSamples, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, ssaoMsaaDepthRbo);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) msaaSamples = 1;
+  }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }
 
@@ -1518,17 +1665,18 @@ function invertMat4(m) {
   return inv;
 }
 
-const gridLines = [];
-for (let i = -120; i <= 120; i += 10) gridLines.push(i, -120, -0.04, i, 120, -0.04, -120, i, -0.04, 120, i, -0.04);
+// Single 2-triangle quad for infinite analytic fwidth() vector floor grid + origin axes
 const gridVao = gl.createVertexArray(), gridVbo = gl.createBuffer();
 gl.bindVertexArray(gridVao); gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
-gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gridLines), gl.STATIC_DRAW);
-gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]), gl.STATIC_DRAW);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
 
 const meshVao = gl.createVertexArray();
 const posVbo = gl.createBuffer(), normVbo = gl.createBuffer(), pickVbo = gl.createBuffer(), ebo = gl.createBuffer();
 const edgeVao = gl.createVertexArray(), edgeVbo = gl.createBuffer(), edgePickVbo = gl.createBuffer();
-let indexCount = 0, edgeVertCount = 0;
+const edgeRibbonVao = gl.createVertexArray();
+const edgeRibAVbo = gl.createBuffer(), edgeRibBVbo = gl.createBuffer(), edgeRibCVbo = gl.createBuffer(), edgeRibPickVbo = gl.createBuffer();
+let indexCount = 0, edgeVertCount = 0, edgeRibbonVertCount = 0;
 
 function computeMeshBounds(mesh) {
   const p = mesh.positions || [];
@@ -1574,6 +1722,36 @@ function uploadMesh(mesh, fitCamera = false) {
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
   gl.bindBuffer(gl.ARRAY_BUFFER, edgePickVbo); gl.bufferData(gl.ARRAY_BUFFER, epids, gl.DYNAMIC_DRAW);
   gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 0, 0); gl.enableVertexAttribArray(2);
+
+  // Expand B-Rep edge segments into analytic screen-space SDF vector quad ribbons (6 verts / segment)
+  const segCount = Math.floor(edgeVertCount / 2);
+  edgeRibbonVertCount = segCount * 6;
+  const ribA = new Float32Array(edgeRibbonVertCount * 3);
+  const ribB = new Float32Array(edgeRibbonVertCount * 3);
+  const ribC = new Float32Array(edgeRibbonVertCount * 2);
+  const ribP = new Uint32Array(edgeRibbonVertCount);
+  const corners = [0, -1, 1, -1, 1, 1, 0, -1, 1, 1, 0, 1];
+  for (let s = 0; s < segCount; ++s) {
+    const iA = s * 6, iB = s * 6 + 3, pid = epids[s * 2] >>> 0;
+    const ax = ep[iA], ay = ep[iA + 1], az = ep[iA + 2];
+    const bx = ep[iB], by = ep[iB + 1], bz = ep[iB + 2];
+    for (let k = 0; k < 6; ++k) {
+      const v = s * 6 + k;
+      ribA[v * 3] = ax; ribA[v * 3 + 1] = ay; ribA[v * 3 + 2] = az;
+      ribB[v * 3] = bx; ribB[v * 3 + 1] = by; ribB[v * 3 + 2] = bz;
+      ribC[v * 2] = corners[k * 2]; ribC[v * 2 + 1] = corners[k * 2 + 1];
+      ribP[v] = pid;
+    }
+  }
+  gl.bindVertexArray(edgeRibbonVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, edgeRibAVbo); gl.bufferData(gl.ARRAY_BUFFER, ribA, gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, edgeRibBVbo); gl.bufferData(gl.ARRAY_BUFFER, ribB, gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(1);
+  gl.bindBuffer(gl.ARRAY_BUFFER, edgeRibCVbo); gl.bufferData(gl.ARRAY_BUFFER, ribC, gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(2);
+  gl.bindBuffer(gl.ARRAY_BUFFER, edgeRibPickVbo); gl.bufferData(gl.ARRAY_BUFFER, ribP, gl.DYNAMIC_DRAW);
+  gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 0, 0); gl.enableVertexAttribArray(3);
 
   const b = computeMeshBounds(mesh);
   state.meshBounds = b;
@@ -1820,7 +1998,7 @@ function syncCameraForPreset(doc) {
   }
 }
 
-async function rebuild(fitCamera = false, tol = 0.02) {
+async function rebuild(fitCamera = false, tol = 0.005) {
   if (state.buildAbort) { try { state.buildAbort.abort(); } catch {} }
   const ctrl = new AbortController();
   state.buildAbort = ctrl;
@@ -1830,7 +2008,7 @@ async function rebuild(fitCamera = false, tol = 0.02) {
       // General OCCT feature-graph evaluator (/api/occt/eval) executes ANY user .tcad document!
       const r = await fetch("/api/occt/eval", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project: state.doc, deflection: Math.max(0.03, Math.min(0.20, tol * 2.0)) }),
+        body: JSON.stringify({ project: state.doc, deflection: Math.max(0.012, Math.min(0.20, tol * 2.5)) }),
         signal: ctrl.signal,
       });
       if (r.ok) {
@@ -2356,30 +2534,17 @@ function renderScene() {
   const dark = state.theme === "dark";
   const clip = state.sectionEnabled ? [0, 0, 1, -state.sectionZ] : [0, 0, 0, 1];
 
-  // Pass 1: Render PBR solid + analytical edges + grid into offscreen RGBA8 + Depth24 SSAO FBO
-  gl.bindFramebuffer(gl.FRAMEBUFFER, ssaoFbo);
+  // Pass 1: Render PBR solid + analytic fwidth() vector grid + SDF vector B-Rep edge ribbons into 4x MSAA FBO
+  gl.bindFramebuffer(gl.FRAMEBUFFER, (msaaSamples > 1 && ssaoMsaaFbo) ? ssaoMsaaFbo : ssaoFbo);
   gl.viewport(0, 0, w, h);
+  gl.depthMask(true);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
 
-  // Horizon-fading metric grid centered on part
-  gl.enable(gl.BLEND);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  gl.useProgram(lineProg);
-  gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uViewProj"), false, vp);
-  gl.uniform3f(gl.getUniformLocation(lineProg, "uFadeCenter"), state.camera.target[0], state.camera.target[1], 0.0);
-  gl.uniform1f(gl.getUniformLocation(lineProg, "uFadeRadius"), 160.0);
-  gl.uniform4f(gl.getUniformLocation(lineProg, "uClipPlane"), 0, 0, 0, 1);
-  gl.uniform1ui(gl.getUniformLocation(lineProg, "uSelectedPick"), 0);
-  gl.uniform1ui(gl.getUniformLocation(lineProg, "uHoveredPick"), 0);
-  gl.uniform1ui(gl.getUniformLocation(lineProg, "uFailingPick"), 0);
-  gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.30 : 0.68, dark ? 0.36 : 0.73, dark ? 0.44 : 0.79, 0.55);
-  gl.bindVertexArray(gridVao); gl.drawArrays(gl.LINES, 0, gridLines.length / 3);
-  gl.disable(gl.BLEND);
-
-  // Studio PBR solid + Hover/Secondary/Failing Highlight + Section Cut
+  // 1A. Studio PBR solid + Hover/Secondary/Failing Highlight + Section Cut
   if (indexCount > 0) {
+    gl.disable(gl.BLEND);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.0, 1.0);
     gl.useProgram(pbrProg);
@@ -2394,20 +2559,45 @@ function renderScene() {
     gl.bindVertexArray(meshVao); gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
     gl.disable(gl.POLYGON_OFFSET_FILL);
   }
-  // Analytical B-Rep edges with section clipping & per-edge selection/hover/failing highlight
-  if (edgeVertCount > 0) {
-    gl.useProgram(lineProg);
-    gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uViewProj"), false, vp);
-    gl.uniform1f(gl.getUniformLocation(lineProg, "uFadeRadius"), 0.0);
-    gl.uniform4fv(gl.getUniformLocation(lineProg, "uClipPlane"), clip);
-    gl.uniform1ui(gl.getUniformLocation(lineProg, "uSelectedPick"), state.selectedPickId >>> 0);
-    gl.uniform1ui(gl.getUniformLocation(lineProg, "uHoveredPick"), state.hoveredPickId >>> 0);
-    gl.uniform1ui(gl.getUniformLocation(lineProg, "uFailingPick"), state.failingPickId >>> 0);
-    gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.88 : 0.10, dark ? 0.92 : 0.15, dark ? 0.96 : 0.22, 1.0);
-    gl.bindVertexArray(edgeVao); gl.drawArrays(gl.LINES, 0, edgeVertCount);
+
+  // 1B. Procedural Infinite Analytic fwidth() Vector Floor Grid + Origin Axes (zero GL_LINES jaggies/moire)
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  gl.useProgram(gridProg);
+  gl.uniformMatrix4fv(gl.getUniformLocation(gridProg, "uViewProj"), false, vp);
+  gl.uniform2f(gl.getUniformLocation(gridProg, "uCenter"), state.camera.target[0], state.camera.target[1]);
+  gl.uniform1f(gl.getUniformLocation(gridProg, "uExtent"), 220.0);
+  gl.uniform1f(gl.getUniformLocation(gridProg, "uFadeRadius"), 175.0);
+  gl.uniform1f(gl.getUniformLocation(gridProg, "uDark"), dark ? 1.0 : 0.0);
+  gl.bindVertexArray(gridVao); gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+  // 1C. Analytic Screen-Space Anti-Aliased Vector B-Rep Edge Ribbons (sub-pixel smoothstep SDF coverage)
+  if (edgeRibbonVertCount > 0) {
+    gl.useProgram(edgeRibbonProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(edgeRibbonProg, "uViewProj"), false, vp);
+    gl.uniform3f(gl.getUniformLocation(edgeRibbonProg, "uEye"), eye[0], eye[1], eye[2]);
+    gl.uniform2f(gl.getUniformLocation(edgeRibbonProg, "uViewport"), w, h);
+    gl.uniform1f(gl.getUniformLocation(edgeRibbonProg, "uLineWidthPx"), 1.35 * dpr);
+    gl.uniform4fv(gl.getUniformLocation(edgeRibbonProg, "uClipPlane"), clip);
+    gl.uniform1ui(gl.getUniformLocation(edgeRibbonProg, "uSelectedPick"), state.selectedPickId >>> 0);
+    gl.uniform1ui(gl.getUniformLocation(edgeRibbonProg, "uHoveredPick"), state.hoveredPickId >>> 0);
+    gl.uniform1ui(gl.getUniformLocation(edgeRibbonProg, "uFailingPick"), state.failingPickId >>> 0);
+    gl.uniform4f(gl.getUniformLocation(edgeRibbonProg, "uColor"), dark ? 0.88 : 0.09, dark ? 0.92 : 0.14, dark ? 0.96 : 0.22, dark ? 0.92 : 0.88);
+    gl.bindVertexArray(edgeRibbonVao); gl.drawArrays(gl.TRIANGLES, 0, edgeRibbonVertCount);
+  }
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
+
+  // Resolve 4x MSAA Offscreen FBO -> single-sampled color & depth textures for Pass-2 SSAO
+  if (msaaSamples > 1 && ssaoMsaaFbo) {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, ssaoMsaaFbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, ssaoFbo);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
   }
 
-  // Pass 2: True Depth-Texture 12-Tap SSAO/GTAO Composite onto Canvas
+  // Pass 2: True Depth-Texture 12-Tap SSAO/GTAO (+ adaptive FXAA fallback if MSAA < 4x) onto Canvas
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, w, h);
   gl.disable(gl.DEPTH_TEST);
@@ -2419,6 +2609,7 @@ function renderScene() {
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ssaoDepthTex);
   gl.uniform1i(gl.getUniformLocation(ssaoProg, "uDepthTex"), 1);
   gl.uniform2f(gl.getUniformLocation(ssaoProg, "uTexelSize"), 1.0 / w, 1.0 / h);
+  gl.uniform1f(gl.getUniformLocation(ssaoProg, "uFxaaStrength"), (msaaSamples >= 4) ? 0.0 : 0.85);
   gl.bindVertexArray(ssaoVao);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST);
@@ -2709,6 +2900,11 @@ function gpuPickAt(clientX, clientY) {
   const clip = state.sectionEnabled ? [0, 0, 1, -state.sectionZ] : [0, 0, 0, 1];
   const px = Math.max(0, Math.min(w - 1, Math.round(clientX * dpr)));
   const py = Math.max(0, Math.min(h - 1, h - 1 - Math.round(clientY * dpr)));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, w, h);
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+  gl.enable(gl.DEPTH_TEST);
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.useProgram(pickProg);
   gl.uniformMatrix4fv(gl.getUniformLocation(pickProg, "uViewProj"), false, vp);
@@ -3071,7 +3267,7 @@ function renderNumpad(cols, rows) {
   dial.addEventListener("pointerup", () => {
     if (!scrubDrag) return;
     scrubDrag = null;
-    rebuild(false, 0.02); // fine background tessellation
+    rebuild(false, 0.005); // fine background tessellation
   });
   np.appendChild(dial);
 
@@ -3101,7 +3297,7 @@ function renderNumpad(cols, rows) {
           } else if (state.doc.features[0]?.height_or_depth) {
             pushUndo();
             state.doc.features[0].height_or_depth = val;
-            rebuild(false, 0.02);
+            rebuild(false, 0.005);
             showToast(`Committed ${val.toFixed(2)} mm`);
           }
         }
@@ -3828,7 +4024,7 @@ glCanvas.addEventListener("pointerup", (e) => {
     state.implicitBoolFid = 0;
     state.implicitBoolAccum = 0;
     state.fsmState = CadState.EntitySelected;
-    rebuild(false, 0.02); // fine background tessellation pass on pointer-up
+    rebuild(false, 0.005); // fine background tessellation pass on pointer-up
     completeCoachStep(1);
     updateHud(); renderScene();
     return;
