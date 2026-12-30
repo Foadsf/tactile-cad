@@ -16,6 +16,7 @@
 #include <GL/glew.h>
 
 #include <QApplication>
+#include <QBoxLayout>
 #include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -485,7 +486,7 @@ public:
     double phase = 0.0;
 
     explicit GestureAnimWidget(Kind k = PinchPan, QWidget* parent = nullptr) : QWidget(parent), kind(k) {
-        setFixedSize(62, 62);
+        setFixedSize(40, 40);
     }
 
     void set_phase(double p) { phase = p; update(); }
@@ -494,9 +495,10 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        p.setBrush(QColor(18, 58, 99, 18));
-        p.setPen(QPen(QColor(18, 58, 99, 45), 1.0));
-        p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 11, 11);
+        p.scale(width() / 62.0, height() / 62.0);
+        p.setBrush(QColor(18, 58, 99, 16));
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(2, 2, 58, 58);
 
         const double s = std::sin(phase * 2.0 * kPi);
         const double u = std::fmod(phase, 1.0);
@@ -576,7 +578,8 @@ public:
     std::function<void(double, double)> on_drag;
 
     explicit ViewCubeWidget(QWidget* parent = nullptr) : QWidget(parent) {
-        setFixedSize(84, 84);
+        setFixedSize(76, 76);
+        setAttribute(Qt::WA_TranslucentBackground, true);
         setCursor(Qt::OpenHandCursor);
         setAccessibleName("3D ViewCube Orientation Control");
     }
@@ -587,9 +590,6 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        p.setBrush(dark_theme ? QColor(22, 29, 39, 224) : QColor(250, 252, 255, 232));
-        p.setPen(QPen(dark_theme ? QColor(210, 226, 244, 48) : QColor(18, 58, 99, 44), 1.0));
-        p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 14, 14);
 
         const Vec3 eye{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
         const Mat4f vp = mat4_mul(perspective_gl(0.62f, 1.0f, 0.5f, 20.0f),
@@ -1399,8 +1399,11 @@ public:
     void toggle_inspector(int detent) { inspector_detent_ = detent; update_hud_layout(); }
     void set_kernel_occt(bool use_occt) {
         use_occt_ = use_occt;
-        btn_kernel_->setText(use_occt_ ? "OCCT 7.9" : "DCEL");
+        const QString kl = use_occt_ ? "OCCT 7.9" : "DCEL";
+        btn_kernel_->setText(kl);
         btn_kernel_->setProperty("accent", use_occt_);
+        btn_kernel_chip_->setText(kl);
+        btn_kernel_chip_->setProperty("accent", use_occt_);
         apply_theme();
         rebuild_model(false);
     }
@@ -1636,12 +1639,35 @@ private:
         rebuild_model(false);
     }
 
+    enum class Morphology { PhonePortrait, PhoneLandscape, FoldableSquare, TabletStudio, DesktopWide };
+
+    static Morphology classify_morphology(int w, int h) {
+        const double aspect = static_cast<double>(w) / std::max(1, h);
+        if (h < 460 && aspect > 1.35) return Morphology::PhoneLandscape;
+        if (w < 540 && aspect < 0.88) return Morphology::PhonePortrait;
+        if (w < 1080 && aspect >= 0.85 && aspect <= 1.28) return Morphology::FoldableSquare;
+        if (w < 1380) return Morphology::TabletStudio;
+        return Morphology::DesktopWide;
+    }
+
+    void toggle_studio_menu(QWidget* anchor) {
+        if (!studio_menu_->isHidden()) { studio_menu_->setVisible(false); return; }
+        studio_menu_->adjustSize();
+        const int mw = 244, mh = std::max(210, studio_menu_->sizeHint().height());
+        const QPoint br = anchor->mapTo(viewport_, QPoint(anchor->width(), anchor->height()));
+        const int x = std::clamp(br.x() - mw, 12, std::max(12, viewport_->width() - mw - 12));
+        const int y = std::clamp(br.y() + 8, 12, std::max(12, viewport_->height() - mh - 12));
+        studio_menu_->setGeometry(x, y, mw, mh);
+        studio_menu_->setVisible(true);
+        studio_menu_->raise();
+    }
+
     void build_hud_widgets() {
-        // 1. Floating Top Bar
+        // 1. Minimalist Identity Capsule (#topBar)
         top_bar_ = new QFrame(viewport_);
-        top_bar_->setObjectName("hudCard");
+        top_bar_->setObjectName("hudCapsule");
         auto* tbl = new QHBoxLayout(top_bar_);
-        tbl->setContentsMargins(10, 4, 10, 4); tbl->setSpacing(6);
+        tbl->setContentsMargins(6, 4, 8, 4); tbl->setSpacing(6);
 
         const QString logo_path = resolve_icon_path("tactilecad_logo_64.png");
         if (!logo_path.isEmpty()) {
@@ -1651,9 +1677,9 @@ private:
             tbl->addWidget(logo_lbl);
         }
 
-        auto* brand = new QLabel("TactileCAD", top_bar_);
-        brand->setObjectName("brandLabel");
-        tbl->addWidget(brand);
+        brand_lbl_ = new QLabel("TactileCAD", top_bar_);
+        brand_lbl_->setObjectName("brandLabel");
+        tbl->addWidget(brand_lbl_);
 
         preset_combo_ = new QComboBox(top_bar_);
         preset_combo_->setAccessibleName("Part Preset Selector");
@@ -1661,68 +1687,105 @@ private:
         preset_combo_->addItem(load_cad_icon("icon_revolve.png"), "Turned Flange");
         preset_combo_->addItem(load_cad_icon("icon_shell.png"), "Shelled Enclosure");
         preset_combo_->setIconSize(QSize(16, 16));
-        preset_combo_->setMinimumWidth(148);
+        preset_combo_->setMinimumWidth(134);
         connect(preset_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
             push_undo(); close_radial_menu(); preset_idx_ = idx; doc_ = make_preset(idx); rebuild_model(true);
         });
         tbl->addWidget(preset_combo_);
 
-        btn_kernel_ = new QPushButton("DCEL", top_bar_);
-        btn_kernel_->setAccessibleName("Toggle Geometry Kernel");
+        btn_kernel_chip_ = new QPushButton("DCEL", top_bar_);
+        btn_kernel_chip_->setObjectName("softChip");
+        btn_kernel_chip_->setAccessibleName("Toggle Geometry Kernel");
+#ifndef TCAD_HAS_OCCT
+        btn_kernel_chip_->setEnabled(false);
+#endif
+        connect(btn_kernel_chip_, &QPushButton::clicked, this, [this]() { set_kernel_occt(!use_occt_); });
+        tbl->addWidget(btn_kernel_chip_);
+
+        btn_more_inline_ = new QPushButton("...", top_bar_);
+        btn_more_inline_->setToolTip("Studio Settings & Gestures");
+        connect(btn_more_inline_, &QPushButton::clicked, this, [this]() { toggle_studio_menu(btn_more_inline_); });
+        btn_more_inline_->setVisible(false);
+        tbl->addWidget(btn_more_inline_);
+
+        // 1b. Adaptive Utility Capsule (Top-right on desktop/tablet, vertical rail on short landscape, lower-left corner on foldable)
+        util_bar_ = new QFrame(viewport_);
+        util_bar_->setObjectName("hudCapsule");
+        util_layout_ = new QBoxLayout(QBoxLayout::LeftToRight, util_bar_);
+        util_layout_->setContentsMargins(4, 4, 4, 4); util_layout_->setSpacing(2);
+
+        auto add_util = [&](const QString& icon, const QString& text, const QString& tip, auto fn) {
+            auto* b = new QPushButton(icon.isEmpty() ? text : "", util_bar_);
+            if (!icon.isEmpty()) { b->setIcon(load_cad_icon(icon)); b->setIconSize(QSize(17, 17)); }
+            b->setFixedSize(36, 36);
+            b->setToolTip(tip);
+            b->setAccessibleName(tip);
+            connect(b, &QPushButton::clicked, this, fn);
+            util_layout_->addWidget(b);
+            return b;
+        };
+        add_util("icon_undo.png", "", "Undo (2-finger tap)", [this]() { do_undo(false); });
+        add_util("icon_redo.png", "", "Redo (3-finger tap)", [this]() { do_redo(false); });
+        add_util("icon_tree.png", "", "Toggle Feature Tree", [this]() {
+            studio_menu_->setVisible(false); inspector_detent_ = inspector_detent_ == 0 ? 1 : 0; update_hud_layout();
+        });
+        btn_guide_util_ = add_util("", "?", "Animated Gesture Guide", [this]() {
+            studio_menu_->setVisible(false); gesture_sheet_->setVisible(!gesture_sheet_->isVisible()); update_hud_layout();
+        });
+        btn_more_util_ = add_util("", "...", "Studio Settings", [this]() { toggle_studio_menu(btn_more_util_); });
+
+        // 1c. Single Clean '...' Studio Settings Popover (absorbs secondary settings -> zero canvas bloat!)
+        studio_menu_ = new QFrame(viewport_);
+        studio_menu_->setObjectName("hudCard");
+        auto* sml = new QVBoxLayout(studio_menu_);
+        sml->setContentsMargins(10, 10, 10, 10); sml->setSpacing(6);
+        auto add_sm_row = [&](const QString& label, const QString& init_val, bool accent, auto fn) {
+            auto* row = new QHBoxLayout();
+            auto* l = new QLabel(label, studio_menu_);
+            auto* b = new QPushButton(init_val, studio_menu_);
+            b->setObjectName("softChip");
+            if (accent) b->setProperty("accent", true);
+            connect(b, &QPushButton::clicked, this, fn);
+            row->addWidget(l, 1); row->addWidget(b);
+            sml->addLayout(row);
+            return b;
+        };
+        btn_kernel_ = add_sm_row("Geometry Kernel", "DCEL", false, [this]() { set_kernel_occt(!use_occt_); });
 #ifndef TCAD_HAS_OCCT
         btn_kernel_->setEnabled(false);
 #endif
-        connect(btn_kernel_, &QPushButton::clicked, this, [this]() { set_kernel_occt(!use_occt_); });
-        tbl->addWidget(btn_kernel_);
-
-        auto* btn_undo = new QPushButton(load_cad_icon("icon_undo.png"), "Undo", top_bar_);
-        btn_undo->setIconSize(QSize(16, 16));
-        connect(btn_undo, &QPushButton::clicked, this, [this]() { do_undo(false); });
-        tbl->addWidget(btn_undo);
-
-        auto* btn_redo = new QPushButton(load_cad_icon("icon_redo.png"), "Redo", top_bar_);
-        btn_redo->setIconSize(QSize(16, 16));
-        connect(btn_redo, &QPushButton::clicked, this, [this]() { do_redo(false); });
-        tbl->addWidget(btn_redo);
-
-        auto* btn_tree = new QPushButton(load_cad_icon("icon_tree.png"), "Tree", top_bar_);
-        btn_tree->setIconSize(QSize(16, 16));
-        btn_tree->setAccessibleName("Toggle Feature Tree");
-        connect(btn_tree, &QPushButton::clicked, this, [this]() { inspector_detent_ = inspector_detent_ == 0 ? 1 : 0; update_hud_layout(); });
-        tbl->addWidget(btn_tree);
-
-        btn_hand_ = new QPushButton("RH", top_bar_);
-        btn_hand_->setToolTip("Mirror Left / Right Handed Layout");
-        connect(btn_hand_, &QPushButton::clicked, this, [this]() {
+        btn_hand_ = add_sm_row("Handedness", "Right (RH)", false, [this]() {
             left_handed_ = !left_handed_;
-            btn_hand_->setText(left_handed_ ? "LH" : "RH");
+            btn_hand_->setText(left_handed_ ? "Left (LH)" : "Right (RH)");
             update_hud_layout();
             show_echo(left_handed_ ? "Left-Handed Layout" : "Right-Handed Layout");
         });
-        tbl->addWidget(btn_hand_);
-
-        auto* btn_guide = new QPushButton("?", top_bar_);
-        btn_guide->setToolTip("Animated Multi-Finger Gesture Guide");
-        btn_guide->setAccessibleName("Open Animated Gesture Guide");
-        connect(btn_guide, &QPushButton::clicked, this, [this]() {
-            gesture_sheet_->setVisible(!gesture_sheet_->isVisible());
-            update_hud_layout();
+        btn_snap_menu_ = add_sm_row("Push/Pull Snap", "1.0 mm", false, [this]() {
+            snap_step_mm_ = (snap_step_mm_ >= 0.9) ? 0.5 : ((snap_step_mm_ >= 0.4) ? 0.1 : 1.0);
+            btn_snap_menu_->setText(QString("%1 mm").arg(snap_step_mm_, 0, 'f', 1));
+            btn_snap_menu_->setProperty("accent", snap_step_mm_ <= 0.15);
+            apply_theme();
+            show_echo(QString("Snap %1 mm").arg(snap_step_mm_, 0, 'f', 1));
         });
-        tbl->addWidget(btn_guide);
-
-        auto* btn_theme = new QPushButton("Theme", top_bar_);
-        connect(btn_theme, &QPushButton::clicked, this, [this]() {
+        btn_theme_menu_ = add_sm_row("Studio Theme", "Light", false, [this]() {
             dark_theme_ = !dark_theme_;
             viewport_->dark_theme = dark_theme_;
             viewcube_->dark_theme = dark_theme_;
+            btn_theme_menu_->setText(dark_theme_ ? "Dark" : "Light");
             apply_theme(); viewport_->update(); viewcube_->update();
         });
-        tbl->addWidget(btn_theme);
+        add_sm_row("Multi-Finger Guide", "Open", false, [this]() {
+            studio_menu_->setVisible(false); gesture_sheet_->setVisible(true); update_hud_layout();
+        });
+        add_sm_row("Interactive Tour", "Replay", true, [this]() {
+            studio_menu_->setVisible(false); coach_step_ = 0; update_hud_layout();
+        });
+        studio_menu_->setVisible(false);
 
-        // 2. Interactive 3D ViewCube + ISO Button
+        // 2. Frameless Interactive 3D ViewCube + ISO Pill
         viewcube_wrap_ = new QWidget(viewport_);
         auto* vcl = new QVBoxLayout(viewcube_wrap_);
-        vcl->setContentsMargins(0, 0, 0, 0); vcl->setSpacing(4);
+        vcl->setContentsMargins(0, 0, 0, 0); vcl->setSpacing(2);
         viewcube_ = new ViewCubeWidget(viewcube_wrap_);
         viewcube_->on_snap = [this](const QString& name) { snap_standard_view(name); };
         viewcube_->on_drag = [this](double dyaw, double dpitch) {
@@ -1733,23 +1796,11 @@ private:
             viewcube_->update(); viewport_->update();
         };
         auto* btn_iso = new QPushButton("ISO", viewcube_wrap_);
-        btn_iso->setFixedWidth(56);
+        btn_iso->setObjectName("hudCapsule");
+        btn_iso->setFixedSize(44, 22);
         connect(btn_iso, &QPushButton::clicked, this, [this]() { snap_standard_view("ISO"); });
         vcl->addWidget(viewcube_, 0, Qt::AlignHCenter);
         vcl->addWidget(btn_iso, 0, Qt::AlignHCenter);
-
-        // 3. Bimanual Thumb Snap Modifier Pill
-        btn_thumb_snap_ = new QPushButton("SNAP\n1.0 mm", viewport_);
-        btn_thumb_snap_->setObjectName("hudCard");
-        btn_thumb_snap_->setAccessibleName("Bimanual Thumb Snap Precision");
-        btn_thumb_snap_->setFixedSize(72, 48);
-        connect(btn_thumb_snap_, &QPushButton::clicked, this, [this]() {
-            snap_step_mm_ = (snap_step_mm_ >= 0.9) ? 0.5 : ((snap_step_mm_ >= 0.4) ? 0.1 : 1.0);
-            btn_thumb_snap_->setText(QString("SNAP\n%1 mm").arg(snap_step_mm_, 0, 'f', 1));
-            btn_thumb_snap_->setProperty("accent", snap_step_mm_ <= 0.15);
-            apply_theme();
-            show_echo(QString("Snap %1 mm").arg(snap_step_mm_, 0, 'f', 1));
-        });
 
         // 4. Contextual Radial / Pie Marking Menu (6 radial buttons around picked entity)
         radial_frame_ = new QWidget(viewport_);
@@ -1769,6 +1820,7 @@ private:
             const int bx = static_cast<int>(118 + 78.0 * std::cos(ang)) - bw / 2;
             const int by = static_cast<int>(118 + 78.0 * std::sin(ang)) - bh / 2;
             auto* b = new QPushButton(rad_items[i].label, radial_frame_);
+            b->setObjectName("radBtn");
             if (!rad_items[i].icon.isEmpty()) {
                 b->setIcon(load_cad_icon(rad_items[i].icon, rad_items[i].prop != nullptr));
                 b->setIconSize(QSize(16, 16));
@@ -1779,48 +1831,45 @@ private:
         }
         radial_frame_->setVisible(false);
 
-        // 5. Floating Bottom Context Bar
+        // 5. Metamorphosing Tool Rail / Thumb Dock (flips vertically on wide/tablet/landscape, horizontal on portrait/foldable!)
         context_bar_ = new QFrame(viewport_);
         context_bar_->setObjectName("hudCard");
-        auto* cbl = new QHBoxLayout(context_bar_);
-        cbl->setContentsMargins(8, 4, 8, 4); cbl->setSpacing(6);
-        auto add_ctx = [&](const QString& text, const QString& icon_name, const char* prop, auto fn) {
-            auto* b = new QPushButton(text, context_bar_);
+        ctx_layout_ = new QBoxLayout(QBoxLayout::TopToBottom, context_bar_);
+        ctx_layout_->setContentsMargins(5, 6, 5, 6); ctx_layout_->setSpacing(4);
+        auto add_ctx = [&](const QString& label, const QString& icon_name, const char* prop, auto fn) {
+            auto* b = new QPushButton(label, context_bar_);
             if (!icon_name.isEmpty()) {
                 b->setIcon(load_cad_icon(icon_name, prop != nullptr));
-                b->setIconSize(QSize(17, 17));
+                b->setIconSize(QSize(18, 18));
             }
+            b->setToolTip(label);
             if (prop) b->setProperty(prop, true);
             connect(b, &QPushButton::clicked, this, fn);
-            cbl->addWidget(b);
+            ctx_layout_->addWidget(b);
+            ctx_buttons_.push_back({b, label});
+            return b;
         };
         add_ctx("Sketch", "icon_sketch.png", "primary", [this]() { enter_sketch_mode(); });
-        add_ctx("Push/Pull +2", "icon_extrude.png", "accent", [this]() {
+        add_ctx("Pull", "icon_extrude.png", "accent", [this]() {
             if (!doc_.features.empty() && doc_.features[0].height_or_depth > 0) {
                 push_undo(); doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0);
                 rebuild_model(false); complete_coach_step(1);
             }
         });
-        add_ctx("Push/Pull -2", "icon_extrude.png", nullptr, [this]() {
-            if (!doc_.features.empty() && doc_.features[0].height_or_depth > 8.0) {
-                push_undo(); doc_.features[0].height_or_depth = std::max(6.0, doc_.features[0].height_or_depth - 2.0);
-                rebuild_model(false);
-            }
-        });
-        add_ctx("Fillet +1", "icon_fillet.png", nullptr, [this]() {
+        add_ctx("Fillet", "icon_fillet.png", nullptr, [this]() {
             for (auto& f : doc_.features) if (f.type == FeatureType::CornerFillet) {
                 push_undo(); for (auto& [idx, r] : f.corner_radii) r = std::min(14.0, r + 1.0);
                 rebuild_model(false); break;
             }
         });
-        add_ctx("Numpad", "", nullptr, [this]() {
-            if (fsm_state_ == 5) { fsm_state_ = 0; update_hud_layout(); } else open_numpad();
+        add_ctx("Tree", "icon_tree.png", nullptr, [this]() {
+            inspector_detent_ = inspector_detent_ == 0 ? 1 : 0; update_hud_layout();
         });
-        add_ctx("Fit View", "icon_fit.png", nullptr, [this]() { snap_standard_view("ISO"); });
+        add_ctx("Fit", "icon_fit.png", nullptr, [this]() { snap_standard_view("ISO"); });
 
         // 5b. Floating 2D Sketch-on-Face Action Bar
         sketch_bar_ = new QFrame(viewport_);
-        sketch_bar_->setObjectName("hudCard");
+        sketch_bar_->setObjectName("hudCapsule");
         auto* sbl = new QHBoxLayout(sketch_bar_);
         sbl->setContentsMargins(8, 4, 8, 4); sbl->setSpacing(6);
         auto add_sk = [&](const QString& text, const char* prop, auto fn) {
@@ -1832,24 +1881,22 @@ private:
         add_sk("Cut Hole", "accent", [this]() { commit_sketch_feature("hole"); });
         add_sk("Cut Pocket", "primary", [this]() { commit_sketch_feature("pocket"); });
         add_sk("Extrude Boss", "primary", [this]() { commit_sketch_feature("boss"); });
-        add_sk("Done Sketch", nullptr, [this]() { exit_sketch_mode(); });
+        add_sk("Done", nullptr, [this]() { exit_sketch_mode(); });
         sketch_bar_->setVisible(false);
 
-        // 6. Floating First-Run Interactive Guided Coach Card (with 60fps ghost-finger widget)
+        // 6. Whisper-Thin Floating First-Run Guided Onboarding Capsule (bottom-center, zero sky clutter!)
         coach_card_ = new QFrame(viewport_);
-        coach_card_->setObjectName("hudCard");
+        coach_card_->setObjectName("hudCapsule");
         auto* cl = new QHBoxLayout(coach_card_);
-        cl->setContentsMargins(10, 8, 12, 8); cl->setSpacing(10);
+        cl->setContentsMargins(8, 5, 10, 5); cl->setSpacing(10);
         coach_anim_ = new GestureAnimWidget(GestureAnimWidget::PinchPan, coach_card_);
         cl->addWidget(coach_anim_);
-        auto* ccol = new QVBoxLayout(); ccol->setSpacing(2);
-        coach_step_lbl_ = new QLabel("GUIDED TOUR - STEP 1 OF 4", coach_card_);
-        coach_step_lbl_->setStyleSheet("color: #0c7a6b; font-weight: 800; font-size: 10px;");
-        coach_title_lbl_ = new QLabel("Orbit, Pan & Pinch", coach_card_);
+        auto* ccol = new QVBoxLayout(); ccol->setSpacing(1);
+        coach_title_lbl_ = new QLabel("Orbit & Pan", coach_card_);
         coach_title_lbl_->setObjectName("brandLabel");
-        coach_desc_lbl_ = new QLabel("Drag 1 finger to orbit, 2 fingers to pan + pinch, or tap the 3D ViewCube.", coach_card_);
-        coach_desc_lbl_->setWordWrap(true);
-        auto* cbtns = new QHBoxLayout();
+        coach_desc_lbl_ = new QLabel("1-finger orbit, 2-finger pan + pinch, or tap the 3D ViewCube", coach_card_);
+        ccol->addWidget(coach_title_lbl_); ccol->addWidget(coach_desc_lbl_);
+        cl->addLayout(ccol, 1);
         auto* btn_skip = new QPushButton("Skip", coach_card_);
         btn_coach_next_ = new QPushButton("Next", coach_card_);
         btn_coach_next_->setProperty("accent", true);
@@ -1857,36 +1904,22 @@ private:
         connect(btn_coach_next_, &QPushButton::clicked, this, [this]() {
             if (coach_step_ < 3) { coach_step_++; update_hud_layout(); } else dismiss_coach();
         });
-        cbtns->addStretch(); cbtns->addWidget(btn_skip); cbtns->addWidget(btn_coach_next_);
-        ccol->addWidget(coach_step_lbl_); ccol->addWidget(coach_title_lbl_); ccol->addWidget(coach_desc_lbl_); ccol->addLayout(cbtns);
-        cl->addLayout(ccol, 1);
-
-        // 7. Live FSM Contextual 1-Line Hint Pill
-        hint_pill_ = new QFrame(viewport_);
-        hint_pill_->setObjectName("hudCard");
-        auto* hpl = new QHBoxLayout(hint_pill_);
-        hpl->setContentsMargins(12, 3, 8, 3); hpl->setSpacing(8);
-        hint_lbl_ = new QLabel(hint_pill_);
-        auto* btn_hclose = new QPushButton("x", hint_pill_);
-        btn_hclose->setFixedSize(20, 20);
-        btn_hclose->setStyleSheet("padding: 0px; border: none; background: transparent; font-weight: 700;");
-        connect(btn_hclose, &QPushButton::clicked, this, [this]() { hints_dismissed_ = true; update_hud_layout(); });
-        hpl->addWidget(hint_lbl_); hpl->addWidget(btn_hclose);
+        cl->addWidget(btn_skip); cl->addWidget(btn_coach_next_);
 
         // 8. Animated '?' Multi-Finger Gesture Cheat-Sheet Modal
         gesture_sheet_ = new QFrame(viewport_);
         gesture_sheet_->setObjectName("hudCard");
         auto* gsl = new QVBoxLayout(gesture_sheet_);
-        gsl->setContentsMargins(14, 12, 14, 12); gsl->setSpacing(10);
+        gsl->setContentsMargins(16, 14, 16, 14); gsl->setSpacing(10);
         auto* gsh = new QHBoxLayout();
         auto* gstitle = new QLabel("Multi-Finger Gestures & Touch Guide", gesture_sheet_);
         gstitle->setObjectName("brandLabel");
-        auto* btn_replay = new QPushButton("Replay Interactive Tour", gesture_sheet_);
+        auto* btn_replay = new QPushButton("Replay Tour", gesture_sheet_);
         btn_replay->setProperty("accent", true);
         auto* btn_gclose = new QPushButton("Close", gesture_sheet_);
+        btn_gclose->setObjectName("softChip");
         connect(btn_replay, &QPushButton::clicked, this, [this]() {
             gesture_sheet_->setVisible(false);
-            hints_dismissed_ = false;
             coach_step_ = 0;
             update_hud_layout();
         });
@@ -1909,6 +1942,7 @@ private:
             tile->setObjectName("metricBox");
             auto* tl = new QVBoxLayout(tile); tl->setSpacing(4); tl->setAlignment(Qt::AlignCenter);
             auto* aw = new GestureAnimWidget(specs[i].k, tile);
+            aw->setFixedSize(56, 56);
             guide_anims_.push_back(aw);
             auto* t1 = new QLabel(specs[i].title, tile); t1->setObjectName("brandLabel"); t1->setAlignment(Qt::AlignCenter);
             auto* t2 = new QLabel(specs[i].desc, tile); t2->setAlignment(Qt::AlignCenter); t2->setWordWrap(true);
@@ -1925,13 +1959,13 @@ private:
 
         echo_lbl_ = new QLabel(viewport_);
         echo_lbl_->setAlignment(Qt::AlignCenter);
-        echo_lbl_->setStyleSheet("background: rgba(17,28,41,220); color: white; border-radius: 14px; font-weight: 700; font-size: 14px; padding: 6px 14px;");
+        echo_lbl_->setStyleSheet("background: rgba(17,28,41,220); color: white; border-radius: 16px; font-weight: 700; font-size: 14px; padding: 6px 16px;");
         echo_lbl_->setVisible(false);
         echo_timer_.setSingleShot(true);
         connect(&echo_timer_, &QTimer::timeout, this, [this]() { echo_lbl_->setVisible(false); });
 
         zen_restore_ = new QPushButton("Exit Zen Mode (or 4-finger tap)", viewport_);
-        zen_restore_->setObjectName("hudCard");
+        zen_restore_->setObjectName("hudCapsule");
         connect(zen_restore_, &QPushButton::clicked, this, [this]() { toggle_zen_mode(); });
         zen_restore_->setVisible(false);
 
@@ -1939,11 +1973,12 @@ private:
         inspector_ = new QFrame(viewport_);
         inspector_->setObjectName("hudCard");
         auto* il = new QVBoxLayout(inspector_);
-        il->setContentsMargins(12, 10, 12, 10); il->setSpacing(8);
+        il->setContentsMargins(14, 12, 14, 12); il->setSpacing(8);
         auto* ihead = new QHBoxLayout();
-        auto* ititle = new QLabel("Feature Tree & Metrology", inspector_);
+        auto* ititle = new QLabel("Feature Tree", inspector_);
         ititle->setObjectName("brandLabel");
         auto* btn_close = new QPushButton("Close", inspector_);
+        btn_close->setObjectName("softChip");
         connect(btn_close, &QPushButton::clicked, this, [this]() { inspector_detent_ = 0; update_hud_layout(); });
         ihead->addWidget(ititle); ihead->addStretch(); ihead->addWidget(btn_close);
         il->addLayout(ihead);
@@ -2120,20 +2155,16 @@ private:
                     : QString("Sketch Rect %1x%2 mm").arg(viewport_->sketch_shape.rw, 0, 'f', 1).arg(viewport_->sketch_shape.rh, 0, 'f', 1))
                 : "Sketch on Top Face: draw circle or rect");
         } else if (!doc_.features.empty()) {
-            dim_pill_->setText(QString("H = %1 mm (tap to edit)").arg(doc_.features[0].height_or_depth, 0, 'f', 1));
+            dim_pill_->setText(QString("H = %1 mm").arg(doc_.features[0].height_or_depth, 0, 'f', 1));
         }
-
-        if (viewport_->sketch_mode)
-            hint_lbl_->setText("Draw rough circle or box -> auto-snaps  |  Tap Cut Hole / Pocket / Boss  |  2-finger Tap Undo");
-        else if (viewport_->selected_pick_id != 0)
-            hint_lbl_->setText("Drag pulsing teal Z handle to Push/Pull  |  Tap radial ring  |  Double-tap face to align");
-        else
-            hint_lbl_->setText("1-finger Orbit  |  2-finger Pan & Pinch  |  2-finger Tap Undo  |  3-finger Redo  |  Hold 2.5x Loupe  |  Double-tap Fit");
     }
 
     void update_hud_layout() {
         const int w = std::max(320, viewport_->width());
         const int h = std::max(240, viewport_->height());
+        const Morphology morph = classify_morphology(w, h);
+        const int m = (w < 500) ? 10 : 16;
+
         tcad_viewport_env_t env{};
         env.width_px = w; env.height_px = h; env.dpi_x = 108.0; env.dpi_y = 108.0; env.font_scale = 1.0;
         env.handedness = left_handed_ ? 1 : 0;
@@ -2145,8 +2176,8 @@ private:
         tcad_solve_hud_layout(&env, &q, &last_layout_);
 
         if (zen_mode_) {
-            for (QWidget* wid : std::vector<QWidget*>{top_bar_, context_bar_, sketch_bar_, inspector_, numpad_, dim_pill_,
-                                                      viewcube_wrap_, btn_thumb_snap_, coach_card_, hint_pill_, radial_frame_})
+            for (QWidget* wid : std::vector<QWidget*>{top_bar_, util_bar_, context_bar_, sketch_bar_, inspector_,
+                                                      numpad_, dim_pill_, viewcube_wrap_, coach_card_, studio_menu_, radial_frame_})
                 wid->setVisible(false);
             zen_restore_->adjustSize();
             zen_restore_->setGeometry(w - zen_restore_->width() - 28, 12, zen_restore_->width() + 16, 36);
@@ -2155,68 +2186,132 @@ private:
         }
         zen_restore_->setVisible(false);
 
-        const int tb_w = std::min(w - 24, std::max(640, top_bar_->sizeHint().width()));
-        top_bar_->setGeometry((w - tb_w) / 2, 10, tb_w, 46);
+        // 1. Identity Capsule & Utility Capsule morph cleanly per device class
+        const bool is_phone_p = (morph == Morphology::PhonePortrait);
+        const bool is_phone_l = (morph == Morphology::PhoneLandscape);
+        const bool is_fold    = (morph == Morphology::FoldableSquare);
+        const bool is_wide    = (morph == Morphology::DesktopWide);
+
+        brand_lbl_->setVisible(!is_phone_p && !is_phone_l && !is_fold);
+        preset_combo_->setVisible(!is_phone_l);
+        btn_kernel_chip_->setVisible(!is_phone_p && !is_phone_l);
+        btn_more_inline_->setVisible(is_phone_p || is_phone_l);
+        btn_guide_util_->setVisible(!is_phone_l && !is_fold);
+        btn_more_util_->setVisible(!is_phone_l);
+
         top_bar_->setVisible(!orbiting_ && last_layout_.top_bar_visible != 0);
+        if (is_phone_p) {
+            const int tbw = std::min(w - 2 * m, 240);
+            top_bar_->setGeometry((w - tbw) / 2, m, tbw, 44);
+            util_bar_->setVisible(false);
+        } else if (is_phone_l) {
+            top_bar_->setGeometry(m, m, 84, 40);
+            util_layout_->setDirection(QBoxLayout::TopToBottom);
+            const int uw = 46, uh = 132;
+            const int ux = left_handed_ ? (w - m - uw) : m;
+            util_bar_->setGeometry(ux, m + 48 + std::max(0, (h - 2 * m - 48 - uh) / 2), uw, uh);
+            util_bar_->setVisible(!orbiting_);
+        } else if (is_fold) {
+            const int tbw = std::min(w - 2 * m, 260);
+            top_bar_->setGeometry((w - tbw) / 2, m, tbw, 44);
+            util_layout_->setDirection(QBoxLayout::LeftToRight);
+            const int uw = 160, uh = 46;
+            util_bar_->setGeometry(left_handed_ ? (w - m - uw) : m, h - m - uh, uw, uh);
+            util_bar_->setVisible(!orbiting_);
+        } else {
+            const int tbw = std::min(w / 2, is_wide ? 355 : 325);
+            top_bar_->setGeometry(m, m, tbw, 44);
+            util_layout_->setDirection(QBoxLayout::LeftToRight);
+            const int uw = 198, uh = 44;
+            util_bar_->setGeometry(w - m - uw, m, uw, uh);
+            util_bar_->setVisible(!orbiting_);
+        }
 
-        const int cb_w = std::min(w - 24, std::max(520, context_bar_->sizeHint().width()));
-        context_bar_->setGeometry((w - cb_w) / 2, h - 58, cb_w, 46);
-        context_bar_->setVisible(!orbiting_ && last_layout_.context_bar_visible != 0 && !viewport_->sketch_mode);
-
-        const int sb_w = std::min(w - 24, std::max(400, sketch_bar_->sizeHint().width()));
-        sketch_bar_->setGeometry((w - sb_w) / 2, h - 58, sb_w, 46);
-        sketch_bar_->setVisible(!orbiting_ && viewport_->sketch_mode);
-
-        // ViewCube in top-right (mirrors to top-left if Left-Handed & inspector closed)
-        const int vcx = (left_handed_ && inspector_detent_ == 0) ? 14 : (w - 98);
-        viewcube_wrap_->setGeometry(vcx, 66, 84, 114);
-        viewcube_wrap_->setVisible(!orbiting_);
-
-        // Bimanual Thumb Snap Pill on non-dominant bottom edge
-        const int tsx = left_handed_ ? (w - 86) : 14;
-        btn_thumb_snap_->setGeometry(tsx, h - 118, 72, 48);
-        btn_thumb_snap_->setVisible(!orbiting_ && inspector_detent_ == 0);
-
-        // Feature Tree drawer (left for Right-Handed, right for Left-Handed)
+        // 2. Inspector Drawer (Side Drawer on wide/tablet/landscape, Bottom Sheet on phone-portrait/foldable)
         if (inspector_detent_ > 0 && !orbiting_) {
-            const int iw = std::min(340, w / 3);
-            const int ih = std::max(280, h - 134);
-            inspector_->setGeometry(left_handed_ ? (w - iw - 12) : 12, 66, iw, ih);
+            if (is_phone_p || is_fold) {
+                const int iw = std::min(w - 2 * m, 440);
+                const int ih = std::min(h - 140, static_cast<int>(h * 0.38));
+                inspector_->setGeometry((w - iw) / 2, h - m - 64 - ih, iw, ih);
+            } else if (is_phone_l) {
+                const int iw = std::min(280, static_cast<int>(w * 0.42));
+                const int ix = left_handed_ ? (w - m - 54 - iw) : (m + 54);
+                inspector_->setGeometry(ix, m, iw, h - 2 * m);
+            } else {
+                const int iw = std::min(320, std::max(255, w / 4));
+                inspector_->setGeometry(left_handed_ ? (w - m - iw) : m, m + 54, iw, h - 2 * m - 54);
+            }
             inspector_->setVisible(true);
         } else inspector_->setVisible(false);
 
-        // Guided Interactive Coach Card (floats cleanly below top bar, never blocking 3D part)
-        if (coach_step_ >= 0 && coach_step_ < 4 && !orbiting_ && !gesture_sheet_->isVisible()) {
+        // 3. Metamorphosing Tool Rail / Thumb Dock (#context_bar_)
+        const bool show_ctx = !orbiting_ && last_layout_.context_bar_visible != 0 && !viewport_->sketch_mode;
+        context_bar_->setVisible(show_ctx);
+        if (show_ctx) {
+            const bool vertical = (is_phone_l || morph == Morphology::TabletStudio || is_wide);
+            const bool icon_only = (is_phone_l || is_fold || morph == Morphology::TabletStudio);
+            ctx_layout_->setDirection(vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+            for (auto& pair : ctx_buttons_) {
+                pair.btn->setText(icon_only ? "" : pair.label);
+                pair.btn->setFixedSize(icon_only ? QSize(40, 40) : (vertical ? QSize(76, 38) : QSize(68, 42)));
+            }
+            if (is_phone_p) {
+                const int cw = std::min(w - 2 * m, 368), ch = 54;
+                context_bar_->setGeometry((w - cw) / 2, h - m - ch, cw, ch);
+            } else if (is_phone_l) {
+                const int cw = 52, ch = std::min(h - 2 * m, 234);
+                const int cx = left_handed_ ? m : (w - m - cw);
+                context_bar_->setGeometry(cx, (h - ch) / 2, cw, ch);
+            } else if (is_fold) {
+                const int cw = 224, ch = 48;
+                const int cx = left_handed_ ? m : (w - m - cw);
+                context_bar_->setGeometry(cx, h - m - ch, cw, ch);
+            } else {
+                const int cw = is_wide ? 88 : 52;
+                const int ch = is_wide ? 228 : 234;
+                int cx = left_handed_ ? (w - m - cw) : m;
+                if (inspector_->isVisible()) {
+                    cx = left_handed_ ? (inspector_->x() - cw - 10) : (inspector_->x() + inspector_->width() + 10);
+                }
+                context_bar_->setGeometry(cx, m + 54 + std::max(0, (h - 2 * m - 90 - ch) / 2), cw, ch);
+            }
+        }
+
+        const int sb_w = std::min(w - 24, std::max(350, sketch_bar_->sizeHint().width()));
+        sketch_bar_->setGeometry((w - sb_w) / 2, h - m - 48, sb_w, 44);
+        sketch_bar_->setVisible(!orbiting_ && viewport_->sketch_mode);
+
+        // 4. Frameless 3D ViewCube
+        const bool show_vc = !orbiting_ && !is_phone_l && !(is_phone_p && inspector_->isVisible());
+        viewcube_wrap_->setVisible(show_vc);
+        if (show_vc) {
+            const int vcx = (left_handed_ && !inspector_->isVisible() && !is_phone_p) ? m : (w - m - 80);
+            const int vcy = is_phone_p ? (m + 52) : (m + 54);
+            viewcube_wrap_->setGeometry(vcx, vcy, 80, 102);
+        }
+
+        // 5. Whisper-Thin Guided Onboarding Capsule at bottom-center (never blocks sky or part!)
+        if (coach_step_ >= 0 && coach_step_ < 4 && !orbiting_ && !is_phone_l && gesture_sheet_->isHidden() && fsm_state_ != 5) {
             const struct { GestureAnimWidget::Kind k; const char* t; const char* d; } cs[4] = {
-                {GestureAnimWidget::PinchPan,   "Orbit, Pan & Pinch",     "Drag 1 finger to orbit, 2 fingers to pan + pinch, or tap the 3D ViewCube."},
-                {GestureAnimWidget::PullArrow,  "Tap Face & Push/Pull",   "Tap the part to fan out the radial ring and drag the pulsing teal Z handle."},
-                {GestureAnimWidget::SketchSnap, "Sketch & Auto-Snap",     "Tap Sketch, draw a rough circle or box, and watch it snap to exact mm."},
-                {GestureAnimWidget::Undo2Tap,   "Multi-Finger Shortcuts", "2-finger tap Undo, 3-finger Redo, Hold for 2.5x Loupe, 4-finger Zen."},
+                {GestureAnimWidget::PinchPan,   "Orbit & Pan",      "1-finger orbit, 2-finger pan + pinch"},
+                {GestureAnimWidget::PullArrow,  "Tap & Push/Pull",  "Tap part for radial ring + Z handle"},
+                {GestureAnimWidget::SketchSnap, "Sketch Auto-Snap", "Draw rough circle or box to snap mm"},
+                {GestureAnimWidget::Undo2Tap,   "Multi-Finger",     "2f Undo, 3f Redo, Hold Loupe, 4f Zen"},
             };
             coach_anim_->kind = cs[coach_step_].k;
-            coach_step_lbl_->setText(QString("GUIDED TOUR - STEP %1 OF 4").arg(coach_step_ + 1));
-            coach_title_lbl_->setText(cs[coach_step_].t);
+            coach_title_lbl_->setText(QString("%1 (%2/4)").arg(cs[coach_step_].t).arg(coach_step_ + 1));
             coach_desc_lbl_->setText(cs[coach_step_].d);
-            btn_coach_next_->setText(coach_step_ == 3 ? "Start Modeling" : "Next");
-            const int cw = std::min(460, w - 240);
-            const int ch = std::max(116, coach_card_->sizeHint().height() + 8);
-            coach_card_->setGeometry((w - cw) / 2, 64, cw, ch);
+            btn_coach_next_->setText(coach_step_ == 3 ? "Done" : "Next");
+            const int cw = std::min(w - 2 * m, is_phone_p ? (w - 2 * m) : 520);
+            const int ch = is_phone_p ? 58 : 50;
+            const int cy = is_phone_p ? (h - m - 64 - ch) : (is_fold ? (h - m - 58 - ch) : (h - m - ch));
+            coach_card_->setGeometry((w - cw) / 2, cy, cw, ch);
             coach_card_->setVisible(true);
             coach_card_->raise();
         } else coach_card_->setVisible(false);
 
-        // Contextual 1-Line Hint Pill above bottom bar
-        const bool show_hint = !hints_dismissed_ && !orbiting_ && fsm_state_ != 5 && h >= 480;
-        if (show_hint) {
-            hint_pill_->adjustSize();
-            const int hw = std::min(w - 190, hint_pill_->sizeHint().width() + 14);
-            hint_pill_->setGeometry((w - hw) / 2, h - 98, hw, 32);
-            hint_pill_->setVisible(true);
-        } else hint_pill_->setVisible(false);
-
-        // Gesture Cheat-Sheet Modal centered (use !isHidden() so it centers even before win.show())
         if (!gesture_sheet_->isHidden()) {
-            const int gw = std::min(640, w - 40), gh = std::min(430, h - 100);
+            const int gw = std::min(620, w - 32), gh = std::min(420, h - 80);
             gesture_sheet_->setGeometry((w - gw) / 2, (h - gh) / 2, gw, gh);
             gesture_sheet_->raise();
         }
@@ -2225,34 +2320,40 @@ private:
             const int nw = 285, nh = 220;
             numpad_->setGeometry((w - nw) / 2, h - nh - 16, nw, nh);
             numpad_->setVisible(true);
-            dim_pill_->setGeometry((w - 260) / 2, h - nh - 62, 260, 38);
+            dim_pill_->setGeometry((w - 230) / 2, h - nh - 58, 230, 36);
             dim_pill_->setVisible(true);
         } else {
             numpad_->setVisible(false);
-            const bool show_pill = ((viewport_->selected_pick_id != 0) || viewport_->sketch_mode) && !coach_card_->isVisible();
+            const bool show_pill = ((viewport_->selected_pick_id != 0) || viewport_->sketch_mode);
             dim_pill_->setVisible(show_pill);
-            if (show_pill) dim_pill_->setGeometry((w - 290) / 2, 66, 290, 38);
+            if (show_pill) dim_pill_->setGeometry((w - 230) / 2, is_phone_p ? (m + 52) : (m + 4), 230, 36);
         }
         refresh_status_labels();
     }
 
     void apply_theme() {
-        const QString bg = dark_theme_ ? "rgba(22, 29, 39, 232)" : "rgba(250, 252, 255, 236)";
+        const QString bg = dark_theme_ ? "rgba(20, 27, 38, 224)" : "rgba(255, 255, 255, 214)";
+        const QString solid = dark_theme_ ? "rgba(22, 30, 42, 242)" : "rgba(252, 254, 255, 240)";
         const QString fg = dark_theme_ ? "#eef4fa" : "#111c29";
-        const QString bdr = dark_theme_ ? "rgba(210, 226, 244, 42)" : "rgba(18, 58, 99, 40)";
-        const QString btn_bg = dark_theme_ ? "rgba(255, 255, 255, 22)" : "rgba(18, 58, 99, 18)";
+        const QString bdr = dark_theme_ ? "rgba(210, 226, 244, 30)" : "rgba(15, 32, 54, 24)";
+        const QString hover = dark_theme_ ? "rgba(255, 255, 255, 24)" : "rgba(18, 58, 99, 20)";
         setStyleSheet(QString(R"(
-            #hudCard { background: %1; border: 1px solid %3; border-radius: 14px; }
-            #brandLabel { font-weight: 700; font-size: 13px; color: %2; }
-            #metricBox { background: %4; border-radius: 10px; padding: 8px; color: %2; font-size: 12px; }
-            #dimPill { background: #123a63; color: white; border: none; border-radius: 12px; font-weight: 700; font-size: 13px; }
-            QLabel { color: %2; font-size: 11.5px; }
-            QPushButton { background: %4; color: %2; border: 1px solid %3; border-radius: 9px; padding: 5px 9px; font-weight: 600; font-size: 11.5px; }
-            QPushButton:hover { background: rgba(18, 58, 99, 45); }
-            QPushButton[primary="true"] { background: #123a63; color: white; border: none; }
-            QPushButton[accent="true"] { background: #0c7a6b; color: white; border: none; }
-            QComboBox { background: %4; color: %2; border: 1px solid %3; border-radius: 9px; padding: 4px 8px; font-weight: 600; font-size: 11.5px; }
-        )").arg(bg, fg, bdr, btn_bg));
+            #hudCapsule { background: %1; border: 1px solid %4; border-radius: 19px; }
+            #hudCard { background: %2; border: 1px solid %4; border-radius: 18px; }
+            #brandLabel { font-weight: 700; font-size: 12.5px; color: %3; }
+            #metricBox { background: %5; border-radius: 12px; padding: 8px; color: %3; font-size: 11.5px; }
+            #dimPill { background: #123a63; color: white; border: none; border-radius: 18px; font-weight: 700; font-size: 12.5px; }
+            QLabel { color: %3; font-size: 11.5px; }
+            QPushButton { background: transparent; color: %3; border: none; border-radius: 12px; padding: 5px 8px; font-weight: 600; font-size: 11.5px; }
+            QPushButton:hover { background: %5; }
+            QPushButton#softChip { background: %5; border-radius: 12px; padding: 4px 10px; }
+            QPushButton#radBtn { background: %2; border: 1px solid %4; border-radius: 17px; padding: 4px 10px; }
+            QPushButton#radBtn[primary="true"], QPushButton[primary="true"] { background: #123a63; color: white; border: none; border-radius: 12px; }
+            QPushButton#radBtn[accent="true"], QPushButton[accent="true"] { background: #0c7a6b; color: white; border: none; border-radius: 12px; }
+            QPushButton#radBtn[primary="true"], QPushButton#radBtn[accent="true"] { border-radius: 17px; }
+            QComboBox { background: transparent; color: %3; border: none; border-radius: 10px; padding: 4px 6px; font-weight: 600; font-size: 12px; }
+            QComboBox:hover { background: %5; }
+        )").arg(bg, solid, fg, bdr, hover));
     }
 
     void export_step_dialog() {
@@ -2283,17 +2384,21 @@ private:
         push_undo(); doc_ = deserialize_project_tcad(oss.str()); rebuild_model(true);
     }
 
+    struct CtxBtn { QPushButton* btn; QString label; };
     CadViewportWidget* viewport_ = nullptr;
     ViewCubeWidget* viewcube_ = nullptr;
     QWidget *viewcube_wrap_ = nullptr, *radial_frame_ = nullptr, *feat_container_ = nullptr;
-    QFrame *top_bar_ = nullptr, *context_bar_ = nullptr, *sketch_bar_ = nullptr, *inspector_ = nullptr, *numpad_ = nullptr;
-    QFrame *coach_card_ = nullptr, *hint_pill_ = nullptr, *gesture_sheet_ = nullptr;
+    QFrame *top_bar_ = nullptr, *util_bar_ = nullptr, *studio_menu_ = nullptr, *context_bar_ = nullptr, *sketch_bar_ = nullptr, *inspector_ = nullptr, *numpad_ = nullptr;
+    QFrame *coach_card_ = nullptr, *gesture_sheet_ = nullptr;
+    QBoxLayout *util_layout_ = nullptr, *ctx_layout_ = nullptr;
+    std::vector<CtxBtn> ctx_buttons_;
     GestureAnimWidget* coach_anim_ = nullptr;
     std::vector<GestureAnimWidget*> guide_anims_;
-    QPushButton *btn_kernel_ = nullptr, *btn_hand_ = nullptr, *btn_thumb_snap_ = nullptr, *dim_pill_ = nullptr, *btn_coach_next_ = nullptr, *zen_restore_ = nullptr;
+    QPushButton *btn_kernel_ = nullptr, *btn_kernel_chip_ = nullptr, *btn_more_inline_ = nullptr, *btn_guide_util_ = nullptr, *btn_more_util_ = nullptr;
+    QPushButton *btn_hand_ = nullptr, *btn_snap_menu_ = nullptr, *btn_theme_menu_ = nullptr, *dim_pill_ = nullptr, *btn_coach_next_ = nullptr, *zen_restore_ = nullptr;
     QComboBox* preset_combo_ = nullptr;
-    QLabel *lbl_metrics_ = nullptr, *lbl_rollback_ = nullptr, *lbl_height_ = nullptr;
-    QLabel *coach_step_lbl_ = nullptr, *coach_title_lbl_ = nullptr, *coach_desc_lbl_ = nullptr, *hint_lbl_ = nullptr, *echo_lbl_ = nullptr;
+    QLabel *brand_lbl_ = nullptr, *lbl_metrics_ = nullptr, *lbl_rollback_ = nullptr, *lbl_height_ = nullptr;
+    QLabel *coach_title_lbl_ = nullptr, *coach_desc_lbl_ = nullptr, *echo_lbl_ = nullptr;
     QSlider *slider_rollback_ = nullptr, *slider_height_ = nullptr;
     QVBoxLayout* feat_layout_ = nullptr;
     QTimer* anim_timer_ = nullptr;
@@ -2306,7 +2411,7 @@ private:
     std::vector<std::string> undo_stack_, redo_stack_;
     int preset_idx_ = 0, inspector_detent_ = 0, coach_step_ = 0;
     uint8_t fsm_state_ = 0;
-    bool use_occt_ = false, dark_theme_ = false, left_handed_ = false, zen_mode_ = false, orbiting_ = false, hints_dismissed_ = false, radial_open_ = false, gizmo_undo_pushed_ = false;
+    bool use_occt_ = false, dark_theme_ = false, left_handed_ = false, zen_mode_ = false, orbiting_ = false, radial_open_ = false, gizmo_undo_pushed_ = false;
     double snap_step_mm_ = 1.0, gizmo_accum_h_ = 18.0, anim_phase_ = 0.0;
     double saved_yaw_ = 0.72, saved_pitch_ = 0.52, saved_dist_ = 128.0;
     bool cam_anim_active_ = false; double cam_anim_t_ = 0.0;
@@ -2330,11 +2435,16 @@ int main(int argc, char** argv) {
     app.setWindowIcon(load_cad_icon("tactilecad_logo_512.png"));
 
     QString screenshot_path;
+    int win_w = 1280, win_h = 800;
     bool gpu_test = false, sketch_test = false, open_tree = false, start_occt = false, open_num = false;
     bool force_tour = false, show_radial = false, show_guide = false, show_loupe = false, hide_tour = false;
     for (int i = 1; i < argc; ++i) {
         const QString a = argv[i];
         if (a == "--screenshot" && i + 1 < argc) screenshot_path = argv[++i];
+        else if (a == "--size" && i + 1 < argc) {
+            const QStringList parts = QString(argv[++i]).split('x');
+            if (parts.size() == 2) { win_w = std::max(360, parts[0].toInt()); win_h = std::max(320, parts[1].toInt()); }
+        }
         else if (a == "--gpu-test") gpu_test = true;
         else if (a == "--sketch-test") sketch_test = true;
         else if (a == "--tree") open_tree = true;
@@ -2348,6 +2458,7 @@ int main(int argc, char** argv) {
     }
 
     TactileCadWindow win(force_tour);
+    win.resize(win_w, win_h);
     if (hide_tour || show_radial || show_guide || show_loupe || open_tree || open_num || sketch_test) win.set_coach_step(-1);
     if (force_tour) win.set_coach_step(0);
     if (open_tree) win.toggle_inspector(1);

@@ -223,12 +223,12 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             viewports = [
-                ("iPhone_Portrait", 390, 844),
-                ("Phone_ShortLandscape", 844, 390),
-                ("Foldable_Unfolded", 717, 768),
-                ("Desktop_Wide", 1440, 900),
+                ("iPhone_Portrait", 390, 844, "phone-portrait"),
+                ("Phone_ShortLandscape", 844, 390, "phone-landscape"),
+                ("Foldable_Unfolded", 717, 768, "foldable-square"),
+                ("Desktop_Wide", 1440, 900, "desktop-wide"),
             ]
-            for label, vw, vh in viewports:
+            for label, vw, vh, expected_morph in viewports:
                 page = browser.new_page(viewport={"width": vw, "height": vh})
                 errors = []
                 page.on("pageerror", lambda err: errors.append(str(err)))
@@ -238,6 +238,7 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                 st = page.evaluate("() => window.__TACTILE_CAD__.getState()")
                 assert not errors, f"Console/page errors on {label}: {errors}"
                 assert st["meshSource"] == "native-cpp20", f"Expected native-cpp20 on {label}, got {st['meshSource']}"
+                assert st["morphology"] == expected_morph, f"Expected morphology={expected_morph} on {label}, got {st['morphology']}"
                 assert st["layout"]["invariantsValid"] is True
                 assert st["layout"]["unobstructedCanvasRatio"] >= 0.85
                 clip_check = page.evaluate("""() => {
@@ -273,7 +274,7 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                     st_occt = page.evaluate("() => window.__TACTILE_CAD__.switchKernel('occt')")
                     assert st_occt["meshSource"] == "opencascade-7.9.2" and st_occt["triangles"] > 400
                     print(f"[PWA LIVE OCCT + SKETCH + GESTURES PASS] coach=0 radial=OK 2fUndo=OK 3fRedo=OK 4fZen=OK sketch={sk['kind']}(R={sk['r']}mm) occt_tris={st_occt['triangles']} occt_vol={st_occt['volume']:.2f}mm3", flush=True)
-                print(f"[PWA PASS] {label} ({vw}x{vh}): source={st['meshSource']} tris={st['triangles']} vol={st['volume']:.1f}mm3 canvas={st['layout']['unobstructedCanvasRatio']*100:.1f}% 3mf_zip=PK errors=0", flush=True)
+                print(f"[PWA PASS] {label} ({vw}x{vh}, morph={st['morphology']}): source={st['meshSource']} tris={st['triangles']} vol={st['volume']:.1f}mm3 canvas={st['layout']['unobstructedCanvasRatio']*100:.1f}% 3mf_zip=PK errors=0", flush=True)
                 page.close()
             browser.close()
     finally:

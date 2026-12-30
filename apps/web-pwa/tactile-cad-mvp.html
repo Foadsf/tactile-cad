@@ -10,34 +10,43 @@
 <title>TactileCAD - Touch-First Parametric B-Rep CAD</title>
 <style>
   :root {
-    --bg: #eef2f6;
-    --glass: rgba(250, 252, 255, 0.86);
-    --glass-border: rgba(18, 58, 99, 0.14);
+    --bg: #eef2f7;
+    --bg-center: #f8fafd;
+    --bg-edge: #e2eaf3;
+    --glass: rgba(255, 255, 255, 0.76);
+    --glass-solid: rgba(252, 254, 255, 0.92);
+    --glass-border: rgba(15, 32, 54, 0.09);
     --ink: #111c29;
-    --muted: #526477;
+    --muted: #5a6d82;
     --accent: #123a63;
     --accent-hi: #0c7a6b;
     --warn: #b86e18;
     --danger: #b42318;
-    --shadow: 0 8px 28px rgba(15, 32, 54, 0.12);
-    --radius: 14px;
+    --hover: rgba(18, 58, 99, 0.075);
+    --shadow: 0 10px 30px rgba(15, 32, 54, 0.085), 0 1px 2px rgba(15, 32, 54, 0.05);
+    --radius: 18px;
   }
   [data-theme="dark"] {
-    --bg: #11161d;
-    --glass: rgba(22, 29, 39, 0.86);
-    --glass-border: rgba(210, 226, 244, 0.14);
+    --bg: #0e131b;
+    --bg-center: #171f2b;
+    --bg-edge: #0a0e14;
+    --glass: rgba(20, 27, 38, 0.78);
+    --glass-solid: rgba(22, 30, 42, 0.94);
+    --glass-border: rgba(210, 226, 244, 0.11);
     --ink: #eef4fa;
-    --muted: #93a7be;
+    --muted: #8ea3ba;
     --accent: #3b82f6;
     --accent-hi: #14b8a6;
     --warn: #f59e0b;
     --danger: #ef4444;
-    --shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+    --hover: rgba(255, 255, 255, 0.09);
+    --shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
-    background: var(--bg); color: var(--ink);
+    background: radial-gradient(ellipse at 50% 44%, var(--bg-center) 0%, var(--bg-edge) 100%);
+    color: var(--ink);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     font-variant-numeric: tabular-nums;
     touch-action: none;
@@ -49,102 +58,158 @@
   .hud-panel {
     position: fixed; z-index: 10;
     background: var(--glass);
-    backdrop-filter: blur(16px) saturate(1.3);
-    -webkit-backdrop-filter: blur(16px) saturate(1.3);
+    backdrop-filter: blur(24px) saturate(1.45);
+    -webkit-backdrop-filter: blur(24px) saturate(1.45);
     border: 1px solid var(--glass-border);
     border-radius: var(--radius);
     box-shadow: var(--shadow);
-    transition: opacity 140ms ease;
+    transition: opacity 150ms ease, transform 180ms cubic-bezier(0.2, 0.85, 0.25, 1);
     overflow: hidden;
   }
   .hud-hidden { display: none !important; }
-  .hud-dimmed { opacity: 0.08 !important; pointer-events: none !important; }
+  .hud-dimmed { opacity: 0.06 !important; pointer-events: none !important; }
 
+  /* Seamless Borderless Architectural Capsule Controls (Zero Box-in-Box Bloat) */
   #top-bar {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 8px; gap: 6px;
+    display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 6px;
+    border-radius: 999px;
   }
+  #util-bar {
+    display: flex; align-items: center; gap: 2px; padding: 4px;
+    border-radius: 999px;
+  }
+  #util-bar.vertical { flex-direction: column; border-radius: 18px; padding: 5px 4px; gap: 3px; }
   .brand { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
-  .brand-logo { width: 26px; height: 26px; border-radius: 6px; display: block; flex-shrink: 0; box-shadow: 0 2px 6px rgba(18, 58, 99, 0.22); }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-hi); flex-shrink: 0; }
+  .brand-logo { width: 28px; height: 28px; border-radius: 8px; display: block; flex-shrink: 0; box-shadow: 0 2px 6px rgba(18, 58, 99, 0.22); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-hi); flex-shrink: 0; }
   .dot.offline { background: var(--warn); }
-  .bar-group { display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
-  .bar-group::-webkit-scrollbar { display: none; }
+  .sep { width: 1px; height: 18px; background: var(--glass-border); margin: 0 2px; flex-shrink: 0; }
+
   .btn {
-    border: 1px solid var(--glass-border);
-    background: rgba(127, 150, 175, 0.12);
+    border: none;
+    background: transparent;
     color: var(--ink);
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 0 9px;
-    min-height: 34px; min-width: 34px;
+    min-height: 36px; min-width: 36px;
     font-size: 12px; font-weight: 600;
     cursor: pointer; white-space: nowrap; flex-shrink: 0;
-    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background 120ms ease, color 120ms ease, transform 90ms ease;
   }
-  .ic { width: 17px; height: 17px; object-fit: contain; display: block; flex-shrink: 0; }
+  .btn:hover { background: var(--hover); }
+  .btn:active { transform: scale(0.96); }
+  .btn.active, .btn.primary { background: var(--accent); color: #fff; }
+  .btn.teal { background: var(--accent-hi); color: #fff; }
+  .btn.pill-soft { background: var(--hover); border-radius: 999px; }
+  .ic { width: 18px; height: 18px; object-fit: contain; display: block; flex-shrink: 0; }
   .btn.primary .ic, .btn.teal .ic, .rad-btn.primary .ic {
-    background: rgba(255, 255, 255, 0.92); border-radius: 4px; padding: 1px;
+    background: rgba(255, 255, 255, 0.92); border-radius: 5px; padding: 1.5px;
   }
-  select.btn { padding-right: 22px; min-width: 118px; appearance: auto; }
-  @media (max-width: 620px) {
-    #brand-label { display: none; }
-    .brand-logo { width: 24px; height: 24px; }
-    select.btn { min-width: 88px; padding: 0 5px; font-size: 11px; }
-    .btn { padding: 0 6px; font-size: 11px; min-width: 30px; gap: 3px; }
-    .ic { width: 14px; height: 14px; }
-    .hide-sm { display: none; }
-    #context-bar { gap: 4px; padding: 4px 5px; }
+  select.btn {
+    padding: 0 20px 0 6px; min-width: 112px; appearance: auto;
+    font-weight: 650; border-radius: 10px;
   }
-  .btn:hover { background: rgba(127, 150, 175, 0.22); }
-  .btn.active, .btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
-  .btn.teal { background: var(--accent-hi); color: #fff; border-color: transparent; }
+  .btn .lbl { font-size: 11.5px; line-height: 1; }
 
+  /* Metamorphosing Tool Rail / Thumb Dock */
   #context-bar {
     display: flex; align-items: center; justify-content: center;
-    gap: 5px; padding: 4px 8px;
+    gap: 3px; padding: 5px;
+    border-radius: 20px;
   }
-  #context-bar.vertical { flex-direction: column; padding: 6px 4px; }
+  #context-bar.vertical {
+    flex-direction: column; padding: 6px 5px; gap: 4px;
+    border-radius: 20px;
+  }
+  #context-bar.vertical.labeled .btn {
+    flex-direction: column; gap: 3px; min-width: 54px; min-height: 48px; padding: 5px 4px;
+    border-radius: 14px;
+  }
+  #context-bar.vertical.labeled .btn .lbl { font-size: 9.5px; font-weight: 700; opacity: 0.85; }
+  #context-bar.vertical.icon-only .btn { min-width: 40px; min-height: 40px; padding: 0; border-radius: 13px; }
+  #context-bar.vertical.icon-only .btn .lbl { display: none; }
+  #context-bar.thumb-dock {
+    border-radius: 24px; padding: 5px 8px; gap: 2px;
+    justify-content: space-around;
+  }
+  #context-bar.thumb-dock .btn {
+    flex-direction: column; gap: 3px; min-width: 54px; min-height: 46px; padding: 4px 6px;
+    border-radius: 15px;
+  }
+  #context-bar.thumb-dock .btn .lbl { font-size: 10px; font-weight: 700; }
+  #context-bar.corner-cluster { border-radius: 999px; padding: 4px 6px; gap: 2px; }
+  #context-bar.corner-cluster .btn { min-width: 40px; min-height: 40px; padding: 0 8px; border-radius: 999px; }
+
+  /* Single Clean '...' Studio Settings Popover (absorbs all secondary bloat) */
+  #studio-menu {
+    position: fixed; z-index: 34; width: 248px; padding: 10px;
+    display: flex; flex-direction: column; gap: 6px;
+    background: var(--glass-solid);
+  }
+  .sm-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 8px; border-radius: 11px; font-size: 12px; font-weight: 600;
+  }
+  .sm-row:hover { background: var(--hover); }
+  .sm-chip {
+    border: none; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700;
+    background: var(--hover); color: var(--ink); cursor: pointer;
+  }
+  .sm-chip.teal { background: var(--accent-hi); color: #fff; }
+  .sm-divider { height: 1px; background: var(--glass-border); margin: 2px 4px; }
+
+  /* Minimalist Morphology Visibility Rules */
+  body[data-morph="phone-portrait"] #brand-label,
+  body[data-morph="phone-portrait"] .brand .sep,
+  body[data-morph="phone-portrait"] #btn-kernel-chip { display: none; }
+  body[data-morph="phone-landscape"] #brand-label,
+  body[data-morph="phone-landscape"] #preset-select,
+  body[data-morph="phone-landscape"] .brand .sep,
+  body[data-morph="phone-landscape"] #btn-kernel-chip { display: none; }
+  body[data-morph="foldable-square"] #brand-label { display: none; }
+  body[data-morph="tablet-studio"] #brand-label { font-size: 12.5px; }
 
   #dimension-pill {
     display: flex; align-items: center; justify-content: center;
-    gap: 8px; padding: 0 12px; font-weight: 700; font-size: 13px;
+    gap: 8px; padding: 0 14px; font-weight: 700; font-size: 12.5px;
     cursor: pointer; color: #fff; background: var(--accent);
-    border-color: transparent;
+    border-color: transparent; border-radius: 999px;
   }
 
   #inspector {
-    display: flex; flex-direction: column; padding: 10px 12px; gap: 8px;
-    font-size: 12px;
+    display: flex; flex-direction: column; padding: 12px 14px; gap: 10px;
+    font-size: 12px; background: var(--glass-solid);
   }
   .insp-head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; }
   .insp-body { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 8px; }
   .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .metric-card {
-    padding: 7px 9px; border-radius: 10px;
-    background: rgba(127, 150, 175, 0.10); border: 1px solid var(--glass-border);
+    padding: 8px 10px; border-radius: 12px;
+    background: var(--hover); border: 1px solid var(--glass-border);
   }
-  .metric-card .k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .metric-card .k { font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
   .metric-card .v { font-size: 13px; font-weight: 700; margin-top: 2px; }
   .feat-row {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding: 6px 8px; border-radius: 9px;
-    background: rgba(127, 150, 175, 0.09); border: 1px solid var(--glass-border);
+    padding: 6px 9px; border-radius: 11px;
+    background: var(--hover);
   }
   .feat-row.suppressed { opacity: 0.45; text-decoration: line-through; }
-  .feat-row.rolled { opacity: 0.35; border-style: dashed; }
+  .feat-row.rolled { opacity: 0.35; outline: 1px dashed var(--glass-border); }
   .slider-row { display: flex; flex-direction: column; gap: 3px; }
   .slider-row label { display: flex; justify-content: space-between; font-weight: 600; }
   .slider-row input[type=range] { width: 100%; accent-color: var(--accent); }
 
-  #numpad { display: grid; gap: 4px; padding: 6px; }
+  #numpad { display: grid; gap: 5px; padding: 8px; background: var(--glass-solid); }
   #numpad .nk {
-    border: 1px solid var(--glass-border); border-radius: 9px;
-    background: rgba(127, 150, 175, 0.14); color: var(--ink);
+    border: none; border-radius: 11px;
+    background: var(--hover); color: var(--ink);
     font-size: 14px; font-weight: 700; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
-  #numpad .nk.ok { background: var(--accent-hi); color: #fff; border-color: transparent; }
-  #numpad .nk.op { background: rgba(18, 58, 99, 0.16); }
+  #numpad .nk.ok { background: var(--accent-hi); color: #fff; }
+  #numpad .nk.op { background: rgba(18, 58, 99, 0.14); }
 
   #loupe {
     border-radius: 50%; border: 2.5px solid var(--accent-hi);
@@ -155,63 +220,50 @@
 
   #toast {
     position: fixed; left: 50%; top: 64px; transform: translateX(-50%);
-    z-index: 40; padding: 7px 14px; border-radius: 999px;
+    z-index: 40; padding: 7px 15px; border-radius: 999px;
     background: var(--ink); color: var(--bg); font-size: 12px; font-weight: 600;
     opacity: 0; pointer-events: none; transition: opacity 180ms ease;
     max-width: 90vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  #toast.show { opacity: 0.94; }
+  #toast.show { opacity: 0.92; }
   #file-input { display: none; }
 
-  /* Interactive 3D ViewCube */
+  /* Frameless Floating 3D ViewCube */
   #viewcube-wrap {
-    position: fixed; top: 64px; right: 14px; z-index: 12;
-    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    position: fixed; z-index: 12;
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
     transition: opacity 140ms ease;
   }
-  #viewcube-wrap.left-side { right: auto; left: 14px; }
   #viewcube-canvas {
-    width: 82px; height: 82px; cursor: grab; border-radius: 14px;
-    background: var(--glass); border: 1px solid var(--glass-border);
-    box-shadow: var(--shadow); touch-action: none;
+    width: 74px; height: 74px; cursor: grab; border-radius: 16px;
+    background: transparent; touch-action: none;
   }
   #viewcube-canvas:active { cursor: grabbing; }
   #btn-iso-snap {
-    font-size: 10px; font-weight: 700; letter-spacing: 0.05em;
-    padding: 2px 10px; min-height: 22px; min-width: 44px; border-radius: 999px;
+    font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em;
+    padding: 2px 9px; min-height: 20px; min-width: 40px; border-radius: 999px;
+    background: var(--glass); border: 1px solid var(--glass-border);
   }
-
-  /* Bimanual Thumb Modifier Pill */
-  #thumb-mod {
-    position: fixed; left: 14px; bottom: 82px; z-index: 12;
-    display: flex; flex-direction: column; gap: 4px; align-items: center;
-    padding: 6px 9px; border-radius: 14px; cursor: pointer;
-    font-size: 11px; font-weight: 700; min-width: 68px; min-height: 44px;
-    justify-content: center;
-  }
-  #thumb-mod.right-side { left: auto; right: 14px; }
-  #thumb-mod.fine { background: var(--accent-hi); color: #fff; border-color: transparent; }
 
   /* Contextual Radial / Pie Marking Menu */
   #radial-menu {
     position: fixed; z-index: 22; pointer-events: none;
-    width: 210px; height: 210px; transform: translate(-50%, -50%) scale(0.85);
-    opacity: 0; transition: transform 150ms cubic-bezier(0.2, 0.9, 0.25, 1.15), opacity 130ms ease;
+    width: 220px; height: 220px; transform: translate(-50%, -50%) scale(0.85);
+    opacity: 0; transition: transform 160ms cubic-bezier(0.2, 0.9, 0.25, 1.15), opacity 130ms ease;
   }
   #radial-menu.open { opacity: 1; transform: translate(-50%, -50%) scale(1); }
   #radial-menu .rad-ring {
-    position: absolute; inset: 24px; border-radius: 50%;
-    border: 2px dashed rgba(12, 122, 107, 0.35);
-    background: radial-gradient(circle, rgba(12, 122, 107, 0.08), transparent 70%);
+    position: absolute; inset: 26px; border-radius: 50%;
+    border: 1.5px dashed rgba(12, 122, 107, 0.32);
+    background: radial-gradient(circle, rgba(12, 122, 107, 0.07), transparent 70%);
   }
   #radial-menu .rad-btn {
     position: absolute; left: 50%; top: 50%;
     pointer-events: auto;
-    min-width: 78px; min-height: 36px; padding: 0 9px; gap: 4px;
+    min-width: 78px; min-height: 36px; padding: 0 10px; gap: 5px;
     border-radius: 999px; border: 1px solid var(--glass-border);
-    background: var(--glass); color: var(--ink);
-    box-shadow: 0 6px 18px rgba(15, 32, 54, 0.16);
-    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    background: var(--glass-solid); color: var(--ink);
+    box-shadow: 0 8px 22px rgba(15, 32, 54, 0.14);
     font-size: 11px; font-weight: 700; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center;
     transform: translate(-50%, -50%);
@@ -220,40 +272,31 @@
   #radial-menu .rad-btn:hover { background: var(--accent); color: #fff; border-color: transparent; }
   #radial-menu .rad-btn.primary { background: var(--accent-hi); color: #fff; border-color: transparent; }
 
-  /* First-Run Interactive Guided Coach Card */
+  /* Whisper-Thin Floating First-Run Guided Onboarding Capsule (Zero Sky Clutter!) */
   #coach-card {
-    position: fixed; left: 50%; top: 64px; transform: translateX(-50%);
-    z-index: 25; width: min(410px, calc(100vw - 24px));
-    padding: 10px 14px; display: flex; align-items: center; gap: 12px;
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    z-index: 25; max-width: calc(100vw - 24px);
+    padding: 6px 10px 6px 8px; border-radius: 999px;
+    display: flex; align-items: center; gap: 10px;
+    background: var(--glass-solid);
+  }
+  body[data-morph="phone-portrait"] #coach-card {
+    bottom: 76px; border-radius: 18px; padding: 8px 10px; width: calc(100vw - 24px);
   }
   .coach-anim {
-    width: 64px; height: 64px; flex-shrink: 0; border-radius: 12px;
-    background: rgba(18, 58, 99, 0.08); border: 1px solid var(--glass-border);
+    width: 38px; height: 38px; flex-shrink: 0; border-radius: 50%;
+    background: var(--hover);
     display: flex; align-items: center; justify-content: center; overflow: hidden;
   }
-  .coach-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-  .coach-step { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent-hi); }
-  .coach-title { font-size: 13px; font-weight: 700; color: var(--ink); }
-  .coach-desc { font-size: 11.5px; color: var(--muted); line-height: 1.3; }
-  .coach-actions { display: flex; align-items: center; gap: 5px; margin-top: 4px; }
-  .coach-dots { display: flex; gap: 4px; margin-right: auto; }
-  .coach-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(127, 150, 175, 0.35); }
-  .coach-dot.active { background: var(--accent-hi); width: 16px; border-radius: 99px; }
+  .coach-anim svg { width: 32px; height: 32px; }
+  .coach-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .coach-title { font-size: 12px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+  .coach-desc { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 310px; }
+  body[data-morph="phone-portrait"] .coach-desc { white-space: normal; max-width: none; line-height: 1.25; }
+  .coach-dots { display: flex; gap: 4px; align-items: center; }
+  .coach-dot { width: 5px; height: 5px; border-radius: 50%; background: rgba(127, 150, 175, 0.35); }
+  .coach-dot.active { background: var(--accent-hi); width: 14px; border-radius: 99px; }
   .coach-dot.done { background: var(--accent); }
-
-  /* Live FSM Contextual Hint Pill */
-  #hint-pill {
-    position: fixed; left: 50%; bottom: 68px; transform: translateX(-50%);
-    z-index: 11; padding: 5px 12px; border-radius: 999px;
-    display: flex; align-items: center; gap: 8px;
-    font-size: 11.5px; font-weight: 600; color: var(--muted);
-    max-width: calc(100vw - 24px); white-space: nowrap; overflow: hidden;
-  }
-  #hint-text { overflow: hidden; text-overflow: ellipsis; }
-  #hint-close {
-    border: none; background: transparent; color: var(--muted);
-    font-size: 13px; font-weight: 700; cursor: pointer; padding: 0 3px;
-  }
 
   /* Gesture Echo Badge */
   #gesture-echo {
@@ -269,16 +312,17 @@
   /* Animated Gesture Cheat-Sheet Modal */
   #gesture-sheet {
     position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
-    z-index: 36; width: min(640px, calc(100vw - 24px)); max-height: calc(100vh - 80px);
-    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    z-index: 36; width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 80px);
+    padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;
+    background: var(--glass-solid);
   }
   .gesture-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
     gap: 8px; overflow-y: auto;
   }
   .g-tile {
-    padding: 10px; border-radius: 12px;
-    background: rgba(127, 150, 175, 0.10); border: 1px solid var(--glass-border);
+    padding: 10px; border-radius: 14px;
+    background: var(--hover);
     display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px;
   }
   .g-tile b { font-size: 12px; color: var(--ink); }
@@ -286,14 +330,13 @@
 
   #zen-restore {
     position: fixed; right: 14px; top: 14px; z-index: 38;
-    padding: 6px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    padding: 7px 14px; border-radius: 999px; font-size: 11.5px; font-weight: 700; cursor: pointer;
   }
 
   /* Pure CSS Keyframe Animations for Live Gesture Hints */
   @keyframes animOrbit { 0%,100% { transform: translate(-12px, 0); } 50% { transform: translate(12px, -4px); } }
   @keyframes animPinchA { 0%,100% { transform: translate(-6px, 5px); } 50% { transform: translate(-14px, 11px); } }
   @keyframes animPinchB { 0%,100% { transform: translate(6px, -5px); } 50% { transform: translate(14px, -11px); } }
-  @keyframes animTapPulse { 0% { r: 5; opacity: 1; } 70% { r: 13; opacity: 0.15; } 100% { r: 5; opacity: 1; } }
   @keyframes animPullArrow { 0%,100% { transform: translateY(6px); } 50% { transform: translateY(-7px); } }
   @keyframes animSketchMorph { 0%,35% { opacity: 0.9; } 55%,100% { opacity: 0.15; } }
   @keyframes animSnapCircle { 0%,35% { opacity: 0.1; transform: scale(0.85); } 55%,100% { opacity: 1; transform: scale(1); } }
@@ -303,72 +346,69 @@
   .a-pull { animation: animPullArrow 1.5s ease-in-out infinite; }
   .a-rough { animation: animSketchMorph 2.4s ease-in-out infinite; }
   .a-snapped { animation: animSnapCircle 2.4s ease-in-out infinite; transform-origin: center; }
-
-  @media (max-width: 620px) {
-    #viewcube-canvas { width: 64px; height: 64px; }
-    #viewcube-wrap { top: 60px; right: 8px; }
-    #thumb-mod { bottom: 72px; left: 8px; min-width: 58px; font-size: 10px; }
-    #hint-pill { display: none; }
-  }
 </style>
 </head>
-<body data-theme="light">
+<body data-theme="light" data-morph="desktop-wide">
 <canvas id="gl-canvas"></canvas>
 <canvas id="overlay-canvas"></canvas>
 
+<!-- Minimalist Identity Capsule (morphs to micro-chip on phone-landscape & micro-header on phone-portrait) -->
 <div id="top-bar" class="hud-panel">
   <div class="brand">
     <img class="brand-logo" src="./icons/logo-64.png" alt="TactileCAD Logo" />
     <span id="backend-dot" class="dot offline" title="Kernel status"></span>
     <span id="brand-label">TactileCAD</span>
+    <span class="sep"></span>
   </div>
-  <div class="bar-group">
-    <select id="preset-select" class="btn" aria-label="Part preset">
-      <option value="housing">Sensor Housing</option>
-      <option value="flange">Turned Flange</option>
-      <option value="enclosure">Shelled Enclosure</option>
-    </select>
-    <button class="btn" id="btn-kernel" title="Toggle C++20 DCEL vs OpenCASCADE 7.9.2 Kernel">DCEL</button>
-    <button class="btn" id="btn-undo" title="Undo (2-finger tap)"><img class="ic" src="./icons/icon-undo.png" alt="" /><span class="hide-sm">Undo</span></button>
-    <button class="btn" id="btn-redo" title="Redo (3-finger tap)"><img class="ic" src="./icons/icon-redo.png" alt="" /><span class="hide-sm">Redo</span></button>
-    <button class="btn" id="btn-inspector" title="Feature History & Metrology"><img class="ic" src="./icons/icon-tree.png" alt="" /><span class="hide-sm">Tree</span></button>
-    <button class="btn" id="btn-hand" title="Mirror Left / Right Handed Ergonomics">RH</button>
-    <button class="btn" id="btn-guide" title="Animated Gesture Guide & Guided Tour">?</button>
-    <button class="btn" id="btn-theme" title="Toggle Studio Light / Dark Slate">Theme</button>
-  </div>
+  <select id="preset-select" class="btn" aria-label="Part preset">
+    <option value="housing">Sensor Housing</option>
+    <option value="flange">Turned Flange</option>
+    <option value="enclosure">Shelled Enclosure</option>
+  </select>
+  <button class="btn pill-soft" id="btn-kernel-chip" title="Toggle C++20 DCEL vs OpenCASCADE 7.9.2">DCEL</button>
+  <button class="btn" id="btn-more-inline" title="Studio Settings & Gestures" aria-label="Studio Menu" style="display:none;">•••</button>
 </div>
 
+<!-- Adaptive Utility Capsule (Top-right on desktop/tablet, Left vertical rail on phone-landscape, Lower-left bimanual cluster on foldable, merged into thumb dock on phone-portrait) -->
+<div id="util-bar" class="hud-panel">
+  <button class="btn" id="btn-undo" title="Undo (2-finger tap)"><img class="ic" src="./icons/icon-undo.png" alt="Undo" /></button>
+  <button class="btn" id="btn-redo" title="Redo (3-finger tap)"><img class="ic" src="./icons/icon-redo.png" alt="Redo" /></button>
+  <button class="btn" id="btn-inspector" title="Feature Tree & Metrology"><img class="ic" src="./icons/icon-tree.png" alt="Tree" /></button>
+  <button class="btn" id="btn-guide" title="Animated Gesture Guide">?</button>
+  <button class="btn" id="btn-more" title="Studio Settings (Kernel, Handedness, Snap, Theme)">•••</button>
+</div>
+
+<!-- Single Clean '...' Studio Settings Popover (Zero Clutter on Main Canvas!) -->
+<div id="studio-menu" class="hud-panel hud-hidden" role="menu">
+  <div class="sm-row"><span>Geometry Kernel</span><button class="sm-chip" id="btn-kernel">DCEL</button></div>
+  <div class="sm-row"><span>Handedness</span><button class="sm-chip" id="btn-hand">Right (RH)</button></div>
+  <div class="sm-row"><span>Push/Pull Snap</span><button class="sm-chip" id="btn-snap-cycle">1.0 mm</button></div>
+  <div class="sm-row"><span>Studio Theme</span><button class="sm-chip" id="btn-theme">Light</button></div>
+  <div class="sm-divider"></div>
+  <div class="sm-row"><span>Multi-Finger Guide</span><button class="sm-chip" id="btn-menu-guide">Open</button></div>
+  <div class="sm-row"><span>Interactive Tour</span><button class="sm-chip teal" id="btn-menu-tour">Replay</button></div>
+</div>
+
+<!-- Frameless 3D Orientation ViewCube -->
 <div id="viewcube-wrap">
   <canvas id="viewcube-canvas" width="164" height="164" title="Tap face to snap view or drag to orbit"></canvas>
   <button class="btn" id="btn-iso-snap" title="Reset Isometric View">ISO</button>
 </div>
 
-<button id="thumb-mod" class="hud-panel" title="Bimanual Thumb Snap: tap to cycle 1.0 / 0.5 / 0.1 mm">
-  <span>SNAP</span>
-  <span id="thumb-mod-val">1.0 mm</span>
-</button>
-
 <div id="radial-menu" aria-label="Contextual Radial Menu">
   <div class="rad-ring"></div>
 </div>
 
+<!-- Whisper-Thin First-Run Guided Onboarding Capsule -->
 <div id="coach-card" class="hud-panel hud-hidden" role="status">
   <div class="coach-anim" id="coach-anim"></div>
   <div class="coach-copy">
-    <div class="coach-step" id="coach-step">STEP 1 OF 4</div>
-    <div class="coach-title" id="coach-title">Orbit, Pan &amp; Pinch</div>
-    <div class="coach-desc" id="coach-desc">Drag 1 finger to orbit, or 2 fingers together to pan and pinch-zoom smoothly.</div>
-    <div class="coach-actions">
-      <div class="coach-dots" id="coach-dots"></div>
-      <button class="btn" id="btn-coach-skip" style="min-height:26px;padding:0 8px;">Skip</button>
-      <button class="btn teal" id="btn-coach-next" style="min-height:26px;padding:0 10px;">Next</button>
-    </div>
+    <div class="coach-title" id="coach-title">Orbit &amp; Pan</div>
+    <div class="coach-desc" id="coach-desc">1-finger orbit · 2-finger pan &amp; pinch · tap ViewCube</div>
   </div>
-</div>
-
-<div id="hint-pill" class="hud-panel">
-  <span id="hint-text">1-finger Orbit · 2-finger Pan &amp; Pinch · 2-finger Tap Undo · 3-finger Tap Redo · Hold for 2.5x Loupe · Double-tap Fit</span>
-  <button id="hint-close" title="Hide hint bar">x</button>
+  <div class="coach-dots" id="coach-dots"></div>
+  <button class="btn" id="btn-coach-skip" style="min-height:28px;min-width:0;padding:0 8px;font-size:11px;">Skip</button>
+  <button class="btn teal" id="btn-coach-next" style="min-height:28px;min-width:0;padding:0 11px;font-size:11px;border-radius:999px;">Next</button>
 </div>
 
 <div id="gesture-echo"></div>
@@ -377,8 +417,8 @@
   <div class="insp-head">
     <span>Multi-Finger Gestures &amp; Touch Guide</span>
     <div style="display:flex;gap:6px;">
-      <button class="btn teal" id="btn-replay-tour" style="min-height:28px;padding:0 10px;">Replay Interactive Tour</button>
-      <button class="btn" id="btn-guide-close" style="min-height:28px;padding:0 10px;">Close</button>
+      <button class="btn teal" id="btn-replay-tour" style="min-height:30px;padding:0 12px;border-radius:999px;">Replay Tour</button>
+      <button class="btn pill-soft" id="btn-guide-close" style="min-height:30px;padding:0 12px;">Close</button>
     </div>
   </div>
   <div class="gesture-grid" id="gesture-grid"></div>
@@ -391,10 +431,10 @@
 
 <div id="inspector" class="hud-panel hud-hidden">
   <div class="insp-head">
-    <span id="insp-title">Feature Tree & Metrology</span>
+    <span id="insp-title">Feature Tree</span>
     <div style="display:flex;gap:4px;">
-      <button class="btn" id="btn-detent" style="min-height:28px;padding:0 8px;">Expand</button>
-      <button class="btn" id="btn-insp-close" style="min-height:28px;padding:0 8px;">Close</button>
+      <button class="btn pill-soft" id="btn-detent" style="min-height:28px;padding:0 10px;">Expand</button>
+      <button class="btn pill-soft" id="btn-insp-close" style="min-height:28px;padding:0 10px;">Close</button>
     </div>
   </div>
   <div class="insp-body">
@@ -405,13 +445,13 @@
     </div>
     <div class="slider-row" id="param-controls"></div>
     <div id="feature-list" style="display:flex;flex-direction:column;gap:5px;"></div>
-    <div style="display:flex;flex-wrap:wrap;gap:5px;padding-top:4px;border-top:1px solid var(--glass-border);">
-      <button class="btn primary" id="btn-exp-step">STEP AP242</button>
-      <button class="btn primary" id="btn-exp-3mf">3MF (ZIP)</button>
-      <button class="btn" id="btn-exp-stl">STL</button>
-      <button class="btn" id="btn-save-tcad">Save .tcad</button>
-      <button class="btn" id="btn-open-tcad">Open .tcad</button>
-      <button class="btn teal" id="btn-occt-check">OCCT 7.9 Live</button>
+    <div style="display:flex;flex-wrap:wrap;gap:5px;padding-top:6px;border-top:1px solid var(--glass-border);">
+      <button class="btn primary" id="btn-exp-step" style="min-height:30px;border-radius:999px;">STEP</button>
+      <button class="btn primary" id="btn-exp-3mf" style="min-height:30px;border-radius:999px;">3MF</button>
+      <button class="btn pill-soft" id="btn-exp-stl" style="min-height:30px;">STL</button>
+      <button class="btn pill-soft" id="btn-save-tcad" style="min-height:30px;">Save .tcad</button>
+      <button class="btn pill-soft" id="btn-open-tcad" style="min-height:30px;">Open</button>
+      <button class="btn teal" id="btn-occt-check" style="min-height:30px;border-radius:999px;">OCCT 7.9</button>
     </div>
   </div>
 </div>
@@ -456,6 +496,15 @@ function clampRect(r, pane) {
   return { x, y, w, h };
 }
 
+function classifyMorphology(w, h) {
+  const aspect = w / Math.max(1, h);
+  if (h < 460 && aspect > 1.35) return "phone-landscape";
+  if (w < 540 && aspect < 0.88) return "phone-portrait";
+  if (w < 1080 && aspect >= 0.85 && aspect <= 1.28) return "foldable-square";
+  if (w < 1380) return "tablet-studio";
+  return "desktop-wide";
+}
+
 function solveHudLayout(env, query) {
   const pxMmX = env.dpiX / 25.4;
   const pxMmY = env.dpiY / 25.4;
@@ -468,89 +517,164 @@ function solveHudLayout(env, query) {
   const minTargetMm = env.modality === 1 ? 6.0 : 9.0;
   const btnW = Math.max(36, minTargetMm * pxMmX);
   const btnH = Math.max(36, minTargetMm * pxMmY);
-  const gap = Math.max(6, 1.4 * pxMmX);
-  const margin = Math.max(8, 1.8 * pxMmX);
+  const gap = 10;
+  const margin = safe.w < 500 ? 10 : 16;
   const work = { x: safe.x + margin, y: safe.y + margin, w: Math.max(1, safe.w - 2 * margin), h: Math.max(1, safe.h - 2 * margin) };
 
   const workWMm = work.w / pxMmX;
   const workHMm = work.h / pxMmY;
   const aspect = safe.w / Math.max(1, safe.h);
-  const shortLandscapeRails = (workHMm < 72.0) && (aspect > 1.35);
+  const morph = classifyMorphology(safe.w, safe.h);
+  const shortLandscapeRails = (morph === "phone-landscape");
+  const lh = env.handedness === 1;
 
   const obstacles = [];
   let usedArea = 0;
 
   const out = {
     safe,
+    morphology: morph,
     shortLandscapeRails,
     numpadGridMode: 0,
     topBar: { visible: false, bounds: { x: 0, y: 0, w: 0, h: 0 } },
-    contextBar: { visible: false, vertical: false, bounds: { x: 0, y: 0, w: 0, h: 0 } },
+    utilBar: { visible: false, vertical: false, bounds: { x: 0, y: 0, w: 0, h: 0 } },
+    contextBar: { visible: false, vertical: false, mode: "rail", bounds: { x: 0, y: 0, w: 0, h: 0 } },
     inspector: { visible: false, bounds: { x: 0, y: 0, w: 0, h: 0 } },
     dimensionPill: { visible: false, bounds: { x: 0, y: 0, w: 0, h: 0 } },
     numpad: { visible: false, cols: 4, rows: 4, bounds: { x: 0, y: 0, w: 0, h: 0 } },
     loupe: { visible: false, bounds: { x: 0, y: 0, w: 0, h: 0 } },
+    viewcubePos: { x: rectRight(work) - 76, y: work.y + 56, size: 74, visible: true },
     unobstructedCanvasRatio: 1.0,
     loupeClearanceMm: 0.0,
     worstTargetMm: minTargetMm,
     invariantsValid: true,
   };
 
-  if (query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick) {
-    const tbMaxMm = (work.h < 450) ? 170 : 230;
-    const tbW = Math.min(work.w, Math.max(300, Math.min(work.w, tbMaxMm * pxMmX)));
-    const tbH = Math.max(btnH + 8, 10.5 * pxMmY);
-    const tb = { x: work.x + 0.5 * (work.w - tbW), y: work.y, w: tbW, h: tbH };
-    out.topBar = { visible: true, bounds: tb };
-    obstacles.push(tb);
-    usedArea += rectArea(tb);
-  }
+  const hideChrome = (query.state === CadState.DirectManipulate || query.state === CadState.LoupePrecisionPick);
+  const count = Math.min(7, Math.max(4, query.actionCount || 5));
 
-  if (query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick && query.state !== CadState.NumericEditOverlay) {
-    const count = Math.min(7, Math.max(4, query.actionCount || 5));
-    if (shortLandscapeRails) {
-      const cw = Math.max(btnW + 10, 11.5 * pxMmX);
-      const topOff = out.topBar.visible ? out.topBar.bounds.h + gap : 0;
-      const ch = Math.min(work.h - topOff, count * (btnH + 4) + 12);
-      const cx = env.handedness === 1 ? work.x : rectRight(work) - cw;
-      const cy = work.y + topOff + 0.5 * Math.max(0, work.h - topOff - ch);
-      const cb = clampRect({ x: cx, y: cy, w: cw, h: ch }, work);
-      out.contextBar = { visible: true, vertical: true, bounds: cb };
-      obstacles.push(cb);
-      usedArea += rectArea(cb);
+  // 1. Identity Capsule (#top-bar) + Utility Capsule (#util-bar) metamorphosed per device class
+  if (!hideChrome) {
+    const tbH = 44;
+    if (morph === "phone-portrait") {
+      // Micro-header top-left + '...' inline; zero clutter across the top sky!
+      const tbW = Math.min(work.w, 250);
+      const tb = { x: work.x + 0.5 * (work.w - tbW), y: work.y, w: tbW, h: tbH };
+      out.topBar = { visible: true, bounds: tb };
+      obstacles.push(tb); usedArea += rectArea(tb);
+      // Utility actions merge into bottom thumb dock on phone-portrait!
+      out.utilBar.visible = false;
+      out.viewcubePos = { x: rectRight(work) - 58, y: rectBottom(tb) + 8, size: 54, visible: query.inspectorDetent === 0 };
+    } else if (morph === "phone-landscape") {
+      // Ultra-compact corner logo chip only - preserves 100% vertical viewport height!
+      const tb = { x: work.x, y: work.y, w: 86, h: 40 };
+      out.topBar = { visible: true, bounds: tb };
+      obstacles.push(tb); usedArea += rectArea(tb);
+      // Opposite vertical rail holds Tree / Undo / Redo
+      const uw = 46, uh = Math.min(work.h - 52, 168);
+      const ux = lh ? rectRight(work) - uw : work.x;
+      const uy = work.y + 48 + 0.5 * Math.max(0, work.h - 48 - uh);
+      const ub = clampRect({ x: ux, y: uy, w: uw, h: uh }, work);
+      out.utilBar = { visible: true, vertical: true, bounds: ub };
+      obstacles.push(ub); usedArea += rectArea(ub);
+      out.viewcubePos = { x: rectRight(work) - 114, y: work.y, size: 50, visible: false };
+    } else if (morph === "foldable-square") {
+      // Minimal centered identity pill at top; lower-left bimanual thumb cluster for Undo/Redo/Tree!
+      const tbW = Math.min(work.w - 16, 290);
+      const tb = { x: work.x + 0.5 * (work.w - tbW), y: work.y, w: tbW, h: tbH };
+      out.topBar = { visible: true, bounds: tb };
+      obstacles.push(tb); usedArea += rectArea(tb);
+      const uw = 196, uh = 48;
+      const ub = { x: lh ? rectRight(work) - uw : work.x, y: rectBottom(work) - uh, w: uw, h: uh };
+      out.utilBar = { visible: true, vertical: false, bounds: ub };
+      obstacles.push(ub); usedArea += rectArea(ub);
+      out.viewcubePos = { x: rectRight(work) - 70, y: work.y + 52, size: 64, visible: true };
     } else {
-      const minCtxW = (work.h < 450) ? 430 : 515;
-      const cw = Math.min(work.w, Math.max(count * (btnW + 46) + 34, minCtxW));
-      const ch = Math.max(btnH + 10, 11.0 * pxMmY);
-      const cb = clampRect({ x: work.x + 0.5 * (work.w - cw), y: rectBottom(work) - ch, w: cw, h: ch }, work);
-      out.contextBar = { visible: true, vertical: false, bounds: cb };
-      obstacles.push(cb);
-      usedArea += rectArea(cb);
+      // Tablet Studio & Desktop Wide: crisp floating Top-Left Identity + Top-Right Utility Capsules!
+      const tbW = (morph === "desktop-wide") ? 368 : 348;
+      const tb = { x: work.x, y: work.y, w: Math.min(work.w * 0.52, tbW), h: tbH };
+      out.topBar = { visible: true, bounds: tb };
+      obstacles.push(tb); usedArea += rectArea(tb);
+      const uw = 204, uh = tbH;
+      const ub = { x: rectRight(work) - uw, y: work.y, w: uw, h: uh };
+      out.utilBar = { visible: true, vertical: false, bounds: ub };
+      obstacles.push(ub); usedArea += rectArea(ub);
+      out.viewcubePos = {
+        x: (lh && query.inspectorDetent === 0) ? work.x + 6 : rectRight(work) - 76,
+        y: rectBottom(ub) + 10, size: 74, visible: true,
+      };
     }
   }
 
-  if (query.inspectorDetent > 0 && query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick) {
-    const wide = workWMm >= 115.0 && aspect >= 1.1;
-    if (wide) {
-      const iw = Math.min(340, Math.max(250, work.w * (query.inspectorDetent === 1 ? 0.25 : 0.32)));
-      const topY = out.topBar.visible ? rectBottom(out.topBar.bounds) + gap : work.y;
-      const ih = Math.max(180, rectBottom(work) - topY - (out.contextBar.visible && !out.contextBar.vertical ? out.contextBar.bounds.h + gap : 0));
-      const ix = env.handedness === 1 ? rectRight(work) - iw : work.x;
+  // 2. Inspector Drawer (Side Drawer on wide/tablet/landscape, Bottom Sheet on phone-portrait/foldable)
+  if (query.inspectorDetent > 0 && !hideChrome) {
+    if (morph === "desktop-wide" || morph === "tablet-studio") {
+      const iw = Math.min(320, Math.max(255, work.w * (query.inspectorDetent === 1 ? 0.22 : 0.29)));
+      const topY = rectBottom(out.topBar.bounds) + gap;
+      const ih = Math.max(220, rectBottom(work) - topY);
+      const ix = lh ? rectRight(work) - iw : work.x;
       const ir = clampRect({ x: ix, y: topY, w: iw, h: ih }, work);
       out.inspector = { visible: true, bounds: ir };
-      obstacles.push(ir);
-      usedArea += rectArea(ir);
-    } else {
-      const bottomLimit = (out.contextBar.visible && !out.contextBar.vertical) ? out.contextBar.bounds.y - gap : rectBottom(work);
-      const topLimit = out.topBar.visible ? rectBottom(out.topBar.bounds) + gap : work.y;
-      const availH = Math.max(120, bottomLimit - topLimit);
-      const ih = Math.min(availH, work.h * (query.inspectorDetent === 1 ? 0.32 : 0.58));
-      const iw = Math.min(work.w - (out.contextBar.visible && out.contextBar.vertical ? out.contextBar.bounds.w + gap : 0), 460);
-      const ix = work.x + 0.5 * (work.w - iw);
-      const ir = clampRect({ x: ix, y: bottomLimit - ih, w: iw, h: ih }, work);
+      obstacles.push(ir); usedArea += rectArea(ir);
+    } else if (morph === "phone-landscape") {
+      const iw = Math.min(280, work.w * 0.42);
+      const ix = lh ? rectRight(work) - iw - 54 : work.x + 54;
+      const ir = clampRect({ x: ix, y: work.y, w: iw, h: work.h }, work);
       out.inspector = { visible: true, bounds: ir };
-      obstacles.push(ir);
-      usedArea += rectArea(ir);
+      obstacles.push(ir); usedArea += rectArea(ir);
+    } else {
+      const bottomPad = (morph === "phone-portrait" ? 66 : 58);
+      const bottomLimit = rectBottom(work) - bottomPad;
+      const topLimit = rectBottom(out.topBar.bounds) + gap;
+      const availH = Math.max(120, bottomLimit - topLimit);
+      const ih = Math.min(availH, work.h * (query.inspectorDetent === 1 ? 0.34 : 0.58));
+      const iw = Math.min(work.w, 460);
+      const ir = clampRect({ x: work.x + 0.5 * (work.w - iw), y: bottomLimit - ih, w: iw, h: ih }, work);
+      out.inspector = { visible: true, bounds: ir };
+      obstacles.push(ir); usedArea += rectArea(ir);
+    }
+  }
+
+  // 3. Tool Dock / Vertical Studio Rail (#context-bar) - true morphological adaptation!
+  if (!hideChrome && query.state !== CadState.NumericEditOverlay) {
+    if (morph === "phone-portrait") {
+      // Bottom Thumb-Arc Dock across lower thumb zone
+      const ch = 56;
+      const cw = Math.min(work.w, 370);
+      const cb = clampRect({ x: work.x + 0.5 * (work.w - cw), y: rectBottom(work) - ch, w: cw, h: ch }, work);
+      out.contextBar = { visible: true, vertical: false, mode: "thumb-dock", bounds: cb };
+      obstacles.push(cb); usedArea += rectArea(cb);
+    } else if (morph === "phone-landscape") {
+      // Dominant-edge vertical icon rail - zero bottom bar!
+      const cw = 50;
+      const ch = Math.min(work.h, count * 44 + 14);
+      const cx = lh ? work.x : rectRight(work) - cw;
+      const cy = work.y + 0.5 * Math.max(0, work.h - ch);
+      const cb = clampRect({ x: cx, y: cy, w: cw, h: ch }, work);
+      out.contextBar = { visible: true, vertical: true, mode: "icon-only", bounds: cb };
+      obstacles.push(cb); usedArea += rectArea(cb);
+    } else if (morph === "foldable-square") {
+      // Lower-right bimanual thumb cluster (mirrored for LH), leaving bottom-center pure canvas!
+      const cw = Math.min(work.w - 210, count * 48 + 16);
+      const ch = 48;
+      const cx = lh ? work.x : rectRight(work) - cw;
+      const cb = clampRect({ x: cx, y: rectBottom(work) - ch, w: cw, h: ch }, work);
+      out.contextBar = { visible: true, vertical: false, mode: "corner-cluster", bounds: cb };
+      obstacles.push(cb); usedArea += rectArea(cb);
+    } else {
+      // Tablet Studio (icon-only vertical rail) & Desktop Wide (labeled vertical rail), shifting cleanly past open Inspector!
+      const labeled = (morph === "desktop-wide");
+      const cw = labeled ? 66 : 52;
+      const itemH = labeled ? 52 : 44;
+      const ch = Math.min(work.h - 110, count * itemH + 14);
+      let cx = lh ? rectRight(work) - cw : work.x;
+      if (out.inspector.visible) {
+        cx = lh ? out.inspector.bounds.x - cw - gap : rectRight(out.inspector.bounds) + gap;
+      }
+      const cy = work.y + 56 + 0.5 * Math.max(0, work.h - 90 - ch);
+      const cb = clampRect({ x: cx, y: cy, w: cw, h: ch }, work);
+      out.contextBar = { visible: true, vertical: true, mode: labeled ? "labeled" : "icon-only", bounds: cb };
+      obstacles.push(cb); usedArea += rectArea(cb);
     }
   }
 
@@ -560,27 +684,25 @@ function solveHudLayout(env, query) {
     const rows = preferLand ? 3 : 4;
     const kw = Math.max(40, minTargetMm * pxMmX);
     const kh = Math.max(40, minTargetMm * pxMmY);
-    const nw = cols * kw + (cols - 1) * 4 + 12;
-    const nh = rows * kh + (rows - 1) * 4 + 12;
+    const nw = cols * kw + (cols - 1) * 5 + 16;
+    const nh = rows * kh + (rows - 1) * 5 + 16;
     const nr = clampRect({ x: work.x + 0.5 * (work.w - nw), y: rectBottom(work) - nh, w: nw, h: nh }, work);
     out.numpadGridMode = preferLand ? 1 : 0;
     out.numpad = { visible: true, cols, rows, bounds: nr };
-    obstacles.push(nr);
-    usedArea += rectArea(nr);
+    obstacles.push(nr); usedArea += rectArea(nr);
   }
 
   if (query.state === CadState.EntitySelected || query.state === CadState.DirectManipulate ||
       query.state === CadState.NumericEditOverlay || query.state === CadState.SketchActive) {
-    const pw = Math.min(work.w * 0.65, 250);
-    const ph = Math.max(btnH, 38);
-    let px = (query.anchor ? query.anchor.x : work.x + 0.5 * work.w) - 0.5 * pw;
-    let py = (query.state === CadState.NumericEditOverlay && out.numpad.visible)
+    const pw = Math.min(work.w * 0.62, 230);
+    const ph = 36;
+    const px = (query.anchor ? query.anchor.x : work.x + 0.5 * work.w) - 0.5 * pw;
+    const py = (query.state === CadState.NumericEditOverlay && out.numpad.visible)
       ? out.numpad.bounds.y - ph - gap
-      : (out.topBar.visible ? rectBottom(out.topBar.bounds) + gap : work.y + 8);
+      : ((morph === "phone-landscape") ? work.y : (work.y + (morph === "phone-portrait" ? 52 : 6)));
     const pr = clampRect({ x: px, y: py, w: pw, h: ph }, work);
     out.dimensionPill = { visible: true, bounds: pr };
-    obstacles.push(pr);
-    usedArea += rectArea(pr);
+    obstacles.push(pr); usedArea += rectArea(pr);
   }
 
   if (query.state === CadState.LoupePrecisionPick && query.touch) {
@@ -593,8 +715,7 @@ function solveHudLayout(env, query) {
     const cdist = Math.hypot((lr.x + 0.5 * lr.w) - query.touch.x, (lr.y + 0.5 * lr.h) - query.touch.y) - 0.5 * d;
     out.loupe = { visible: true, bounds: lr };
     out.loupeClearanceMm = Math.max(0, cdist / pxMmY);
-    obstacles.push(lr);
-    usedArea += rectArea(lr);
+    obstacles.push(lr); usedArea += rectArea(lr);
   }
 
   out.unobstructedCanvasRatio = Math.max(0, 1.0 - usedArea / Math.max(1, rectArea(safe)));
@@ -951,7 +1072,7 @@ const ovCanvas = document.getElementById("overlay-canvas");
 const ovCtx = ovCanvas.getContext("2d");
 const loupeCanvas = document.getElementById("loupe-canvas");
 const loupeCtx = loupeCanvas.getContext("2d");
-const gl = glCanvas.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
+const gl = glCanvas.getContext("webgl2", { antialias: true, alpha: true, preserveDrawingBuffer: true });
 if (!gl) { document.body.innerHTML = "<p style='padding:24px;font-family:sans-serif;'>WebGL2 is required.</p>"; return; }
 
 function compileShader(type, src) {
@@ -1439,7 +1560,7 @@ function renderScene() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, w, h);
   const dark = state.theme === "dark";
-  gl.clearColor(dark ? 0.07 : 0.94, dark ? 0.09 : 0.95, dark ? 0.12 : 0.97, 1.0);
+  gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
 
@@ -1688,17 +1809,17 @@ const COACH_STEPS = [
 
 function renderCoachCard() {
   const card = document.getElementById("coach-card");
-  if (state.coachStep < 0 || state.coachStep >= COACH_STEPS.length || state.zenMode || state.orbiting) {
+  if (state.coachStep < 0 || state.coachStep >= COACH_STEPS.length || state.zenMode || state.orbiting ||
+      state.fsmState === CadState.NumericEditOverlay || state.layout?.morphology === "phone-landscape") {
     card.classList.add("hud-hidden");
     return;
   }
   const st = COACH_STEPS[state.coachStep];
   card.classList.remove("hud-hidden");
   document.getElementById("coach-anim").innerHTML = GESTURE_SVGS[st.svg];
-  document.getElementById("coach-step").textContent = `GUIDED TOUR · STEP ${state.coachStep + 1} OF ${COACH_STEPS.length}`;
   document.getElementById("coach-title").textContent = st.title;
   document.getElementById("coach-desc").textContent = st.desc;
-  document.getElementById("btn-coach-next").textContent = state.coachStep === COACH_STEPS.length - 1 ? "Start Modeling" : "Next";
+  document.getElementById("btn-coach-next").textContent = state.coachStep === COACH_STEPS.length - 1 ? "Done" : "Next";
   const dots = document.getElementById("coach-dots");
   dots.innerHTML = COACH_STEPS.map((_, i) =>
     `<span class="coach-dot ${i === state.coachStep ? "active" : (state.coachDone[i] ? "done" : "")}"></span>`
@@ -1737,26 +1858,7 @@ function populateGestureSheet() {
   ).join("");
 }
 
-function updateContextHint() {
-  const pill = document.getElementById("hint-pill");
-  if (state.hintsDismissed || state.zenMode || state.orbiting || state.fsmState === CadState.NumericEditOverlay || window.innerHeight < 460) {
-    pill.classList.add("hud-hidden");
-    return;
-  }
-  pill.classList.remove("hud-hidden");
-  const txt = document.getElementById("hint-text");
-  if (state.fsmState === CadState.SketchActive) {
-    txt.textContent = "Draw a rough circle or rectangle -> auto-snaps · Tap Cut Hole / Pocket / Boss · 2-finger Tap Undo";
-  } else if (state.fsmState === CadState.DirectManipulate) {
-    txt.textContent = `Dragging Push/Pull (Snap ${state.snapStepMm.toFixed(1)} mm) · Tap left SNAP pill for 0.1 mm fine control`;
-  } else if (state.fsmState === CadState.EntitySelected) {
-    txt.textContent = "Drag pulsing teal handle to Push/Pull · Tap radial action ring · Double-tap face to align";
-  } else if (state.fsmState === CadState.LoupePrecisionPick) {
-    txt.textContent = "Slide fingertip to aim 1px loupe reticle · Release to lock edge or face";
-  } else {
-    txt.textContent = "1-finger Orbit · 2-finger Pan & Pinch · 2-finger Tap Undo · 3-finger Tap Redo · Hold 2.5x Loupe · Double-tap Fit";
-  }
-}
+function updateContextHint() { /* Replaced by zero-clutter whisper onboarding pill + '?' guide */ }
 
 function gpuPickAt(clientX, clientY) {
   const { w, h, dpr, vp } = getEyeAndVP();
@@ -1782,40 +1884,57 @@ function applyPanelRect(el, panel) {
   el.style.height = `${Math.round(panel.bounds.h)}px`;
 }
 
-function renderContextActions() {
+function renderContextActions(morph) {
   const bar = document.getElementById("context-bar");
   let actions;
   if (state.fsmState === CadState.SketchActive) {
     actions = [
-      { id: "sk_hole", label: "Cut Hole", icon: "icon-sketch.png", primary: true },
-      { id: "sk_pocket", label: "Cut Pocket", icon: "icon-shell.png", primary: true },
+      { id: "sk_hole", label: "Hole", icon: "icon-sketch.png", primary: true },
+      { id: "sk_pocket", label: "Pocket", icon: "icon-shell.png", primary: true },
       { id: "sk_boss", label: "Boss", icon: "icon-extrude.png" },
       { id: "sk_clear", label: "Clear" },
       { id: "sk_exit", label: "Done" },
     ];
   } else if (state.selectedPickId > 0) {
     actions = [
-      { id: "pull", label: "Pull +2", icon: "icon-extrude.png", primary: true },
-      { id: "editdim", label: "Numpad" },
+      { id: "pull", label: "Pull", icon: "icon-extrude.png", primary: true },
       { id: "sketch", label: "Sketch", icon: "icon-sketch.png" },
       { id: "fillet", label: "Fillet", icon: "icon-fillet.png" },
+      { id: "editdim", label: "Dim" },
       { id: "clear", label: "Clear" },
+    ];
+  } else if (morph === "phone-portrait") {
+    // One-handed bottom thumb-arc merges Sketch, Tree, Undo, Redo, Fit!
+    actions = [
+      { id: "sketch", label: "Sketch", icon: "icon-sketch.png", primary: true },
+      { id: "tree", label: "Tree", icon: "icon-tree.png" },
+      { id: "undo", label: "Undo", icon: "icon-undo.png" },
+      { id: "redo", label: "Redo", icon: "icon-redo.png" },
+      { id: "fit", label: "Fit", icon: "icon-fit.png" },
     ];
   } else {
     actions = [
       { id: "sketch", label: "Sketch", icon: "icon-sketch.png", primary: true },
-      { id: "housing", label: "Housing", icon: "logo-64.png" },
+      { id: "housing", label: "Plate", icon: "logo-64.png" },
       { id: "flange", label: "Revolve", icon: "icon-revolve.png" },
       { id: "enclosure", label: "Shell", icon: "icon-shell.png" },
       { id: "fit", label: "Fit", icon: "icon-fit.png" },
     ];
   }
   bar.innerHTML = "";
+  const iconOnly = (morph === "foldable-square" || morph === "phone-landscape" || morph === "tablet-studio");
   for (const a of actions.slice(0, 7)) {
     const b = document.createElement("button");
     b.className = "btn" + (a.primary ? " primary" : "");
-    b.innerHTML = (a.icon ? `<img class="ic" src="./icons/${a.icon}" alt="" />` : "") + `<span>${a.label}</span>`;
-    b.onclick = () => onContextAction(a.id);
+    b.title = a.label;
+    b.innerHTML = (a.icon ? `<img class="ic" src="./icons/${a.icon}" alt="${a.label}" />` : "") +
+                  (iconOnly && a.icon ? "" : `<span class="lbl">${a.label}</span>`);
+    b.onclick = () => {
+      if (a.id === "tree") { state.inspectorDetent = state.inspectorDetent === 0 ? 1 : 0; updateHud(); }
+      else if (a.id === "undo") doUndo(false);
+      else if (a.id === "redo") doRedo(false);
+      else onContextAction(a.id);
+    };
     bar.appendChild(b);
   }
   return actions.length;
@@ -1957,7 +2076,9 @@ function renderNumpad(cols, rows) {
 }
 
 function updateHud() {
-  const actionCount = renderContextActions();
+  const morph = classifyMorphology(window.innerWidth, window.innerHeight);
+  document.body.dataset.morph = morph;
+  const actionCount = renderContextActions(morph);
   const env = {
     widthPx: window.innerWidth, heightPx: window.innerHeight,
     dpiX: 96 * Math.min(2.0, window.devicePixelRatio || 1),
@@ -1972,15 +2093,28 @@ function updateHud() {
   state.layout = layout;
 
   const topBar = document.getElementById("top-bar");
+  const utilBar = document.getElementById("util-bar");
   const ctxBar = document.getElementById("context-bar");
   const insp = document.getElementById("inspector");
   const dimPill = document.getElementById("dimension-pill");
   const np = document.getElementById("numpad");
   const loupe = document.getElementById("loupe");
+  const vcWrap = document.getElementById("viewcube-wrap");
+  const vcCanvasEl = document.getElementById("viewcube-canvas");
+  const zenBtn = document.getElementById("zen-restore");
+  const moreInline = document.getElementById("btn-more-inline");
+
+  moreInline.style.display = (morph === "phone-portrait" || morph === "phone-landscape") ? "inline-flex" : "none";
+  document.getElementById("btn-guide").style.display = (morph === "phone-landscape" || morph === "foldable-square") ? "none" : "inline-flex";
+  document.getElementById("btn-more").style.display = (morph === "phone-landscape") ? "none" : "inline-flex";
 
   applyPanelRect(topBar, layout.topBar);
+  applyPanelRect(utilBar, layout.utilBar);
+  utilBar.classList.toggle("vertical", layout.utilBar.vertical);
   applyPanelRect(ctxBar, layout.contextBar);
-  ctxBar.classList.toggle("vertical", layout.contextBar.vertical);
+  ctxBar.classList.remove("vertical", "labeled", "icon-only", "thumb-dock", "corner-cluster");
+  if (layout.contextBar.vertical) ctxBar.classList.add("vertical");
+  if (layout.contextBar.mode) ctxBar.classList.add(layout.contextBar.mode);
   applyPanelRect(insp, layout.inspector);
   applyPanelRect(dimPill, layout.dimensionPill);
   applyPanelRect(np, layout.numpad);
@@ -1991,39 +2125,41 @@ function updateHud() {
     if (state.fsmState === CadState.SketchActive) {
       dimPill.textContent = state.sketchShape
         ? (state.sketchShape.kind === "circle"
-            ? `Circle R=${state.sketchShape.r}mm | ${state.sketchShape.status}`
-            : `Rect ${state.sketchShape.w}x${state.sketchShape.h}mm | ${state.sketchShape.status}`)
-        : "Sketch: Draw Circle or Rect";
+            ? `Circle R=${state.sketchShape.r}mm`
+            : `Rect ${state.sketchShape.w}x${state.sketchShape.h}mm`)
+        : "Sketch: draw circle or box";
     } else if (state.fsmState === CadState.NumericEditOverlay) {
       dimPill.textContent = `${state.numpadExpr || "0"} mm`;
     } else {
-      dimPill.textContent = `H = ${(state.doc.features[0]?.height_or_depth || 22).toFixed(1)} mm (tap)`;
+      dimPill.textContent = `H = ${(state.doc.features[0]?.height_or_depth || 22).toFixed(1)} mm`;
     }
   }
-  const vcWrap = document.getElementById("viewcube-wrap");
-  const thumbMod = document.getElementById("thumb-mod");
-  const zenBtn = document.getElementById("zen-restore");
 
   if (state.zenMode) {
-    for (const el of [topBar, ctxBar, insp, dimPill, np, vcWrap, thumbMod]) el.classList.add("hud-hidden");
+    for (const el of [topBar, utilBar, ctxBar, insp, dimPill, np, vcWrap]) el.classList.add("hud-hidden");
+    document.getElementById("studio-menu").classList.add("hud-hidden");
     closeRadialMenu();
     zenBtn.classList.remove("hud-hidden");
   } else {
     zenBtn.classList.add("hud-hidden");
-    const coachBlocksCompact = state.coachStep >= 0 && window.innerWidth < 620;
-    vcWrap.classList.toggle("hud-hidden", coachBlocksCompact);
-    if (coachBlocksCompact) dimPill.classList.add("hud-hidden");
-    thumbMod.classList.remove("hud-hidden");
-    vcWrap.classList.toggle("left-side", state.handedness === 1 && state.inspectorDetent === 0);
-    thumbMod.classList.toggle("right-side", state.handedness === 1);
-    thumbMod.classList.toggle("fine", state.snapStepMm <= 0.15);
-    document.getElementById("thumb-mod-val").textContent = `${state.snapStepMm.toFixed(1)} mm`;
-    for (const el of [topBar, ctxBar, insp, dimPill, vcWrap]) el.classList.toggle("hud-dimmed", state.orbiting);
+    const vc = layout.viewcubePos;
+    vcWrap.classList.toggle("hud-hidden", !vc.visible);
+    vcWrap.style.left = `${Math.round(vc.x)}px`;
+    vcWrap.style.top = `${Math.round(vc.y)}px`;
+    vcCanvasEl.style.width = `${vc.size}px`;
+    vcCanvasEl.style.height = `${vc.size}px`;
+    for (const el of [topBar, utilBar, ctxBar, insp, dimPill, vcWrap]) el.classList.toggle("hud-dimmed", state.orbiting);
   }
   document.getElementById("btn-detent").textContent = state.inspectorDetent === 2 ? "Peek" : "Expand";
-  document.getElementById("btn-hand").textContent = state.handedness === 1 ? "LH" : "RH";
+  document.getElementById("btn-hand").textContent = state.handedness === 1 ? "Left (LH)" : "Right (RH)";
+  document.getElementById("btn-snap-cycle").textContent = `${state.snapStepMm.toFixed(1)} mm`;
+  document.getElementById("btn-snap-cycle").classList.toggle("teal", state.snapStepMm <= 0.15);
+  document.getElementById("btn-theme").textContent = state.theme === "dark" ? "Dark" : "Light";
+  const kLabel = state.kernelMode === "occt" ? "OCCT 7.9" : "DCEL";
+  document.getElementById("btn-kernel").textContent = kLabel;
+  document.getElementById("btn-kernel-chip").textContent = kLabel;
+  document.getElementById("btn-kernel-chip").classList.toggle("teal", state.kernelMode === "occt");
   renderCoachCard();
-  updateContextHint();
 }
 
 function renderInspector() {
@@ -2336,30 +2472,61 @@ glCanvas.addEventListener("wheel", (e) => {
 }, { passive: false });
 
 document.getElementById("preset-select").onchange = (e) => onContextAction(e.target.value);
-document.getElementById("btn-kernel").onclick = () => {
+function toggleStudioMenu(anchorEl) {
+  const sm = document.getElementById("studio-menu");
+  const open = sm.classList.contains("hud-hidden");
+  if (!open) { sm.classList.add("hud-hidden"); return; }
+  const r = anchorEl.getBoundingClientRect();
+  const x = Math.max(12, Math.min(window.innerWidth - 260, r.right - 248));
+  const y = Math.max(12, Math.min(window.innerHeight - 280, r.bottom + 8));
+  sm.style.left = `${Math.round(x)}px`;
+  sm.style.top = `${Math.round(y)}px`;
+  sm.classList.remove("hud-hidden");
+}
+
+function toggleKernel() {
   if (!state.backend.occt) return showToast("OpenCASCADE 7.9.2 bridge not connected");
   state.kernelMode = state.kernelMode === "dcel" ? "occt" : "dcel";
-  document.getElementById("btn-kernel").textContent = state.kernelMode === "occt" ? "OCCT 7.9" : "DCEL";
-  document.getElementById("btn-kernel").classList.toggle("teal", state.kernelMode === "occt");
+  updateHud();
   rebuild();
   showToast(`Switched active kernel to ${state.kernelMode === "occt" ? "OpenCASCADE 7.9.2" : "C++20 DCEL"}`);
-};
+}
+document.getElementById("btn-kernel").onclick = toggleKernel;
+document.getElementById("btn-kernel-chip").onclick = toggleKernel;
 document.getElementById("btn-undo").onclick = () => doUndo(false);
 document.getElementById("btn-redo").onclick = () => doRedo(false);
+document.getElementById("btn-more").onclick = (e) => toggleStudioMenu(e.currentTarget);
+document.getElementById("btn-more-inline").onclick = (e) => toggleStudioMenu(e.currentTarget);
 document.getElementById("btn-hand").onclick = () => {
   state.handedness = state.handedness === 0 ? 1 : 0;
   updateHud();
   showToast(state.handedness === 1 ? "Left-Handed layout active" : "Right-Handed layout active");
 };
+document.getElementById("btn-snap-cycle").onclick = () => {
+  state.snapStepMm = state.snapStepMm >= 0.9 ? 0.5 : (state.snapStepMm >= 0.4 ? 0.1 : 1.0);
+  fireHaptic(6);
+  updateHud();
+  showToast(`Push/Pull Snap -> ${state.snapStepMm.toFixed(1)} mm`);
+};
 document.getElementById("btn-guide").onclick = () => {
+  document.getElementById("studio-menu").classList.add("hud-hidden");
   populateGestureSheet();
   document.getElementById("gesture-sheet").classList.toggle("hud-hidden");
+};
+document.getElementById("btn-menu-guide").onclick = () => {
+  document.getElementById("studio-menu").classList.add("hud-hidden");
+  populateGestureSheet();
+  document.getElementById("gesture-sheet").classList.remove("hud-hidden");
+};
+document.getElementById("btn-menu-tour").onclick = () => {
+  document.getElementById("studio-menu").classList.add("hud-hidden");
+  state.coachStep = 0; state.coachDone = [false, false, false, false];
+  updateHud();
 };
 document.getElementById("btn-guide-close").onclick = () => document.getElementById("gesture-sheet").classList.add("hud-hidden");
 document.getElementById("btn-replay-tour").onclick = () => {
   document.getElementById("gesture-sheet").classList.add("hud-hidden");
   state.coachStep = 0; state.coachDone = [false, false, false, false];
-  state.hintsDismissed = false;
   updateHud();
 };
 document.getElementById("btn-coach-skip").onclick = () => dismissCoach();
@@ -2367,21 +2534,18 @@ document.getElementById("btn-coach-next").onclick = () => {
   if (state.coachStep < COACH_STEPS.length - 1) { state.coachStep++; renderCoachCard(); }
   else dismissCoach();
 };
-document.getElementById("hint-close").onclick = () => { state.hintsDismissed = true; updateContextHint(); };
 document.getElementById("zen-restore").onclick = () => toggleZenMode();
-document.getElementById("thumb-mod").onclick = () => {
-  state.snapStepMm = state.snapStepMm >= 0.9 ? 0.5 : (state.snapStepMm >= 0.4 ? 0.1 : 1.0);
-  fireHaptic(6);
-  updateHud();
-  showToast(`Push/Pull Snap -> ${state.snapStepMm.toFixed(1)} mm`);
+document.getElementById("btn-inspector").onclick = () => {
+  document.getElementById("studio-menu").classList.add("hud-hidden");
+  state.inspectorDetent = state.inspectorDetent === 0 ? 1 : 0; updateHud();
 };
-document.getElementById("btn-inspector").onclick = () => { state.inspectorDetent = state.inspectorDetent === 0 ? 1 : 0; updateHud(); };
 document.getElementById("btn-detent").onclick = () => { state.inspectorDetent = state.inspectorDetent === 2 ? 1 : 2; updateHud(); };
 document.getElementById("btn-insp-close").onclick = () => { state.inspectorDetent = 0; updateHud(); };
 document.getElementById("btn-theme").onclick = () => {
   state.theme = state.theme === "light" ? "dark" : "light";
-  document.body.dataset.theme = state.theme; renderScene();
+  document.body.dataset.theme = state.theme; updateHud(); renderScene();
 };
+glCanvas.addEventListener("pointerdown", () => document.getElementById("studio-menu").classList.add("hud-hidden"), { capture: true });
 document.getElementById("dimension-pill").onclick = () => {
   if (state.fsmState !== CadState.SketchActive) onContextAction("editdim");
 };
@@ -2443,6 +2607,7 @@ window.__TACTILE_CAD__ = {
     volume: state.mesh?.volume_mm3,
     triangles: state.mesh ? state.mesh.indices.length / 3 : 0,
     layout: state.layout,
+    morphology: state.layout?.morphology,
     sketchShape: state.sketchShape,
     coachStep: state.coachStep,
     radialOpen: state.radialOpen,
@@ -2505,9 +2670,7 @@ window.__TACTILE_CAD__ = {
       state.backend.cli = Boolean(h.tcad_cli);
       state.backend.occt = Boolean(h.tcad_occt_cli);
       document.getElementById("backend-dot").classList.toggle("offline", !state.backend.cli);
-      document.getElementById("brand-label").textContent = state.backend.occt
-        ? "TactileCAD · C++20 + OCCT"
-        : (state.backend.cli ? "TactileCAD · C++20" : "TactileCAD · Offline");
+      document.getElementById("brand-label").textContent = "TactileCAD";
     }
   } catch {}
   updateHud();
