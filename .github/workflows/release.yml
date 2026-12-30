@@ -179,7 +179,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            build-essential pkg-config clang lld zip patchelf file gcc-aarch64-linux-gnu \
+            build-essential pkg-config clang lld zip patchelf file gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
             qt6-base-dev libglew-dev libgl1-mesa-dev libxkbcommon-dev \
             libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev libocct-data-exchange-dev
 
