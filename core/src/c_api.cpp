@@ -170,4 +170,73 @@ int32_t tcad_solve_hud_layout(
     }
 }
 
+int32_t tcad_solve_sketch_primitive(
+    uint8_t is_circle,
+    double cx, double cy,
+    double w_or_r, double h,
+    int32_t lock_origin,
+    int32_t lock_dims,
+    int32_t add_redundant_dim,
+    tcad_sketch_solve_report_t* out)
+{
+    if (!out) return -1;
+    try {
+        tcad::Sketch2D sk;
+        if (is_circle) {
+            const double r = std::max(0.5, w_or_r);
+            const auto pc = sk.add_point(cx + 0.12, cy - 0.08);
+            const auto cid = sk.add_circle(pc, r * 0.96);
+            if (lock_origin) sk.add_constraint(tcad::Constraint2D::fixed(pc, cx, cy));
+            if (lock_dims) sk.add_constraint(tcad::Constraint2D::radius(cid, r));
+            if (add_redundant_dim) sk.add_constraint(tcad::Constraint2D::radius(cid, r));
+            const auto rep = sk.solve(80);
+            out->status = static_cast<uint8_t>(rep.status);
+            out->iterations = static_cast<uint32_t>(rep.iterations);
+            out->rank = static_cast<uint32_t>(rep.rank);
+            out->dof = static_cast<uint32_t>(rep.dof);
+            out->redundant_count = static_cast<uint32_t>(rep.redundant_count);
+            out->max_residual = rep.max_residual;
+            out->solved_cx = sk.points[pc].x;
+            out->solved_cy = sk.points[pc].y;
+            out->solved_w_or_r = sk.circles[cid].radius;
+            out->solved_h = sk.circles[cid].radius * 2.0;
+            return 0;
+        } else {
+            const double rw = std::max(1.0, w_or_r);
+            const double rh = std::max(1.0, h);
+            const double x0 = cx - rw * 0.5, y0 = cy - rh * 0.5;
+            const auto p0 = sk.add_point(x0 + 0.15, y0 - 0.10);
+            const auto p1 = sk.add_point(x0 + rw - 0.20, y0 + 0.18);
+            const auto p2 = sk.add_point(x0 + rw + 0.12, y0 + rh - 0.15);
+            const auto p3 = sk.add_point(x0 - 0.14, y0 + rh + 0.11);
+            if (lock_origin) sk.add_constraint(tcad::Constraint2D::fixed(p0, x0, y0));
+            sk.add_constraint(tcad::Constraint2D::horizontal(p0, p1));
+            sk.add_constraint(tcad::Constraint2D::vertical(p1, p2));
+            sk.add_constraint(tcad::Constraint2D::horizontal(p2, p3));
+            sk.add_constraint(tcad::Constraint2D::vertical(p3, p0));
+            if (lock_dims) {
+                sk.add_constraint(tcad::Constraint2D::distance(p0, p1, rw));
+                sk.add_constraint(tcad::Constraint2D::distance(p1, p2, rh));
+            }
+            if (add_redundant_dim) {
+                sk.add_constraint(tcad::Constraint2D::distance(p2, p3, rw));
+            }
+            const auto rep = sk.solve(80);
+            out->status = static_cast<uint8_t>(rep.status);
+            out->iterations = static_cast<uint32_t>(rep.iterations);
+            out->rank = static_cast<uint32_t>(rep.rank);
+            out->dof = static_cast<uint32_t>(rep.dof);
+            out->redundant_count = static_cast<uint32_t>(rep.redundant_count);
+            out->max_residual = rep.max_residual;
+            out->solved_cx = 0.5 * (sk.points[p0].x + sk.points[p2].x);
+            out->solved_cy = 0.5 * (sk.points[p0].y + sk.points[p2].y);
+            out->solved_w_or_r = std::abs(sk.points[p1].x - sk.points[p0].x);
+            out->solved_h = std::abs(sk.points[p2].y - sk.points[p1].y);
+            return 0;
+        }
+    } catch (...) {
+        return -2;
+    }
+}
+
 } // extern "C"

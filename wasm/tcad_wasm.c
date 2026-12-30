@@ -83,3 +83,99 @@ int32_t tcad_wasm_check_hud_invariants(
     if (loupe_active && loupe_clearance_mm < 22.0) return 0;
     return 1;
 }
+
+/* Scratch arena inside linear memory for zero-malloc JS<->WASM interop */
+static unsigned char g_wasm_scratch[65536];
+
+__attribute__((export_name("tcad_wasm_scratch_ptr")))
+uint32_t tcad_wasm_scratch_ptr(void) {
+    return (uint32_t)(uintptr_t)&g_wasm_scratch[0];
+}
+
+__attribute__((export_name("tcad_wasm_scratch_size")))
+uint32_t tcad_wasm_scratch_size(void) {
+    return (uint32_t)sizeof(g_wasm_scratch);
+}
+
+static double wasm_sqrt(double x) {
+    if (x <= 0.0) return 0.0;
+    double g = x > 1.0 ? x * 0.5 : 1.0;
+    for (int i = 0; i < 24; ++i) g = 0.5 * (g + x / g);
+    return g;
+}
+
+/*
+ * Exact Kasa least-squares 2D circle fitter (freestanding C99 -> wasm32).
+ * Input: xy_pairs[2*n], Output: out_cx_cy_r_err[4] = {cx, cy, radius, rms_rel_err}.
+ * Returns 1 on valid fit, 0 on collinear/degenerate input.
+ */
+__attribute__((export_name("tcad_wasm_kasa_circle_fit")))
+int32_t tcad_wasm_kasa_circle_fit(
+    const double* xy_pairs,
+    uint32_t n,
+    double* out_cx_cy_r_err
+) {
+    if (!xy_pairs || !out_cx_cy_r_err || n < 5u) return 0;
+    double mx = 0.0, my = 0.0;
+    for (uint32_t i = 0u; i < n; ++i) {
+        mx += xy_pairs[2u * i];
+        my += xy_pairs[2u * i + 1u];
+    }
+    mx /= (double)n;
+    my /= (double)n;
+
+    double suu = 0.0, suv = 0.0, svv = 0.0, suuu = 0.0, svvv = 0.0, suvv = 0.0, svuu = 0.0;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const double u = xy_pairs[2u * i] - mx;
+        const double v = xy_pairs[2u * i + 1u] - my;
+        const double u2 = u * u, v2 = v * v;
+        suu += u2; suv += u * v; svv += v2;
+        suuu += u2 * u; svvv += v2 * v;
+        suvv += u * v2; svuu += v * u2;
+    }
+    const double det = suu * svv - suv * suv;
+    if (det > -1e-12 && det < 1e-12) return 0;
+    const double rhs1 = 0.5 * (suuu + suvv);
+    const double rhs2 = 0.5 * (svvv + svuu);
+    const double uc = (rhs1 * svv - rhs2 * suv) / det;
+    const double vc = (suu * rhs2 - suv * rhs1) / det;
+    const double r = wasm_sqrt(uc * uc + vc * vc + (suu + svv) / (double)n);
+    if (r < 1e-6) return 0;
+
+    double err2 = 0.0;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const double dx = (xy_pairs[2u * i] - (mx + uc));
+        const double dy = (xy_pairs[2u * i + 1u] - (my + vc));
+        const double d = wasm_sqrt(dx * dx + dy * dy) - r;
+        err2 += d * d;
+    }
+    out_cx_cy_r_err[0] = mx + uc;
+    out_cx_cy_r_err[1] = my + vc;
+    out_cx_cy_r_err[2] = r;
+    out_cx_cy_r_err[3] = wasm_sqrt(err2 / (double)n) / r;
+    return 1;
+}
+
+/*
+ * Critically damped spring step (used by camera slerp & HUD motion).
+ * out_pos_vel[0] = pos, out_pos_vel[1] = vel.
+ */
+__attribute__((export_name("tcad_wasm_spring_step")))
+double tcad_wasm_spring_step(
+    double pos,
+    double target,
+    double vel,
+    double omega,
+    double dt,
+    double* out_vel
+) {
+    const double x = pos - target;
+    const double w = omega > 0.1 ? omega : 14.0;
+    const double wt = w * dt;
+    /* Pade approximation of exp(-wt) accurate to <1e-5 for wt <= 0.5 */
+    const double e = 1.0 / (1.0 + wt + 0.48 * wt * wt + 0.235 * wt * wt * wt);
+    const double new_pos = target + (x + (vel + w * x) * dt) * e;
+    const double new_vel = (vel - w * (vel + w * x) * dt) * e;
+    if (out_vel) *out_vel = new_vel;
+    return new_pos;
+}

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 
@@ -31,48 +32,84 @@ static void write_bytes(const std::string& path, const std::vector<std::uint8_t>
     ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
 }
 
-static std::string mesh_to_json(const ProjectBuildResult& built, const ProjectDocument& doc) {
+static std::string mesh_body_to_json(
+    const TessellatedBody& mesh,
+    const std::string& name,
+    std::size_t active_features,
+    const ManifoldReport& manifold)
+{
+    struct FaceAcc { double sx{0}, sy{0}, sz{0}, nx{0}, ny{0}, nz{0}; std::size_t n{0}; };
+    std::map<std::uint32_t, FaceAcc> faces_acc;
+    for (const auto& v : mesh.vertices) {
+        if ((v.pick_id >> 28u) != 4u) continue;
+        auto& a = faces_acc[v.pick_id];
+        a.sx += v.position[0]; a.sy += v.position[1]; a.sz += v.position[2];
+        a.nx += v.normal[0];   a.ny += v.normal[1];   a.nz += v.normal[2];
+        a.n++;
+    }
+
     std::ostringstream os;
     os << std::fixed << std::setprecision(4);
-    os << "{\"name\":\"" << doc.name << "\","
-       << "\"active_features\":" << built.active_feature_count << ","
-       << "\"manifold_valid\":" << (built.manifold.valid ? "true" : "false") << ","
-       << "\"vertices_topo\":" << built.manifold.vertices << ","
-       << "\"edges_topo\":" << built.manifold.edges << ","
-       << "\"faces_topo\":" << built.manifold.faces << ","
-       << "\"genus\":" << built.manifold.genus << ","
-       << "\"volume_mm3\":" << built.mesh_volume_mm3 << ","
-       << "\"surface_area_mm2\":" << built.mesh_surface_area_mm2 << ","
+    os << "{\"name\":\"" << name << "\","
+       << "\"active_features\":" << active_features << ","
+       << "\"manifold_valid\":" << (manifold.valid ? "true" : "false") << ","
+       << "\"vertices_topo\":" << manifold.vertices << ","
+       << "\"edges_topo\":" << manifold.edges << ","
+       << "\"faces_topo\":" << manifold.faces << ","
+       << "\"genus\":" << manifold.genus << ","
+       << "\"volume_mm3\":" << mesh.mesh_volume_mm3() << ","
+       << "\"surface_area_mm2\":" << mesh.mesh_surface_area_mm2() << ","
        << "\"positions\":[";
-    for (std::size_t i = 0; i < built.mesh.vertices.size(); ++i) {
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
         if (i) os << ",";
-        const auto& v = built.mesh.vertices[i];
+        const auto& v = mesh.vertices[i];
         os << v.position[0] << "," << v.position[1] << "," << v.position[2];
     }
     os << "],\"normals\":[";
-    for (std::size_t i = 0; i < built.mesh.vertices.size(); ++i) {
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
         if (i) os << ",";
-        const auto& v = built.mesh.vertices[i];
+        const auto& v = mesh.vertices[i];
         os << v.normal[0] << "," << v.normal[1] << "," << v.normal[2];
     }
     os << "],\"pick_ids\":[";
-    for (std::size_t i = 0; i < built.mesh.vertices.size(); ++i) {
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
         if (i) os << ",";
-        os << built.mesh.vertices[i].pick_id;
+        os << mesh.vertices[i].pick_id;
     }
     os << "],\"indices\":[";
-    for (std::size_t i = 0; i < built.mesh.triangle_indices.size(); ++i) {
+    for (std::size_t i = 0; i < mesh.triangle_indices.size(); ++i) {
         if (i) os << ",";
-        os << built.mesh.triangle_indices[i];
+        os << mesh.triangle_indices[i];
     }
     os << "],\"edge_positions\":[";
-    for (std::size_t i = 0; i < built.mesh.edge_line_vertices.size(); ++i) {
+    for (std::size_t i = 0; i < mesh.edge_line_vertices.size(); ++i) {
         if (i) os << ",";
-        const auto& e = built.mesh.edge_line_vertices[i];
+        const auto& e = mesh.edge_line_vertices[i];
         os << e.position[0] << "," << e.position[1] << "," << e.position[2];
+    }
+    os << "],\"edge_pick_ids\":[";
+    for (std::size_t i = 0; i < mesh.edge_line_vertices.size(); ++i) {
+        if (i) os << ",";
+        const std::uint32_t eid = mesh.edge_line_vertices[i].pick_id;
+        os << (eid != 0u ? eid : pack_pick_id(TopoKind::Edge, static_cast<std::uint32_t>((i / 2) + 1)));
+    }
+    os << "],\"face_planes\":[";
+    bool first_f = true;
+    for (const auto& [pid, a] : faces_acc) {
+        if (a.n == 0) continue;
+        const Vec3 nrm = Vec3{a.nx, a.ny, a.nz}.norm();
+        if (!first_f) os << ",";
+        first_f = false;
+        os << "{\"pick_id\":" << pid
+           << ",\"centroid\":[" << (a.sx / a.n) << "," << (a.sy / a.n) << "," << (a.sz / a.n) << "]"
+           << ",\"normal\":[" << nrm.x << "," << nrm.y << "," << nrm.z << "]}";
     }
     os << "]}\n";
     return os.str();
+}
+
+static std::string mesh_to_json(const ProjectBuildResult& built, const ProjectDocument& doc) {
+    return mesh_body_to_json(built.mesh, doc.name, built.active_feature_count, built.manifold);
 }
 
 static ProjectDocument make_demo_housing() {
@@ -184,13 +221,15 @@ int main(int argc, char** argv) {
         if (cmd == "build") {
             if (argc < 3) throw std::runtime_error("Missing input .tcad path");
             const std::string in_path = argv[2];
-            std::string step_out, tmf_out, stl_out, mesh_json_out;
+            std::string step_out, tmf_out, stl_out, dxf_out, svg_out, mesh_json_out;
             double tol = 0.02;
             for (int i = 3; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--step" && i + 1 < argc) step_out = argv[++i];
                 else if (arg == "--3mf" && i + 1 < argc) tmf_out = argv[++i];
                 else if (arg == "--stl" && i + 1 < argc) stl_out = argv[++i];
+                else if (arg == "--dxf" && i + 1 < argc) dxf_out = argv[++i];
+                else if (arg == "--svg" && i + 1 < argc) svg_out = argv[++i];
                 else if (arg == "--mesh-json" && i + 1 < argc) mesh_json_out = argv[++i];
                 else if (arg == "--tol" && i + 1 < argc) tol = std::stod(argv[++i]);
             }
@@ -224,6 +263,16 @@ int main(int argc, char** argv) {
                 write_bytes(stl_out, bytes);
                 std::cout << "  Wrote STL     : " << stl_out << " (" << bytes.size() << " bytes)\n";
             }
+            if (!dxf_out.empty()) {
+                const auto dxf = export_dxf_2d(built.mesh, doc.name);
+                write_text(dxf_out, dxf);
+                std::cout << "  Wrote DXF     : " << dxf_out << " (" << dxf.size() << " bytes)\n";
+            }
+            if (!svg_out.empty()) {
+                const auto svg = export_svg_2d(built.mesh, doc.name);
+                write_text(svg_out, svg);
+                std::cout << "  Wrote SVG     : " << svg_out << " (" << svg.size() << " bytes)\n";
+            }
             if (!mesh_json_out.empty()) {
                 write_text(mesh_json_out, mesh_to_json(built, doc));
                 std::cout << "  Wrote MeshJSON: " << mesh_json_out << "\n";
@@ -234,11 +283,12 @@ int main(int argc, char** argv) {
         if (cmd == "import-step") {
             if (argc < 3) throw std::runtime_error("Missing input .step path");
             const std::string in_path = argv[2];
-            std::string tmf_out, stl_out;
+            std::string tmf_out, stl_out, mesh_json_out;
             for (int i = 3; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--3mf" && i + 1 < argc) tmf_out = argv[++i];
                 else if (arg == "--stl" && i + 1 < argc) stl_out = argv[++i];
+                else if (arg == "--mesh-json" && i + 1 < argc) mesh_json_out = argv[++i];
             }
             const Solid s = import_step_ap242(read_file(in_path));
             const auto rep = s.verify_manifold();
@@ -252,6 +302,45 @@ int main(int argc, char** argv) {
             if (!rep.valid) return 2;
             if (!tmf_out.empty()) write_bytes(tmf_out, export_3mf_bytes(mesh, "ImportedSTEP"));
             if (!stl_out.empty()) write_bytes(stl_out, export_stl_binary(mesh, "ImportedSTEP"));
+            if (!mesh_json_out.empty()) write_text(mesh_json_out, mesh_body_to_json(mesh, "ImportedSTEP", 1, rep));
+            return 0;
+        }
+
+        if (cmd == "solve-sketch") {
+            uint8_t is_circle = 0;
+            double cx = 40.0, cy = 25.0, w_or_r = 20.0, h = 14.0;
+            int32_t lock_origin = 1, lock_dims = 1, redundant = 0;
+            for (int i = 2; i < argc; ++i) {
+                const std::string a = argv[i];
+                if (a == "--kind" && i + 1 < argc) is_circle = (std::string(argv[++i]) == "circle") ? 1u : 0u;
+                else if (a == "--cx" && i + 1 < argc) cx = std::stod(argv[++i]);
+                else if (a == "--cy" && i + 1 < argc) cy = std::stod(argv[++i]);
+                else if (a == "--w" && i + 1 < argc) w_or_r = std::stod(argv[++i]);
+                else if (a == "--r" && i + 1 < argc) w_or_r = std::stod(argv[++i]);
+                else if (a == "--h" && i + 1 < argc) h = std::stod(argv[++i]);
+                else if (a == "--free-origin") lock_origin = 0;
+                else if (a == "--free-dims") lock_dims = 0;
+                else if (a == "--redundant") redundant = 1;
+            }
+            tcad_sketch_solve_report_t rep{};
+            if (tcad_solve_sketch_primitive(is_circle, cx, cy, w_or_r, h, lock_origin, lock_dims, redundant, &rep) != 0)
+                throw std::runtime_error("DogLeg sketch solve failed");
+            static const char* kStatusNames[] = {"FullyConstrained", "UnderConstrained", "OverConstrained", "Unsolvable"};
+            static const char* kStatusColors[] = {"#0c7a6b", "#2563eb", "#dc2626", "#dc2626"};
+            const int si = rep.status <= 3 ? static_cast<int>(rep.status) : 3;
+            std::cout << std::fixed << std::setprecision(6)
+                      << "{\"status\":\"" << kStatusNames[si] << "\","
+                      << "\"status_code\":" << si << ","
+                      << "\"color\":\"" << kStatusColors[si] << "\","
+                      << "\"dof\":" << rep.dof << ","
+                      << "\"rank\":" << rep.rank << ","
+                      << "\"iterations\":" << rep.iterations << ","
+                      << "\"redundant_count\":" << rep.redundant_count << ","
+                      << "\"max_residual\":" << rep.max_residual << ","
+                      << "\"cx\":" << rep.solved_cx << ","
+                      << "\"cy\":" << rep.solved_cy << ","
+                      << "\"w_or_r\":" << rep.solved_w_or_r << ","
+                      << "\"h\":" << rep.solved_h << "}\n";
             return 0;
         }
 

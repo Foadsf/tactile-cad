@@ -106,6 +106,28 @@ int32_t tcad_solve_hud_layout(
     const tcad_hud_query_t* query,
     tcad_hud_layout_t* out);
 
+typedef struct {
+    uint8_t status;         /* 0=FullyConstrained, 1=UnderConstrained, 2=OverConstrained, 3=Unsolvable */
+    uint32_t iterations;
+    uint32_t rank;
+    uint32_t dof;
+    uint32_t redundant_count;
+    double max_residual;
+    double solved_cx;
+    double solved_cy;
+    double solved_w_or_r;
+    double solved_h;
+} tcad_sketch_solve_report_t;
+
+int32_t tcad_solve_sketch_primitive(
+    uint8_t is_circle,
+    double cx, double cy,
+    double w_or_r, double h,
+    int32_t lock_origin,
+    int32_t lock_dims,
+    int32_t add_redundant_dim,
+    tcad_sketch_solve_report_t* out);
+
 #ifdef __cplusplus
 }
 #endif

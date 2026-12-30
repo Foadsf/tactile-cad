@@ -65,11 +65,27 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/health":
             cli = find_exe("tcad-cli")
             occt = find_exe("tcad-occt-cli")
+            wasm_f = BUILD_DIR / "tcad_wasm.wasm"
             return self._send_json(200, {
                 "ok": True,
                 "tcad_cli": str(cli) if cli else None,
                 "tcad_occt_cli": str(occt) if occt else None,
+                "tcad_wasm": str(wasm_f) if wasm_f.exists() else None,
             })
+        if parsed.path == "/tcad_wasm.wasm":
+            wasm_f = BUILD_DIR / "tcad_wasm.wasm"
+            if not wasm_f.exists():
+                wasm_f = WEB_DIR / "tcad_wasm.wasm"
+            if wasm_f.exists():
+                data = wasm_f.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/wasm")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            return self._send_json(404, {"ok": False, "error": "tcad_wasm.wasm not built"})
         if parsed.path == "/":
             self.path = "/tactile-cad-mvp.html"
         return super().do_GET()
@@ -90,6 +106,7 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
             tcad_json = body.get("tcad_json")
             if not isinstance(tcad_json, str):
                 tcad_json = json.dumps(body.get("project", body), indent=2)
+            tol = float(body.get("tol", 0.02))
             with tempfile.TemporaryDirectory() as td:
                 tdp = pathlib.Path(td)
                 in_f = tdp / "part.tcad"
@@ -97,7 +114,7 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                 step_f = tdp / "part.step"
                 in_f.write_text(tcad_json, encoding="utf-8")
                 p = subprocess.run(
-                    [str(cli), "build", str(in_f), "--mesh-json", str(mesh_f), "--step", str(step_f)],
+                    [str(cli), "build", str(in_f), "--mesh-json", str(mesh_f), "--step", str(step_f), "--tol", str(tol)],
                     env=make_env(), capture_output=True, text=True, timeout=30
                 )
                 if p.returncode != 0:
@@ -105,6 +122,72 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                 mesh = json.loads(mesh_f.read_text(encoding="utf-8"))
                 step_txt = step_f.read_text(encoding="utf-8")
                 return self._send_json(200, {"ok": True, "mesh": mesh, "step": step_txt, "log": p.stdout})
+
+        if parsed.path == "/api/import-step":
+            cli = find_exe("tcad-cli")
+            if not cli:
+                return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})
+            step_text = body.get("step_text", "")
+            if not step_text:
+                return self._send_json(400, {"ok": False, "error": "Missing step_text"})
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                in_f = tdp / "imported.step"
+                mesh_f = tdp / "imported.mesh.json"
+                in_f.write_text(step_text, encoding="utf-8")
+                p = subprocess.run(
+                    [str(cli), "import-step", str(in_f), "--mesh-json", str(mesh_f)],
+                    env=make_env(), capture_output=True, text=True, timeout=30
+                )
+                if p.returncode != 0:
+                    return self._send_json(422, {"ok": False, "stdout": p.stdout, "stderr": p.stderr})
+                return self._send_json(200, {"ok": True, "mesh": json.loads(mesh_f.read_text(encoding="utf-8")), "log": p.stdout})
+
+        if parsed.path == "/api/solve-sketch":
+            cli = find_exe("tcad-cli")
+            if not cli:
+                return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})
+            cmd = [
+                str(cli), "solve-sketch",
+                "--kind", str(body.get("kind", "rect")),
+                "--cx", str(body.get("cx", 40.0)),
+                "--cy", str(body.get("cy", 25.0)),
+                "--w", str(body.get("w_or_r", 20.0)),
+                "--h", str(body.get("h", 14.0)),
+            ]
+            if body.get("free_origin"):
+                cmd.append("--free-origin")
+            if body.get("free_dims"):
+                cmd.append("--free-dims")
+            if body.get("redundant"):
+                cmd.append("--redundant")
+            p = subprocess.run(cmd, env=make_env(), capture_output=True, text=True, timeout=10)
+            if p.returncode != 0:
+                return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
+            return self._send_json(200, {"ok": True, "report": json.loads(p.stdout)})
+
+        if parsed.path == "/api/export-2d":
+            cli = find_exe("tcad-cli")
+            if not cli:
+                return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})
+            tcad_json = body.get("tcad_json") or json.dumps(body.get("project", body), indent=2)
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                in_f = tdp / "part.tcad"
+                dxf_f = tdp / "part.dxf"
+                svg_f = tdp / "part.svg"
+                in_f.write_text(tcad_json, encoding="utf-8")
+                p = subprocess.run(
+                    [str(cli), "build", str(in_f), "--dxf", str(dxf_f), "--svg", str(svg_f)],
+                    env=make_env(), capture_output=True, text=True, timeout=30
+                )
+                if p.returncode != 0:
+                    return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
+                return self._send_json(200, {
+                    "ok": True,
+                    "dxf": dxf_f.read_text(encoding="utf-8"),
+                    "svg": svg_f.read_text(encoding="utf-8"),
+                })
 
         if parsed.path == "/api/layout":
             cli = find_exe("tcad-cli")

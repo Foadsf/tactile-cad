@@ -51,8 +51,19 @@ int main(void) {
 
     C_REQ(tcad_doc_undo(doc, 0.02) == 0);
     C_REQ(tcad_doc_redo(doc, 0.02) == 0);
+
+    /* Verify C99 ABI DogLeg 2D Sketch Constraint Solver (Fully / Under / Over-constrained) */
+    tcad_sketch_solve_report_t sr;
+    C_REQ(tcad_solve_sketch_primitive(0, 40.0, 25.0, 24.0, 14.0, 1, 1, 0, &sr) == 0);
+    C_REQ(sr.status == 0 && sr.dof == 0 && sr.max_residual < 1e-6);
+    C_REQ(fabs(sr.solved_w_or_r - 24.0) < 1e-5 && fabs(sr.solved_h - 14.0) < 1e-5);
+    C_REQ(tcad_solve_sketch_primitive(0, 40.0, 25.0, 24.0, 14.0, 1, 0, 0, &sr) == 0);
+    C_REQ(sr.status == 1 && sr.dof >= 2);
+    C_REQ(tcad_solve_sketch_primitive(1, 30.0, 20.0, 8.0, 16.0, 1, 1, 1, &sr) == 0);
+    C_REQ(sr.status == 2 && sr.redundant_count >= 1);
+
     tcad_doc_destroy(doc);
-    printf("[PASS] Pure C99 FFI Consumer Binary (B-Rep + STEP + GPU Pick + Foldable HUD LayoutSolver OK, loupe=%.2f mm, target=%.2f mm)\n",
+    printf("[PASS] Pure C99 FFI Consumer Binary (B-Rep + STEP + GPU Pick + Foldable HUD + DogLeg Sketch Solver OK, loupe=%.2f mm, target=%.2f mm)\n",
            hl.loupe_clearance_mm, hl.worst_target_mm);
     return 0;
 }

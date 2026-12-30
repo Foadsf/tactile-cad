@@ -168,10 +168,32 @@ static void test_shell_hollowing_and_project_persistence_rollback() {
     std::cout << "[PASS] Shell Hollowing + .tcad JSON Persistence + Rollback/Edit/Suppress + 3MF & Binary STL OK\n";
 }
 
+static void test_dxf_svg_2d_vector_export() {
+    auto doc = ProjectDocument{};
+    doc.name = "VectorDrawingTest";
+    FeatureNode base;
+    base.id = 1; base.type = FeatureType::BaseExtrude; base.name = "Plate";
+    base.profile_pts = {{0, 0}, {60, 0}, {60, 40}, {0, 40}};
+    base.height_or_depth = 12.0;
+    doc.features.push_back(base);
+    const auto built = build_project(doc, 0.02);
+    const auto dxf = export_dxf_2d(built.mesh, doc.name);
+    const auto svg = export_svg_2d(built.mesh, doc.name);
+    REQUIRE(dxf.find("AC1009") != std::string::npos);
+    REQUIRE(dxf.find("ENTITIES") != std::string::npos);
+    REQUIRE(dxf.find("\nLINE\n") != std::string::npos);
+    REQUIRE(dxf.find("EOF") != std::string::npos);
+    REQUIRE(svg.find("<svg ") != std::string::npos);
+    REQUIRE(svg.find("<line ") != std::string::npos);
+    REQUIRE(svg.find("</svg>") != std::string::npos);
+    std::cout << "[PASS] 2D Vector DXF (" << dxf.size() << " B) & SVG (" << svg.size() << " B) Exporters\n";
+}
+
 int main() {
     test_revolve_flange_and_step_roundtrip();
     test_multi_face_boss_pocket_sidewall_and_roundtrip();
     test_shell_hollowing_and_project_persistence_rollback();
+    test_dxf_svg_2d_vector_export();
     std::cout << "\nALL C++20 MVP END-TO-END TESTS PASSED.\n";
     return 0;
 }

@@ -9,6 +9,7 @@ pub struct CameraUniform {
     pub inv_view_proj: [[f32; 4]; 4],
     pub eye_pos: [f32; 3],
     pub selected_pick_id: u32,
+    pub clip_plane: [f32; 4],
 }
 
 #[repr(C)]
@@ -78,6 +79,7 @@ impl OrbitCamera {
             inv_view_proj: inv_vp.0,
             eye_pos: eye.to_f32(),
             selected_pick_id,
+            clip_plane: [0.0, 0.0, 0.0, 1.0],
         }
     }
 }

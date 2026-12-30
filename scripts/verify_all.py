@@ -204,7 +204,7 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
         port = s.getsockname()[1]
     srv = subprocess.Popen(
         [sys.executable, str(REPO / "apps/web-pwa/tcad_bridge_server.py"), "--port", str(port)],
-        env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
     try:
         for _ in range(30):
@@ -233,10 +233,11 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                 errors = []
                 page.on("pageerror", lambda err: errors.append(str(err)))
                 page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
-                page.goto(f"http://127.0.0.1:{port}/tactile-cad-mvp.html", wait_until="networkidle")
-                page.wait_for_function("() => window.__TACTILE_CAD__ && window.__TACTILE_CAD__.getState().triangles > 0", timeout=10000)
+                page.goto(f"http://127.0.0.1:{port}/tactile-cad-mvp.html", wait_until="domcontentloaded")
+                page.wait_for_function("() => window.__TACTILE_CAD__ && window.__TACTILE_CAD__.getState().triangles > 0 && window.__TACTILE_CAD__.getState().wasmLoaded", timeout=15000)
                 st = page.evaluate("() => window.__TACTILE_CAD__.getState()")
                 assert not errors, f"Console/page errors on {label}: {errors}"
+                assert st["wasmLoaded"] is True, f"tcad_wasm.wasm failed to load on {label}"
                 assert st["meshSource"] == "native-cpp20", f"Expected native-cpp20 on {label}, got {st['meshSource']}"
                 assert st["morphology"] == expected_morph, f"Expected morphology={expected_morph} on {label}, got {st['morphology']}"
                 assert st["layout"]["invariantsValid"] is True
@@ -251,14 +252,22 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                     }).map(b => b.textContent);
                 }""")
                 assert not clip_check, f"Clipped buttons in #context-bar on {label}: {clip_check}"
-                # Verify live numpad overlay, client-side ZIP 3MF header (PK\x03\x04), Kasa circle sketch, and live OCCT kernel switch!
+                # Verify live numpad + rotary scrub dial, client-side ZIP 3MF header (PK\x03\x04), live WASM, DogLeg DOF, Section Cut, Edge Pick, and OCCT switch!
                 page.evaluate("() => window.__TACTILE_CAD__.openNumpad()")
                 st_np = page.evaluate("() => window.__TACTILE_CAD__.getState()")
-                assert st_np["layout"]["numpad"]["visible"] is True and st_np["layout"]["invariantsValid"] is True
+                has_dial = page.evaluate("() => Boolean(document.getElementById('scrub-dial'))")
+                assert st_np["layout"]["numpad"]["visible"] is True and st_np["layout"]["invariantsValid"] is True and has_dial
                 zip_hdr = page.evaluate("() => window.__TACTILE_CAD__.test3mfZipBytes()")
                 assert zip_hdr == [0x50, 0x4B, 0x03, 0x04], f"Invalid client-side 3MF ZIP magic: {zip_hdr}"
                 if label == "Desktop_Wide":
                     assert st["coachStep"] == 0, f"First-run Guided Coach should start at step 0, got {st['coachStep']}"
+                    wpick = page.evaluate("() => window.__TACTILE_CAD__.testWasmPickHierarchy()")
+                    assert wpick["wasmLoaded"] is True and wpick["kind"] == 1 and wpick["id"] == 3, f"WASM pick failed: {wpick}"
+                    page.evaluate("() => window.__TACTILE_CAD__.setSection(true, 11.5)")
+                    assert page.evaluate("() => window.__TACTILE_CAD__.getState().sectionEnabled") is True
+                    page.evaluate("() => window.__TACTILE_CAD__.setSection(false, 11.5)")
+                    ep = page.evaluate("() => window.__TACTILE_CAD__.selectEdgeDemo()")
+                    assert (ep >> 28) == 2, f"Edge pick demo failed: {ep}"
                     rad_ok = page.evaluate("() => window.__TACTILE_CAD__.openRadialAtCenter()")
                     assert rad_ok is True, "Radial menu failed to open"
                     page.evaluate("() => window.__TACTILE_CAD__.setPreset('enclosure')")
@@ -269,11 +278,14 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                     assert u_ok is True and r_ok is True and z1 is True and z2 is False, f"Multi-finger tap failed: {u_ok},{r_ok},{z1},{z2}"
                     page.evaluate("() => window.__TACTILE_CAD__.setPreset('housing')")
                     page.evaluate("() => window.__TACTILE_CAD__.enterSketch()")
-                    sk = page.evaluate("() => window.__TACTILE_CAD__.simulateCircleSketch()")
-                    assert sk and sk["kind"] == "circle" and abs(sk["r"] - 6.0) <= 0.5, f"Kasa circle failed: {sk}"
+                    sk_res = page.evaluate("() => window.__TACTILE_CAD__.simulateCircleSketch()")
+                    sk = sk_res["shape"]
+                    dof = sk_res["dof"]
+                    assert sk and sk["kind"] == "circle" and abs(sk["r"] - 6.0) <= 0.5, f"Kasa circle failed: {sk_res}"
+                    assert dof and dof["status"] == "FullyConstrained" and dof["dof"] == 0, f"DogLeg DOF failed: {sk_res}"
                     st_occt = page.evaluate("() => window.__TACTILE_CAD__.switchKernel('occt')")
                     assert st_occt["meshSource"] == "opencascade-7.9.2" and st_occt["triangles"] > 400
-                    print(f"[PWA LIVE OCCT + SKETCH + GESTURES PASS] coach=0 radial=OK 2fUndo=OK 3fRedo=OK 4fZen=OK sketch={sk['kind']}(R={sk['r']}mm) occt_tris={st_occt['triangles']} occt_vol={st_occt['volume']:.2f}mm3", flush=True)
+                    print(f"[PWA LIVE OCCT + WASM + DOGLEG + SECTION + EDGE PASS] wasm={wpick['hitHex']} edge=0x{ep:x} dof={dof['status']}({dof['dof']}) dial=OK sketch={sk['kind']}(R={sk['r']}mm) occt_tris={st_occt['triangles']} occt_vol={st_occt['volume']:.2f}mm3", flush=True)
                 print(f"[PWA PASS] {label} ({vw}x{vh}, morph={st['morphology']}): source={st['meshSource']} tris={st['triangles']} vol={st['volume']:.1f}mm3 canvas={st['layout']['unobstructedCanvasRatio']*100:.1f}% 3mf_zip=PK errors=0", flush=True)
                 page.close()
             browser.close()
