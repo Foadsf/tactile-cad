@@ -134,7 +134,39 @@ int main(int argc, char** argv) {
         REQUIRE(w3m.vertex_count > 400 && w3m.triangle_count > 400);
         tcad_occt_mesh_free(&w3m);
         std::cout << "[PASS] OCCT 7.9.2 Wave 3 Suite (Selective Horizontal Edge Fillet + Loft + Sweep + CircularPattern + Mirror, vol="
-                  << w3.volume_mm3 << " mm^3, faces=" << w3.face_count << ")\n";
+                  << w3.volume_mm3 << " mm^3, faces=" << w3.face_count << ", lineage_edges=" << w3.tracked_lineage_edges << ")\n";
+        REQUIRE(w3.tracked_lineage_edges >= 8);
+    }
+
+    // 4c. Wave 5 Suite: Multi-Body Assembly with Mates + HLRBRep_Algo True Hidden-Line 3-View SVG Blueprint
+    {
+        const char* asm_tcad = R"JSON({
+          "name": "MultiBodyAssembly",
+          "features": [
+            {"id": 1, "type": "BaseExtrude", "profile_pts": [[0,0],[50,0],[50,40],[0,40]], "height_or_depth": 12.0},
+            {"id": 2, "type": "ThroughHole", "circle_center": [25.0, 20.0], "radius": 5.0}
+          ],
+          "bodies": [
+            {"id": 1, "name": "MatedCap", "prim_kind": "Cylinder", "position": [0.0, 0.0, 0.0], "size": [10.0, 10.0, 8.0]}
+          ],
+          "mates": [
+            {"id": 1, "kind": "Concentric", "body_a": 0, "body_b": 1, "anchor_a": [25.0, 20.0, 12.0], "anchor_b": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "offset_mm": 0.5}
+          ]
+        })JSON";
+        tcad_occt_report_t arep{};
+        REQUIRE(tcad_occt_eval_project(asm_tcad, 0.08, nullptr, &arep, nullptr) == 0);
+        REQUIRE(arep.valid == 1 && arep.solid_count == 2 && arep.volume_mm3 > 25000.0);
+
+        uint32_t vis_e = 0, hid_e = 0;
+        const size_t svg_len = tcad_occt_export_hlr_svg(asm_tcad, nullptr, 0, &vis_e, &hid_e);
+        REQUIRE(svg_len > 600 && vis_e >= 6 && hid_e >= 1);
+        std::string svg(svg_len + 1, '\0');
+        tcad_occt_export_hlr_svg(asm_tcad, svg.data(), svg.size(), &vis_e, &hid_e);
+        REQUIRE(svg.find("stroke-dasharray=") != std::string::npos);
+        REQUIRE(svg.find("data-view=\"TOP\"") != std::string::npos && svg.find("data-view=\"FRONT\"") != std::string::npos);
+        std::cout << "[PASS] OCCT 7.9.2 Wave 5 Suite (Multi-Body Compound solids=" << arep.solid_count
+                  << ", vol=" << arep.volume_mm3 << " mm^3; HLRBRep_Algo 3-View SVG=" << svg_len
+                  << " B, visible_edges=" << vis_e << ", hidden_dashed_edges=" << hid_e << ")\n";
     }
 
     // 5. Optional Independent Cross-Oracle: Import external STEP files produced by pure C++20 core!

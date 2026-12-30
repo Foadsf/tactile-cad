@@ -117,7 +117,7 @@ def main():
     occt_lib = pathlib.Path(r"C:\msys64\ucrt64\lib")
     if occt_inc.exists():
         tk = [
-            "-lTKDESTEP", "-lTKXSBase", "-lTKFillet", "-lTKOffset", "-lTKBO", "-lTKBool",
+            "-lTKDESTEP", "-lTKXSBase", "-lTKHLR", "-lTKFillet", "-lTKOffset", "-lTKBO", "-lTKBool",
             "-lTKPrim", "-lTKMesh", "-lTKTopAlgo", "-lTKGeomAlgo", "-lTKBRep",
             "-lTKGeomBase", "-lTKG3d", "-lTKG2d", "-lTKMath", "-lTKernel",
         ]
@@ -302,7 +302,7 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
     print("\n=== 9. HOUSE-STYLE SCAN (ZERO EM-DASHES) ===", flush=True)
     bad = []
     for p in REPO.rglob("*"):
-        if p.is_file() and "build" not in p.parts and "target" not in p.parts and ".git" not in p.parts:
+        if p.is_file() and not ({"build", "target", ".git", "__pycache__", "dist", ".gradle"} & set(p.parts)) and p.suffix.lower() not in {".pyc", ".png", ".jpg", ".ico", ".icns", ".wasm", ".zip", ".apk", ".dmg", ".pkg", ".exe"}:
             if "\u2014" in p.read_text(encoding="utf-8", errors="ignore"):
                 bad.append(str(p.relative_to(REPO)))
     assert not bad, f"Em-dashes found in: {bad}"

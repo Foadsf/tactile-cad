@@ -232,7 +232,20 @@ static void test_tcad_zip_container_and_wave3_schema() {
     REQUIRE(reopened.features[2].type == FeatureType::Loft && std::abs(reopened.features[2].top_scale - 0.55) < 1e-6);
     const std::string cached_step = zip_util::extract_store_zip_entry(raw, "cache/model.step");
     REQUIRE(validate_step_ap242(cached_step).valid);
-    std::cout << "[PASS] Cached ZIP .tcad Container (" << zip_bytes.size() << " B) + Wave 3 Schema Roundtrip OK\n";
+
+    // Multi-Body Assembly + Mate schema roundtrip
+    BodyInstance cover;
+    cover.id = 1; cover.name = "TopCover"; cover.prim_kind = "Box";
+    cover.position = {0.0, 0.0, 15.0}; cover.size_or_r_h = {50.0, 40.0, 4.0};
+    doc.bodies.push_back(cover);
+    AssemblyMate mate;
+    mate.id = 1; mate.kind = "Coincident"; mate.body_a = 0; mate.body_b = 1;
+    mate.anchor_a = {0.0, 0.0, 15.0}; mate.anchor_b = {0.0, 0.0, 15.0}; mate.axis = {0.0, 0.0, 1.0};
+    doc.mates.push_back(mate);
+    const auto reopened_asm = deserialize_project_tcad(serialize_project_tcad(doc));
+    REQUIRE(reopened_asm.bodies.size() == 1 && reopened_asm.mates.size() == 1 && reopened_asm.mates[0].kind == "Coincident");
+
+    std::cout << "[PASS] Cached ZIP .tcad Container (" << zip_bytes.size() << " B) + Wave 3/5 Multi-Body Assembly Schema OK\n";
 }
 
 int main() {

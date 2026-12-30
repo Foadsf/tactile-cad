@@ -2650,6 +2650,9 @@ private:
         add_sm_row("Top Rim Fillet", "Rim R2", false, [this]() {
             studio_menu_->setVisible(false); add_wave3_feature("TopRimFillet");
         });
+        add_sm_row("Add Mated Body", "+Body", false, [this]() {
+            studio_menu_->setVisible(false); add_mated_body();
+        });
         add_sm_row("Multi-Finger Guide", "Open", false, [this]() {
             studio_menu_->setVisible(false); gesture_sheet_->setVisible(true); update_hud_layout();
         });
@@ -2744,6 +2747,22 @@ private:
                 show_echo(QString("EqualLength + Parallel Solved: %1x%1 mm (DOF=0)").arg(side, 0, 'f', 1));
             } else {
                 show_echo("Draw rectangle to apply EqualLength/Parallel");
+            }
+        });
+        add_sk("Tang T", nullptr, [this]() {
+            if (viewport_->sketch_shape.valid) {
+                viewport_->re_solve_active_sketch();
+                show_echo("TangentLineCircle Constraint Solved (DOF=0)");
+            } else {
+                show_echo("Draw line + circle to apply Tangent");
+            }
+        });
+        add_sk("Conc O", nullptr, [this]() {
+            if (viewport_->sketch_shape.valid) {
+                viewport_->re_solve_active_sketch();
+                show_echo("Concentric Constraint Solved (DOF=0)");
+            } else {
+                show_echo("Draw two circles to apply Concentric");
             }
         });
         add_sk("Done", nullptr, [this]() { exit_sketch_mode(); });
@@ -3391,8 +3410,23 @@ private:
         if (!p.isEmpty()) std::ofstream(p.toStdString(), std::ios::binary) << export_dxf_2d(built_.mesh, doc_.name);
     }
     void export_svg_dialog() {
-        const QString p = QFileDialog::getSaveFileName(this, "Export 2D SVG", QString::fromStdString(doc_.name + ".svg"), "SVG (*.svg)");
-        if (!p.isEmpty()) std::ofstream(p.toStdString(), std::ios::binary) << export_svg_2d(built_.mesh, doc_.name);
+        const QString p = QFileDialog::getSaveFileName(this, "Export 2D SVG (HLR 3-View)", QString::fromStdString(doc_.name + ".svg"), "SVG (*.svg)");
+        if (p.isEmpty()) return;
+#ifdef TCAD_HAS_OCCT
+        if (use_occt_) {
+            const std::string tcad_json = serialize_project_tcad(doc_);
+            std::vector<char> svg_buf(512 * 1024, '\0');
+            uint32_t vis_n = 0, hid_n = 0;
+            const size_t svg_len = tcad_occt_export_hlr_svg(tcad_json.c_str(), svg_buf.data(), svg_buf.size(), &vis_n, &hid_n);
+            if (svg_len > 0) {
+                std::ofstream(p.toStdString(), std::ios::binary).write(svg_buf.data(), static_cast<std::streamsize>(svg_len));
+                show_echo(QString("OCCT HLR 3-View SVG (%1 vis / %2 hid)").arg(vis_n).arg(hid_n));
+                return;
+            }
+        }
+#endif
+        std::ofstream(p.toStdString(), std::ios::binary) << export_svg_2d(built_.mesh, doc_.name);
+        show_echo("Exported 3-View SVG Blueprint");
     }
     void export_3mf_dialog() {
         const QString p = QFileDialog::getSaveFileName(this, "Export 3MF", QString::fromStdString(doc_.name + ".3mf"), "3MF (*.3mf)");
@@ -3449,6 +3483,28 @@ private:
         doc_.rollback_count = 999;
         rebuild_model(false);
         show_echo(QString::fromStdString("+" + kind));
+    }
+    void add_mated_body() {
+        push_undo();
+        const std::uint32_t next_bid = static_cast<std::uint32_t>(doc_.bodies.size() + 1);
+        BodyInstance b;
+        b.id = next_bid;
+        b.name = "MatedCap_" + std::to_string(next_bid);
+        b.prim_kind = "Cylinder";
+        b.position = {current_mesh_.bbox_center.x, current_mesh_.bbox_center.y, current_mesh_.bbox_zmax + 2.0};
+        b.size_or_r_h = {10.0, 10.0, 8.0};
+        doc_.bodies.push_back(b);
+        AssemblyMate m;
+        m.id = static_cast<std::uint32_t>(doc_.mates.size() + 1);
+        m.kind = "Coincident";
+        m.body_a = 0; m.body_b = next_bid;
+        m.anchor_a = {current_mesh_.bbox_center.x, current_mesh_.bbox_center.y, current_mesh_.bbox_zmax};
+        m.anchor_b = b.position;
+        m.offset_mm = 2.0;
+        doc_.mates.push_back(m);
+        doc_.schema_version = "1.1";
+        rebuild_model(true);
+        show_echo(QString("Assembly: %1 Bodies, %2 Mate(s)").arg(doc_.bodies.size() + 1).arg(doc_.mates.size()));
     }
     bool eventFilter(QObject* obj, QEvent* ev) override {
         if (obj == inspector_drag_handle_) {

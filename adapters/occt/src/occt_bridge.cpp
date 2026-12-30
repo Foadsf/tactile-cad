@@ -39,11 +39,18 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GC_MakeCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <HLRAlgo_Projector.hxx>
+#include <HLRBRep_Algo.hxx>
+#include <HLRBRep_HLRToShape.hxx>
+#include <TopoDS_Compound.hxx>
 #include <gp_Trsf.hxx>
+#include <iomanip>
+#include <sstream>
 #include <Interface_Static.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_Reader.hxx>
@@ -622,6 +629,8 @@ int32_t tcad_occt_eval_project(
         std::map<uint32_t, double> boss_top_z;
         int32_t fillet_clamped = 0;
         double applied_fillet = 0.0;
+        uint32_t tracked_lineage_edges = 0;
+        std::vector<TopoDS_Shape> tracked_edges;
 
         auto read_pts = [](const MiniJson& fv) {
             std::vector<std::pair<double, double>> pts;
@@ -653,6 +662,11 @@ int32_t tcad_occt_eval_project(
                 base_min_span = std::max(2.0, std::min(x1 - x0, y1 - y0));
                 body = make_poly_prism(pts, gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0), base_h, false);
                 has_body = true;
+                tracked_edges.clear();
+                for (TopExp_Explorer eexp(body, TopAbs_EDGE); eexp.More(); eexp.Next()) {
+                    tracked_edges.push_back(eexp.Current());
+                }
+                tracked_lineage_edges = static_cast<uint32_t>(tracked_edges.size());
             } else if (type == "BaseRevolve") {
                 const auto pts = read_pts(fv);
                 if (pts.size() < 3) return -11;
@@ -740,14 +754,36 @@ int32_t tcad_occt_eval_project(
                             BRepFilletAPI_MakeChamfer ch(body);
                             for (const auto& e : target_edges) ch.Add(eff_r, e);
                             ch.Build();
-                            if (ch.IsDone()) body = ch.Shape();
-                            else fillet_clamped = 1;
+                            if (ch.IsDone()) {
+                                std::vector<TopoDS_Shape> next_tracked;
+                                for (const auto& te : tracked_edges) {
+                                    const TopTools_ListOfShape& mod = ch.Modified(te);
+                                    const TopTools_ListOfShape& gen = ch.Generated(te);
+                                    if (!mod.IsEmpty()) { for (const auto& s : mod) next_tracked.push_back(s); }
+                                    else if (!gen.IsEmpty()) { for (const auto& s : gen) next_tracked.push_back(s); }
+                                    else if (!ch.IsDeleted(te)) next_tracked.push_back(te);
+                                }
+                                tracked_edges = std::move(next_tracked);
+                                tracked_lineage_edges = static_cast<uint32_t>(tracked_edges.size());
+                                body = ch.Shape();
+                            } else fillet_clamped = 1;
                         } else {
                             BRepFilletAPI_MakeFillet fil(body);
                             for (const auto& e : target_edges) fil.Add(eff_r, e);
                             fil.Build();
-                            if (fil.IsDone()) body = fil.Shape();
-                            else fillet_clamped = 1;
+                            if (fil.IsDone()) {
+                                std::vector<TopoDS_Shape> next_tracked;
+                                for (const auto& te : tracked_edges) {
+                                    const TopTools_ListOfShape& mod = fil.Modified(te);
+                                    const TopTools_ListOfShape& gen = fil.Generated(te);
+                                    if (!mod.IsEmpty()) { for (const auto& s : mod) next_tracked.push_back(s); }
+                                    else if (!gen.IsEmpty()) { for (const auto& s : gen) next_tracked.push_back(s); }
+                                    else if (!fil.IsDeleted(te)) next_tracked.push_back(te);
+                                }
+                                tracked_edges = std::move(next_tracked);
+                                tracked_lineage_edges = static_cast<uint32_t>(tracked_edges.size());
+                                body = fil.Shape();
+                            } else fillet_clamped = 1;
                         }
                     }
                 }
@@ -1005,16 +1041,184 @@ int32_t tcad_occt_eval_project(
         }
 
         if (!has_body || body.IsNull()) return -40;
+
+        // Multi-body assembly support: evaluate extra bodies & rigid mates into a TopoDS_Compound
+        if (root.has("bodies") && root.at("bodies").is_arr() && !root.at("bodies").arr().empty()) {
+            std::map<uint32_t, gp_Vec> mate_shift;
+            if (root.has("mates") && root.at("mates").is_arr()) {
+                for (const auto& mv : root.at("mates").arr()) {
+                    if (!mv.is_obj()) continue;
+                    const uint32_t bid = mv.has("body_b") ? static_cast<uint32_t>(mv.at("body_b").num()) : 1u;
+                    const double off = mv.has("offset_mm") ? mv.at("offset_mm").num() : 0.0;
+                    gp_Pnt aa(0, 0, 0), ab(0, 0, 0);
+                    gp_Vec ax(0, 0, 1);
+                    if (mv.has("anchor_a") && mv.at("anchor_a").is_arr() && mv.at("anchor_a").arr().size() >= 3) {
+                        const auto& a = mv.at("anchor_a").arr(); aa = gp_Pnt(a[0].num(), a[1].num(), a[2].num());
+                    }
+                    if (mv.has("anchor_b") && mv.at("anchor_b").is_arr() && mv.at("anchor_b").arr().size() >= 3) {
+                        const auto& a = mv.at("anchor_b").arr(); ab = gp_Pnt(a[0].num(), a[1].num(), a[2].num());
+                    }
+                    if (mv.has("axis") && mv.at("axis").is_arr() && mv.at("axis").arr().size() >= 3) {
+                        const auto& a = mv.at("axis").arr(); ax = gp_Vec(a[0].num(), a[1].num(), a[2].num());
+                    }
+                    if (ax.Magnitude() > 1e-6) ax.Normalize();
+                    mate_shift[bid] = gp_Vec(ab, aa) + ax * off;
+                }
+            }
+            BRep_Builder builder;
+            TopoDS_Compound comp;
+            builder.MakeCompound(comp);
+            builder.Add(comp, body);
+            for (const auto& bv : root.at("bodies").arr()) {
+                if (!bv.is_obj()) continue;
+                const uint32_t bid = bv.has("id") ? static_cast<uint32_t>(bv.at("id").num()) : 1u;
+                const std::string pkind = bv.has("prim_kind") ? bv.at("prim_kind").str() : "Box";
+                gp_Pnt pos(0, 0, base_h);
+                if (bv.has("position") && bv.at("position").is_arr() && bv.at("position").arr().size() >= 3) {
+                    const auto& a = bv.at("position").arr(); pos = gp_Pnt(a[0].num(), a[1].num(), a[2].num());
+                }
+                double sx = 20.0, sy = 20.0, sz = 10.0;
+                if (bv.has("size") && bv.at("size").is_arr() && bv.at("size").arr().size() >= 3) {
+                    const auto& a = bv.at("size").arr(); sx = a[0].num(); sy = a[1].num(); sz = a[2].num();
+                }
+                if (mate_shift.count(bid)) pos.Translate(mate_shift[bid]);
+                TopoDS_Shape sub;
+                if (pkind == "Cylinder") {
+                    sub = BRepPrimAPI_MakeCylinder(gp_Ax2(pos, gp_Dir(0, 0, 1)), std::max(1.0, sx), std::max(1.0, sz)).Shape();
+                } else if (pkind == "Cone") {
+                    sub = BRepPrimAPI_MakeCone(gp_Ax2(pos, gp_Dir(0, 0, 1)), std::max(1.0, sx), std::max(0.5, sy), std::max(1.0, sz)).Shape();
+                } else {
+                    sub = BRepPrimAPI_MakeBox(pos, std::max(1.0, sx), std::max(1.0, sy), std::max(1.0, sz)).Shape();
+                }
+                builder.Add(comp, sub);
+            }
+            body = comp;
+        }
+
         const int32_t wrc = write_step_if_requested(body, step_out_path);
         if (wrc != 0) return wrc;
         inspect_shape(body, deflection_mm, out_report, out_mesh);
         if (out_report) {
             out_report->fillet_clamped = fillet_clamped;
             out_report->applied_fillet_mm = applied_fillet;
+            out_report->tracked_lineage_edges = tracked_lineage_edges;
         }
         return 0;
     } catch (...) {
         return -99;
+    }
+}
+
+size_t tcad_occt_export_hlr_svg(
+    const char* tcad_json,
+    char* out_buf,
+    size_t out_buf_cap,
+    uint32_t* out_visible_edges,
+    uint32_t* out_hidden_edges
+) {
+    try {
+        if (!tcad_json || tcad_json[0] == '\0') return 0;
+        // Build shape into a temp STEP or evaluate via tcad_occt_eval_project-compatible path
+        // Re-evaluate primary BaseExtrude + Pocket/Hole/Fillet via STEP round-trip or direct HLR
+        const std::string tmp_step = "tcad_hlr_tmp.step";
+        tcad_occt_report_t rep{};
+        if (tcad_occt_eval_project(tcad_json, 0.08, tmp_step.c_str(), &rep, nullptr) != 0) return 0;
+        STEPControl_Reader reader;
+        if (reader.ReadFile(tmp_step.c_str()) != IFSelect_RetDone) return 0;
+        reader.TransferRoots();
+        TopoDS_Shape shape = reader.OneShape();
+        std::remove(tmp_step.c_str());
+        if (shape.IsNull()) return 0;
+
+        struct Seg2 { double x0, y0, x1, y1; bool hidden; };
+        auto project_view = [&](const gp_Ax2& view_ax, std::vector<Seg2>& out_segs, uint32_t& vis_cnt, uint32_t& hid_cnt) {
+            Handle(HLRBRep_Algo) hlr = new HLRBRep_Algo();
+            hlr->Add(shape);
+            hlr->Projector(HLRAlgo_Projector(view_ax));
+            hlr->Update();
+            hlr->Hide();
+            HLRBRep_HLRToShape shapes(hlr);
+
+            auto sample_comp = [&](const TopoDS_Shape& comp, bool is_hidden) {
+                if (comp.IsNull()) return;
+                for (TopExp_Explorer exp(comp, TopAbs_EDGE); exp.More(); exp.Next()) {
+                    const TopoDS_Edge e = TopoDS::Edge(exp.Current());
+                    if (BRep_Tool::Degenerated(e)) continue;
+                    BRepAdaptor_Curve crv(e);
+                    GCPnts_UniformDeflection sampler(crv, 0.25);
+                    if (sampler.IsDone() && sampler.NbPoints() >= 2) {
+                        if (is_hidden) ++hid_cnt; else ++vis_cnt;
+                        for (int k = 1; k < sampler.NbPoints(); ++k) {
+                            const gp_Pnt a = sampler.Value(k), b = sampler.Value(k + 1);
+                            out_segs.push_back({a.X(), a.Y(), b.X(), b.Y(), is_hidden});
+                        }
+                    }
+                }
+            };
+            sample_comp(shapes.VCompound(), false);
+            sample_comp(shapes.OutLineVCompound(), false);
+            sample_comp(shapes.HCompound(), true);
+            sample_comp(shapes.OutLineHCompound(), true);
+        };
+
+        std::vector<Seg2> top_s, front_s, right_s;
+        uint32_t vis = 0, hid = 0;
+        project_view(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)), top_s, vis, hid);
+        project_view(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, -1, 0), gp_Dir(1, 0, 0)), front_s, vis, hid);
+        project_view(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0)), right_s, vis, hid);
+
+        if (out_visible_edges) *out_visible_edges = vis;
+        if (out_hidden_edges) *out_hidden_edges = hid;
+
+        auto bounds = [](const std::vector<Seg2>& segs) {
+            double x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18;
+            for (const auto& s : segs) {
+                x0 = std::min({x0, s.x0, s.x1}); x1 = std::max({x1, s.x0, s.x1});
+                y0 = std::min({y0, s.y0, s.y1}); y1 = std::max({y1, s.y0, s.y1});
+            }
+            if (x0 > x1) { x0 = y0 = 0.0; x1 = y1 = 50.0; }
+            return std::array<double, 4>{x0, y0, x1, y1};
+        };
+        const auto bt = bounds(top_s), bf = bounds(front_s), br = bounds(right_s);
+        const double wt = std::max(1.0, bt[2] - bt[0]), ht = std::max(1.0, bt[3] - bt[1]);
+        const double wf = std::max(1.0, bf[2] - bf[0]), hf = std::max(1.0, bf[3] - bf[1]);
+        const double wr = std::max(1.0, br[2] - br[0]);
+        const double gap = 20.0, pad = 16.0;
+        const double tw = 2.0 * pad + std::max(wt, wf) + gap + wr;
+        const double th = 2.0 * pad + ht + gap + hf + 12.0;
+
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(3);
+        os << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+           << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << tw << "mm\" height=\"" << th
+           << "mm\" viewBox=\"0 0 " << tw << " " << th << "\">\n"
+           << "  <title>TactileCAD OpenCASCADE HLR 3-View Engineering Blueprint</title>\n"
+           << "  <rect x=\"0\" y=\"0\" width=\"" << tw << "\" height=\"" << th << "\" fill=\"#f7f9fc\"/>\n";
+        auto emit_view = [&](const std::vector<Seg2>& segs, const std::array<double, 4>& b, double ox, double oy, const char* lbl) {
+            os << "  <g data-view=\"" << lbl << "\">\n";
+            os << "    <g stroke=\"#64748b\" stroke-width=\"0.28\" stroke-dasharray=\"1.8 1.2\" fill=\"none\">\n";
+            for (const auto& s : segs) if (s.hidden)
+                os << "      <line x1=\"" << (ox + s.x0 - b[0]) << "\" y1=\"" << (oy + b[3] - s.y0)
+                   << "\" x2=\"" << (ox + s.x1 - b[0]) << "\" y2=\"" << (oy + b[3] - s.y1) << "\"/>\n";
+            os << "    </g>\n    <g stroke=\"#123a63\" stroke-width=\"0.42\" stroke-linecap=\"round\" fill=\"none\">\n";
+            for (const auto& s : segs) if (!s.hidden)
+                os << "      <line x1=\"" << (ox + s.x0 - b[0]) << "\" y1=\"" << (oy + b[3] - s.y0)
+                   << "\" x2=\"" << (ox + s.x1 - b[0]) << "\" y2=\"" << (oy + b[3] - s.y1) << "\"/>\n";
+            os << "    </g>\n  </g>\n";
+        };
+        emit_view(top_s, bt, pad, pad, "TOP");
+        emit_view(front_s, bf, pad, pad + ht + gap, "FRONT");
+        emit_view(right_s, br, pad + std::max(wt, wf) + gap, pad + ht + gap, "RIGHT");
+        os << "</svg>\n";
+        const std::string res = os.str();
+        if (out_buf && out_buf_cap > 0) {
+            const size_t n = std::min(res.size(), out_buf_cap - 1);
+            std::memcpy(out_buf, res.data(), n);
+            out_buf[n] = '\0';
+        }
+        return res.size();
+    } catch (...) {
+        return 0;
     }
 }
 

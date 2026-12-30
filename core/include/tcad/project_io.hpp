@@ -187,11 +187,33 @@ struct FeatureNode {
     Vec3 clip_normal{1.0, 0.0, 1.0};
 };
 
+struct BodyInstance {
+    std::uint32_t id{1};
+    std::string name{"Body"};
+    std::string prim_kind{"Box"}; // "Box" | "Cylinder" | "Cone"
+    Vec3 position{0.0, 0.0, 0.0};
+    Vec3 size_or_r_h{20.0, 20.0, 10.0}; // Box: (w,d,h), Cylinder/Cone: (r_bot, r_top, h)
+    bool grounded{false};
+};
+
+struct AssemblyMate {
+    std::uint32_t id{1};
+    std::string kind{"Coincident"}; // "Coincident" | "Concentric" | "Distance" | "Revolute" | "Slider"
+    std::uint32_t body_a{0};        // 0 = primary part body, >=1 = BodyInstance id
+    std::uint32_t body_b{1};
+    Vec3 anchor_a{0.0, 0.0, 0.0};
+    Vec3 anchor_b{0.0, 0.0, 0.0};
+    Vec3 axis{0.0, 0.0, 1.0};
+    double offset_mm{0.0};
+};
+
 struct ProjectDocument {
-    std::string schema_version{"1.0"};
+    std::string schema_version{"1.1"};
     std::string name{"TactileCAD_Part"};
     std::string units{"mm"};
     std::vector<FeatureNode> features;
+    std::vector<BodyInstance> bodies;
+    std::vector<AssemblyMate> mates;
     /// Rollback cursor: evaluates features[0..rollback_count). If >= features.size(), evaluates all.
     std::size_t rollback_count{999999};
 
@@ -485,6 +507,26 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
         }
         o << "]\n    }" << (i + 1 < doc.features.size() ? "," : "") << "\n";
     }
+    o << "  ],\n  \"bodies\": [\n";
+    for (std::size_t i = 0; i < doc.bodies.size(); ++i) {
+        const auto& b = doc.bodies[i];
+        o << "    {\"id\": " << b.id << ", \"name\": \"" << b.name << "\", \"prim_kind\": \"" << b.prim_kind
+          << "\", \"position\": [" << b.position.x << ", " << b.position.y << ", " << b.position.z
+          << "], \"size\": [" << b.size_or_r_h.x << ", " << b.size_or_r_h.y << ", " << b.size_or_r_h.z
+          << "], \"grounded\": " << (b.grounded ? "true" : "false") << "}"
+          << (i + 1 < doc.bodies.size() ? "," : "") << "\n";
+    }
+    o << "  ],\n  \"mates\": [\n";
+    for (std::size_t i = 0; i < doc.mates.size(); ++i) {
+        const auto& m = doc.mates[i];
+        o << "    {\"id\": " << m.id << ", \"kind\": \"" << m.kind << "\", \"body_a\": " << m.body_a
+          << ", \"body_b\": " << m.body_b
+          << ", \"anchor_a\": [" << m.anchor_a.x << ", " << m.anchor_a.y << ", " << m.anchor_a.z << "]"
+          << ", \"anchor_b\": [" << m.anchor_b.x << ", " << m.anchor_b.y << ", " << m.anchor_b.z << "]"
+          << ", \"axis\": [" << m.axis.x << ", " << m.axis.y << ", " << m.axis.z << "]"
+          << ", \"offset_mm\": " << m.offset_mm << "}"
+          << (i + 1 < doc.mates.size() ? "," : "") << "\n";
+    }
     o << "  ]\n}\n";
     return o.str();
 }
@@ -552,6 +594,32 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
             }
         }
         doc.features.push_back(std::move(f));
+    }
+    if (root.has("bodies") && root.at("bodies").is_arr()) {
+        for (const auto& bv : root.at("bodies").as_arr()) {
+            BodyInstance b;
+            if (bv.has("id")) b.id = static_cast<std::uint32_t>(bv.at("id").as_num());
+            if (bv.has("name")) b.name = bv.at("name").as_str();
+            if (bv.has("prim_kind")) b.prim_kind = bv.at("prim_kind").as_str();
+            if (bv.has("position")) b.position = read_v3(bv.at("position"));
+            if (bv.has("size")) b.size_or_r_h = read_v3(bv.at("size"));
+            if (bv.has("grounded")) b.grounded = bv.at("grounded").as_bool();
+            doc.bodies.push_back(std::move(b));
+        }
+    }
+    if (root.has("mates") && root.at("mates").is_arr()) {
+        for (const auto& mv : root.at("mates").as_arr()) {
+            AssemblyMate m;
+            if (mv.has("id")) m.id = static_cast<std::uint32_t>(mv.at("id").as_num());
+            if (mv.has("kind")) m.kind = mv.at("kind").as_str();
+            if (mv.has("body_a")) m.body_a = static_cast<std::uint32_t>(mv.at("body_a").as_num());
+            if (mv.has("body_b")) m.body_b = static_cast<std::uint32_t>(mv.at("body_b").as_num());
+            if (mv.has("anchor_a")) m.anchor_a = read_v3(mv.at("anchor_a"));
+            if (mv.has("anchor_b")) m.anchor_b = read_v3(mv.at("anchor_b"));
+            if (mv.has("axis")) m.axis = read_v3(mv.at("axis"));
+            if (mv.has("offset_mm")) m.offset_mm = mv.at("offset_mm").as_num();
+            doc.mates.push_back(std::move(m));
+        }
     }
     return doc;
 }

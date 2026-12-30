@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.5.0)"
+        description: "Release tag (e.g. v0.6.0)"
         required: true
-        default: "v0.5.0"
+        default: "v0.6.0"
 
 permissions:
   contents: write
@@ -93,7 +93,7 @@ jobs:
           set -euo pipefail
           VER="${{ needs.meta.outputs.version }}"
           cd apps/android
-          gradle --no-daemon assembleRelease "-PTCAD_VERSION=$VER" -PTCAD_VERSION_CODE=50
+          gradle --no-daemon assembleRelease "-PTCAD_VERSION=$VER" -PTCAD_VERSION_CODE=60
           cd ../..
           mkdir -p dist/android
           for apk in apps/android/app/build/outputs/apk/release/*.apk; do
@@ -162,7 +162,7 @@ jobs:
           path: dist/macos/*
 
   # =========================================================================
-  # 3. LINUX GUI (x86_64 AppImage + portable bundle + wgpu GUI) & OFFLINE WEB PWA (+ FULL C++20 WASM CORE)
+  # 3. LINUX GUI (x86_64 AppImage + portable + wgpu x86_64 & aarch64) & OFFLINE WEB PWA (+ FULL C++20 WASM CORE)
   # =========================================================================
   build-linux-and-web:
     needs: meta
@@ -170,23 +170,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
       - uses: mymindstorm/setup-emsdk@v14
 
-      - name: Install Qt6, OpenCASCADE, GLEW, clang/lld, zip, patchelf
+      - name: Install Qt6, OpenCASCADE, GLEW, clang/lld, aarch64 cross-linker, zip, patchelf
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            build-essential pkg-config clang lld zip patchelf file \
+            build-essential pkg-config clang lld zip patchelf file gcc-aarch64-linux-gnu \
             qt6-base-dev libglew-dev libgl1-mesa-dev libxkbcommon-dev \
             libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev libocct-data-exchange-dev
 
-      - name: Build native Linux x86_64 Qt6 + OpenCASCADE GUI Studio and Rust wgpu Desktop GUI
+      - name: Build native Linux x86_64 Qt6 + OpenCASCADE GUI Studio and Rust wgpu Desktop GUIs (x86_64 + aarch64)
         run: |
           set -euo pipefail
           VER="${{ needs.meta.outputs.version }}"
           mkdir -p build dist/linux dist/web
-          OCCT_LIBS="-lTKSTEP -lTKSTEPAttr -lTKSTEPBase -lTKSTEP209 -lTKXSBase -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
+          OCCT_LIBS="-lTKSTEP -lTKSTEPAttr -lTKSTEPBase -lTKSTEP209 -lTKXSBase -lTKHLR -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
           g++ -std=c++20 -O2 -fPIC -Icore/include -c core/src/c_api.cpp -o build/c_api.o
           ar rcs build/libtactile_cad.a build/c_api.o
           g++ -std=c++20 -O2 -fPIC -Iadapters/occt/include -I/usr/include/opencascade -c adapters/occt/src/occt_bridge.cpp -o build/occt_bridge.o
@@ -200,6 +202,11 @@ jobs:
 
           cargo build --release --manifest-path rust/shells/desktop-winit/Cargo.toml
           cp rust/shells/desktop-winit/target/release/tactile-cad-desktop "dist/linux/TactileCAD-wgpu-v${VER}-linux-x86_64"
+
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            cargo build --release --target aarch64-unknown-linux-gnu --manifest-path rust/shells/desktop-winit/Cargo.toml
+          cp rust/shells/desktop-winit/target/aarch64-unknown-linux-gnu/release/tactile-cad-desktop "dist/linux/TactileCAD-wgpu-v${VER}-linux-aarch64"
+          file "dist/linux/TactileCAD-wgpu-v${VER}-linux-x86_64" "dist/linux/TactileCAD-wgpu-v${VER}-linux-aarch64"
 
       - name: Assemble self-contained Linux x86_64 GUI AppImage & portable tarball
         run: |
@@ -299,7 +306,7 @@ jobs:
             dist/web/*
 
   # =========================================================================
-  # 4. WINDOWS GUI (x86_64 Portable Qt6+OpenCASCADE Studio + Monolithic Rust wgpu GUI)
+  # 4. WINDOWS GUI (Single-File x86_64 Studio .exe + Portable ZIP + wgpu x86_64 & aarch64)
   # =========================================================================
   build-windows:
     needs: meta
@@ -307,6 +314,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -318,7 +327,7 @@ jobs:
             mingw-w64-ucrt-x86_64-glew
             mingw-w64-ucrt-x86_64-pkgconf
 
-      - name: Build Windows x86_64 Qt6 + OpenCASCADE GUI Studio & deploy DLL closure
+      - name: Build Windows x86_64 Qt6 + OpenCASCADE GUI Studio, SFX Stub & deploy DLL closure
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -327,7 +336,7 @@ jobs:
 
           g++ -std=c++20 -O2 -Icore/include -c core/src/c_api.cpp -o build/c_api.o
           ar rcs build/libtactile_cad.a build/c_api.o
-          OCCT_LIBS="-lTKDESTEP -lTKXSBase -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
+          OCCT_LIBS="-lTKDESTEP -lTKXSBase -lTKHLR -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
           g++ -std=c++20 -O2 -Iadapters/occt/include -I/ucrt64/include/opencascade -c adapters/occt/src/occt_bridge.cpp -o build/occt_bridge.o
 
           QT_CFLAGS="$(pkg-config --cflags Qt6Widgets Qt6OpenGLWidgets Qt6Gui Qt6Core)"
@@ -336,6 +345,8 @@ jobs:
             -Icore/include -Iadapters/occt/include -I/ucrt64/include/opencascade \
             apps/native-qt/src/main.cpp build/libtactile_cad.a build/occt_bridge.o \
             $QT_LIBS $OCCT_LIBS -lglew32 -lopengl32 -o build/TactileCAD.exe
+
+          g++ -std=c++20 -O2 -municode -mwindows -static packaging/windows/tcad_sfx_stub.cpp -o build/tcad_sfx_stub.exe
 
           STAGE="build/TactileCAD-v${VER}-windows-x86_64"
           rm -rf "$STAGE"
@@ -358,17 +369,29 @@ jobs:
           done
           echo "Bundled $(ls -1 "$STAGE"/*.dll | wc -l) UCRT64/Qt6/OCCT DLLs into portable Windows GUI stage"
 
-      - name: Build monolithic Rust wgpu Windows GUI & package portable Windows Studio ZIP
+      - name: Build monolithic Rust wgpu Windows GUIs (x86_64 + aarch64) & package Studio ZIP + Single-File SFX .exe
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $VER = "${{ needs.meta.outputs.version }}"
           cargo build --release --manifest-path rust\shells\desktop-winit\Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+          if ($LASTEXITCODE -ne 0) { throw "cargo build x86_64 failed" }
           Copy-Item "rust\shells\desktop-winit\target\release\tactile-cad-desktop.exe" "dist\windows\TactileCAD-wgpu-v${VER}-windows-x86_64.exe" -Force
 
+          cargo build --release --target aarch64-pc-windows-msvc --manifest-path rust\shells\desktop-winit\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "cargo build aarch64 failed" }
+          Copy-Item "rust\shells\desktop-winit\target\aarch64-pc-windows-msvc\release\tactile-cad-desktop.exe" "dist\windows\TactileCAD-wgpu-v${VER}-windows-aarch64.exe" -Force
+
           $stage = "build\TactileCAD-v${VER}-windows-x86_64"
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist\windows\TactileCAD-v${VER}-windows-x86_64-portable.zip" -Force
+          $zipPath = "dist\windows\TactileCAD-v${VER}-windows-x86_64-portable.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+          python packaging\windows\make_sfx.py `
+            --stub build\tcad_sfx_stub.exe `
+            --zip $zipPath `
+            --tag "v${VER}-win-x64" `
+            --out "dist\windows\TactileCAD-v${VER}-windows-x86_64.exe"
+          if ($LASTEXITCODE -ne 0) { throw "make_sfx.py failed" }
           Get-ChildItem dist\windows\
 
       - uses: actions/upload-artifact@v4
@@ -416,8 +439,8 @@ jobs:
             |---|---|---|
             | **Android** | Android 7.0 (API 24) through Android 15+, **ALL 4 ABIs** (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) + Universal | `TactileCAD-${{ needs.meta.outputs.tag }}-android-universal.apk` + per-ABI APKs |
             | **macOS** | Apple Silicon (`arm64`) + Intel (`x86_64`) **Universal 2** (macOS 11.0+, built on Linux runner) | `TactileCAD-${{ needs.meta.outputs.tag }}-macos.dmg`, `.pkg`, monolithic executables (`universal`, `arm64`, `x86_64`) |
-            | **Linux** | `x86_64` | `TactileCAD-${{ needs.meta.outputs.tag }}-linux-x86_64.AppImage`, portable `.tar.gz`, monolithic `TactileCAD-wgpu-${{ needs.meta.outputs.tag }}-linux-x86_64` |
-            | **Windows** | `x86_64` | `TactileCAD-${{ needs.meta.outputs.tag }}-windows-x86_64-portable.zip`, monolithic `TactileCAD-wgpu-${{ needs.meta.outputs.tag }}-windows-x86_64.exe` |
+            | **Linux** | `x86_64` + `aarch64` (ARM64) | `TactileCAD-${{ needs.meta.outputs.tag }}-linux-x86_64.AppImage`, portable `.tar.gz`, monolithic `TactileCAD-wgpu-${{ needs.meta.outputs.tag }}-linux-x86_64` & `TactileCAD-wgpu-${{ needs.meta.outputs.tag }}-linux-aarch64` |
+            | **Windows** | `x86_64` + `aarch64` (ARM64) | Single-file self-launching `TactileCAD-${{ needs.meta.outputs.tag }}-windows-x86_64.exe`, portable `.zip`, monolithic `TactileCAD-wgpu-${{ needs.meta.outputs.tag }}-windows-x86_64.exe` & `TactileCAD-wgpu-${{ needs.meta.outputs.tag }}-windows-aarch64.exe` |
             | **Web / iPadOS / iOS / ChromeOS** | Any modern WebGL2 + WASM browser (100% offline with full C++20 `tcad_core.wasm`) | `TactileCAD-${{ needs.meta.outputs.tag }}-web-pwa-offline.zip` |
 
             ### Notes

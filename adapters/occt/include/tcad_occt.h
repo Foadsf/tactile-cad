@@ -31,6 +31,7 @@ typedef struct {
     double bbox_max[3];
     int32_t fillet_clamped;
     double applied_fillet_mm;
+    uint32_t tracked_lineage_edges;
 } tcad_occt_report_t;
 
 typedef struct {
@@ -126,6 +127,19 @@ int32_t tcad_occt_eval_project(
     const char* step_out_path,
     tcad_occt_report_t* out_report,
     tcad_occt_mesh_t* out_mesh
+);
+
+/*
+ * Exports a true OpenCASCADE HLRBRep_Algo 3-view orthographic SVG blueprint
+ * (Top/Front/Right) with separate visible solid edges (VCompound) and hidden
+ * dashed edges (HCompound). Returns byte length written (0 on error).
+ */
+size_t tcad_occt_export_hlr_svg(
+    const char* tcad_json,
+    char* out_buf,
+    size_t out_buf_cap,
+    uint32_t* out_visible_edges,
+    uint32_t* out_hidden_edges
 );
 
 #ifdef __cplusplus

@@ -27,6 +27,22 @@ struct RawEdgeVertex {
     pick_id: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct HudUniform {
+    viewport: [f32; 2],
+    _pad: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct HudCapsule {
+    pub rect_px: [f32; 4],
+    pub fill_col: [f32; 4],
+    pub bdr_col: [f32; 4],
+    pub radius: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct OrbitCamera {
     pub target: Vec3,
@@ -140,13 +156,23 @@ pub fn resolve_pick_patch(
 pub struct CadRenderer {
     pub width: u32,
     pub height: u32,
+    surface_format: wgpu::TextureFormat,
     camera_buf: wgpu::Buffer,
     camera_bg: wgpu::BindGroup,
+    hud_buf: wgpu::Buffer,
+    hud_bg: wgpu::BindGroup,
+    hud_quad_vb: wgpu::Buffer,
     solid_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
+    gtao_bgl: wgpu::BindGroupLayout,
+    gtao_sampler: wgpu::Sampler,
+    gtao_bg: wgpu::BindGroup,
+    gtao_pipeline: wgpu::RenderPipeline,
+    hud_pipeline: wgpu::RenderPipeline,
     pick_solid_pipeline: wgpu::RenderPipeline,
     pick_edge_pipeline: wgpu::RenderPipeline,
+    scene_color_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     pick_tex: wgpu::Texture,
     pick_view: wgpu::TextureView,
@@ -392,18 +418,186 @@ impl CadRenderer {
             cache: None,
         });
 
-        let (depth_view, pick_tex, pick_view) = create_attachments(device, w, h);
+        let (scene_color_view, depth_view, pick_tex, pick_view) = create_attachments(device, surface_format, w, h);
+
+        // 2-Pass Depth-Texture GTAO/SSAO Composite Pipeline
+        let gtao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gtao-composite-wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gtao_composite.wgsl").into()),
+        });
+        let gtao_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("gtao-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let gtao_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("gtao-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let gtao_bg = create_gtao_bg(device, &gtao_bgl, &scene_color_view, &depth_view, &gtao_sampler);
+        let gtao_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("gtao-layout"),
+            bind_group_layouts: &[&gtao_bgl],
+            push_constant_ranges: &[],
+        });
+        let gtao_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gtao-composite-pipeline"),
+            layout: Some(&gtao_layout),
+            vertex: wgpu::VertexState {
+                module: &gtao_shader,
+                entry_point: "vs_main",
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &gtao_shader,
+                entry_point: "fs_main",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // Native GPU SDF Rounded-Rect Floating HUD Capsule Overlay Pipeline
+        let hud_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("hud-overlay-wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/hud_overlay.wgsl").into()),
+        });
+        let hud_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("hud-uniform"),
+            contents: bytemuck::bytes_of(&HudUniform { viewport: [w as f32, h as f32], _pad: [0.0, 0.0] }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let hud_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hud-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let hud_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hud-bg"),
+            layout: &hud_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud_buf.as_entire_binding() }],
+        });
+        let hud_quad: [[f32; 2]; 6] = [
+            [0.0, 0.0], [1.0, 0.0], [1.0, 1.0],
+            [0.0, 0.0], [1.0, 1.0], [0.0, 1.0],
+        ];
+        let hud_quad_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("hud-quad-vb"),
+            contents: bytemuck::cast_slice(&hud_quad),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let hud_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hud-layout"),
+            bind_group_layouts: &[&hud_bgl],
+            push_constant_ranges: &[],
+        });
+        let hud_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hud-overlay-pipeline"),
+            layout: Some(&hud_layout),
+            vertex: wgpu::VertexState {
+                module: &hud_shader,
+                entry_point: "vs_main",
+                buffers: &[
+                    wgpu::VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 }],
+                    },
+                    wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<HudCapsule>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &[
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 1 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 2 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 3 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 48, shader_location: 4 },
+                        ],
+                    },
+                ],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &hud_shader,
+                entry_point: "fs_main",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
 
         Self {
             width: w,
             height: h,
+            surface_format,
             camera_buf,
             camera_bg,
+            hud_buf,
+            hud_bg,
+            hud_quad_vb,
             solid_pipeline,
             edge_pipeline,
             grid_pipeline,
+            gtao_bgl,
+            gtao_sampler,
+            gtao_bg,
+            gtao_pipeline,
+            hud_pipeline,
             pick_solid_pipeline,
             pick_edge_pipeline,
+            scene_color_view,
             depth_view,
             pick_tex,
             pick_view,
@@ -418,10 +612,12 @@ impl CadRenderer {
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.width = width.max(1);
         self.height = height.max(1);
-        let (dv, pt, pv) = create_attachments(device, self.width, self.height);
+        let (scv, dv, pt, pv) = create_attachments(device, self.surface_format, self.width, self.height);
+        self.scene_color_view = scv;
         self.depth_view = dv;
         self.pick_tex = pt;
         self.pick_view = pv;
+        self.gtao_bg = create_gtao_bg(device, &self.gtao_bgl, &self.scene_color_view, &self.depth_view, &self.gtao_sampler);
     }
 
     pub fn upload_meshes(&mut self, device: &wgpu::Device, meshes: &[TessellatedBody]) {
@@ -478,6 +674,35 @@ impl CadRenderer {
         };
     }
 
+    pub fn default_hud_capsules(width: u32, height: u32, selected_pick_id: u32) -> Vec<HudCapsule> {
+        let w = width as f32;
+        let h = height as f32;
+        let selected = selected_pick_id != 0;
+        let accent = if selected { [0.047, 0.478, 0.420, 0.92] } else { [0.071, 0.227, 0.388, 0.90] };
+        let glass = [0.97, 0.98, 0.99, 0.86];
+        let bdr = [0.071, 0.227, 0.388, 0.22];
+        let mut out = vec![
+            // Top-left identity pill
+            HudCapsule { rect_px: [16.0, 14.0, 224.0, 40.0], fill_col: glass, bdr_col: bdr, radius: 18.0 },
+            // Active status dot inside identity pill
+            HudCapsule { rect_px: [28.0, 26.0, 16.0, 16.0], fill_col: accent, bdr_col: [1.0, 1.0, 1.0, 0.5], radius: 8.0 },
+        ];
+        // Bottom-center Selection-Signature floating context pill bar
+        let bar_w = if selected { 280.0_f32 } else { 228.0_f32 }.min(w - 32.0);
+        let bar_x = (w - bar_w) * 0.5;
+        let bar_y = (h - 62.0).max(70.0);
+        out.push(HudCapsule { rect_px: [bar_x, bar_y, bar_w, 46.0], fill_col: glass, bdr_col: bdr, radius: 22.0 });
+        let n_btns = if selected { 5 } else { 4 };
+        let gap = 8.0;
+        let bw = (bar_w - 16.0 - gap * (n_btns as f32 - 1.0)) / (n_btns as f32);
+        for i in 0..n_btns {
+            let bx = bar_x + 8.0 + i as f32 * (bw + gap);
+            let fill = if i == 0 { accent } else { [0.89, 0.92, 0.96, 0.90] };
+            out.push(HudCapsule { rect_px: [bx, bar_y + 7.0, bw, 32.0], fill_col: fill, bdr_col: bdr, radius: 14.0 });
+        }
+        out
+    }
+
     pub fn render(
         &self,
         device: &wgpu::Device,
@@ -488,19 +713,30 @@ impl CadRenderer {
     ) {
         let uniform = camera.uniform(self.width as f64 / self.height as f64, selected_pick_id);
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&uniform));
+        queue.write_buffer(
+            &self.hud_buf,
+            0,
+            bytemuck::bytes_of(&HudUniform { viewport: [self.width as f32, self.height as f32], _pad: [0.0, 0.0] }),
+        );
+        let hud_items = Self::default_hud_capsules(self.width, self.height, selected_pick_id);
+        let hud_inst_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("hud-instances"),
+            contents: bytemuck::cast_slice(&hud_items),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("cad-frame-encoder"),
         });
 
+        // Pass 1: Render Studio PBR + Analytical Edges + Infinite Grid to offscreen scene color + Depth32Float
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main-studio-pass"),
+                label: Some("pass1-studio-scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
+                    view: &self.scene_color_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // Warm studio off-white (#F4F1EA)
                         load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.957, g: 0.945, b: 0.918, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -533,6 +769,34 @@ impl CadRenderer {
             pass.set_pipeline(&self.grid_pipeline);
             pass.set_bind_group(0, &self.camera_bg, &[]);
             pass.draw(0..6, 0..1);
+        }
+
+        // Pass 2: 12-Tap Depth-Texture GTAO/SSAO Composite + Native GPU SDF Floating HUD Overlay
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("pass2-gtao-and-hud"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.957, g: 0.945, b: 0.918, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            pass.set_pipeline(&self.gtao_pipeline);
+            pass.set_bind_group(0, &self.gtao_bg, &[]);
+            pass.draw(0..3, 0..1);
+
+            pass.set_pipeline(&self.hud_pipeline);
+            pass.set_bind_group(0, &self.hud_bg, &[]);
+            pass.set_vertex_buffer(0, self.hud_quad_vb.slice(..));
+            pass.set_vertex_buffer(1, hud_inst_vb.slice(..));
+            pass.draw(0..6, 0..hud_items.len() as u32);
         }
 
         queue.submit(std::iter::once(encoder.finish()));
@@ -659,12 +923,41 @@ impl CadRenderer {
     }
 }
 
+fn create_gtao_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    scene_color_view: &wgpu::TextureView,
+    depth_view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("gtao-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(scene_color_view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth_view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
 fn create_attachments(
     device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
     width: u32,
     height: u32,
-) -> (wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
+) -> (wgpu::TextureView, wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
     let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let scene_color_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cad-scene-color"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: surface_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
     let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("cad-depth"),
         size,
@@ -672,7 +965,7 @@ fn create_attachments(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Depth32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let pick_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -685,9 +978,10 @@ fn create_attachments(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
+    let scene_color_view = scene_color_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let pick_view = pick_tex.create_view(&wgpu::TextureViewDescriptor::default());
-    (depth_view, pick_tex, pick_view)
+    (scene_color_view, depth_view, pick_tex, pick_view)
 }
 
 #[cfg(test)]
@@ -701,5 +995,16 @@ mod tests {
         patch[12] = pack_pick_id(TopoKind::Edge, 7);
         patch[13] = pack_pick_id(TopoKind::Vertex, 3);
         assert_eq!(resolve_pick_patch(&patch, 5, 5, 2.5), Some((TopoKind::Vertex, 3)));
+    }
+
+    #[test]
+    fn test_gpu_hud_capsule_layout() {
+        let idle = CadRenderer::default_hud_capsules(1280, 720, 0);
+        let sel = CadRenderer::default_hud_capsules(1280, 720, pack_pick_id(TopoKind::Edge, 4));
+        assert!(idle.len() >= 6 && sel.len() > idle.len());
+        for c in &sel {
+            assert!(c.rect_px[0] >= 0.0 && c.rect_px[1] >= 0.0);
+            assert!(c.rect_px[0] + c.rect_px[2] <= 1280.0);
+        }
     }
 }

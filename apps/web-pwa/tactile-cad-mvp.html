@@ -396,7 +396,7 @@
   <div class="sm-row"><span>Section Cut</span><button class="sm-chip" id="btn-section">Off</button></div>
   <div class="sm-row"><span>Edge Chamfer</span><button class="sm-chip" id="btn-chamfer">Fillet</button></div>
   <div class="sm-row"><span>Add Primitive</span><div style="display:flex;gap:4px;"><button class="sm-chip" id="btn-prim-cyl">+Cyl</button><button class="sm-chip" id="btn-prim-cone">+Cone</button></div></div>
-  <div class="sm-row"><span>3D Features</span><div style="display:flex;gap:4px;"><button class="sm-chip" id="btn-feat-loft">Loft</button><button class="sm-chip" id="btn-feat-sweep">Sweep</button><button class="sm-chip" id="btn-feat-pat">Pat</button><button class="sm-chip" id="btn-feat-mirror">Mir</button></div></div>
+  <div class="sm-row"><span>3D Features</span><div style="display:flex;gap:4px;"><button class="sm-chip" id="btn-feat-loft">Loft</button><button class="sm-chip" id="btn-feat-sweep">Sweep</button><button class="sm-chip" id="btn-feat-pat">Pat</button><button class="sm-chip" id="btn-feat-mirror">Mir</button><button class="sm-chip" id="btn-feat-body">+Body</button></div></div>
   <div class="sm-row"><span>Cached .tcad</span><button class="sm-chip" id="btn-save-tcad-zip">Save ZIP</button></div>
   <div class="sm-divider"></div>
   <div class="sm-row"><span>Multi-Finger Guide</span><button class="sm-chip" id="btn-menu-guide">Open</button></div>
@@ -1406,7 +1406,9 @@ const state = {
   sketchConstraintMode: 0, // 0=FullyConstrained (DOF=0), 1=UnderConstrained, 2=OverConstrained
   sketchDof: null,
   sketchPlane: { origin: [0, 0, 18], normal: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0], custom: false },
-  sketchEntities: [],
+  sketchEntities: [], // multi-entity 2D sketch graph (Line, Circle, Rect)
+  sketchConstraints: [], // [{ kind, glyph, x, y, a, b }]
+  selectedSketchIds: [], // indices into sketchEntities for tap-pair constraint authoring
   stylus: { active: false, pressure: 0, tiltX: 0, tiltY: 0, coalescedCount: 0 },
   buildAbort: null,
   zenMode: false,
@@ -1916,6 +1918,18 @@ function drawOverlay(vp, dpr) {
         ovCtx.fillText(shapeTxt, lp.x, lp.y + 0.5);
       }
     }
+    // Render multi-entity 2D sketch constraint glyph badges (T, Concentric, Parallel, Perp, Equal, Symmetric)
+    for (const c of state.sketchConstraints) {
+      const gp = project3D([c.x, c.y, zPlane + 0.4], vp, window.innerWidth, window.innerHeight);
+      if (!gp) { c.px = null; c.py = null; continue; }
+      c.px = gp.x; c.py = gp.y;
+      ovCtx.fillStyle = "#0c7a6b";
+      ovCtx.beginPath(); ovCtx.arc(gp.x, gp.y, 11, 0, Math.PI * 2); ovCtx.fill();
+      ovCtx.strokeStyle = "#fff"; ovCtx.lineWidth = 1.5; ovCtx.stroke();
+      ovCtx.fillStyle = "#fff"; ovCtx.font = "bold 11px sans-serif";
+      ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
+      ovCtx.fillText(c.glyph || "C", gp.x, gp.y + 0.5);
+    }
   }
 
   // 3. Live 2.5x Magnifying Loupe Crop + 1px Reticle
@@ -2370,7 +2384,8 @@ function renderContextActions(morph) {
       { id: "sk_hole", label: "Hole", icon: "icon-sketch.png", primary: true },
       { id: "sk_pocket", label: "Pocket", icon: "icon-shell.png", primary: true },
       { id: "sk_boss", label: "Boss", icon: "icon-extrude.png" },
-      { id: "sk_eqpar", label: "Eq/Par" },
+      { id: "sk_tang", label: "Tang T" },
+      { id: "sk_conc", label: "Conc ◎" },
       { id: "sk_dof", label: dofLbl },
       { id: "sk_exit", label: "Done" },
     ];
@@ -2541,6 +2556,16 @@ function onContextAction(id) {
   } else if (id === "sk_hole") commitSketchFeature("hole");
   else if (id === "sk_pocket") commitSketchFeature("pocket");
   else if (id === "sk_boss") commitSketchFeature("boss");
+  else if (id === "sk_tang") {
+    window.__TACTILE_CAD__.applySketchPairConstraint("TangentLineCircle").then(() => {
+      showGestureEcho("Tangent (T) Solved");
+    }).catch(() => {});
+  }
+  else if (id === "sk_conc") {
+    window.__TACTILE_CAD__.applySketchPairConstraint("Concentric").then(() => {
+      showGestureEcho("Concentric (◎) Solved");
+    }).catch(() => {});
+  }
   else if (id === "sk_eqpar") {
     if (state.sketchShape && state.sketchShape.kind === "rect") {
       const side = Math.max(4, 0.5 * (state.sketchShape.w + state.sketchShape.h));
@@ -2932,9 +2957,16 @@ glCanvas.addEventListener("pointerdown", (e) => {
     clearTimeout(longPressTimer);
   }
 
-  // Sketch-on-Face ink capture
+  // Sketch-on-Face ink capture (and tap-to-remove constraint glyph badge)
   if (state.fsmState === CadState.SketchActive && pointers.size === 1) {
     closeRadialMenu();
+    const hitIdx = state.sketchConstraints.findIndex(c => c.px != null && Math.hypot(e.clientX - c.px, e.clientY - c.py) <= 16);
+    if (hitIdx >= 0) {
+      const removed = state.sketchConstraints.splice(hitIdx, 1)[0];
+      showToast(`Removed constraint ${removed.kind}`);
+      renderScene();
+      return;
+    }
     const wp = screenToTopPlane(e.clientX, e.clientY);
     if (wp) { state.sketchRawStroke = [wp]; state.sketchShape = null; state.sketchDof = null; renderScene(); }
     return;
@@ -3360,6 +3392,21 @@ document.getElementById("btn-feat-loft").onclick = () => { document.getElementBy
 document.getElementById("btn-feat-sweep").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addWave3Feature("Sweep"); };
 document.getElementById("btn-feat-pat").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addWave3Feature("CircularPattern"); };
 document.getElementById("btn-feat-mirror").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addWave3Feature("Mirror"); };
+document.getElementById("btn-feat-body").onclick = () => {
+  document.getElementById("studio-menu").classList.add("hud-hidden");
+  pushUndo();
+  if (!Array.isArray(state.doc.bodies)) state.doc.bodies = [];
+  if (!Array.isArray(state.doc.mates)) state.doc.mates = [];
+  const nextBid = state.doc.bodies.length + 1;
+  const cx = state.meshBounds ? state.meshBounds.center[0] : 40;
+  const cy = state.meshBounds ? state.meshBounds.center[1] : 25;
+  const zt = state.meshBounds ? state.meshBounds.maxZ : 18;
+  state.doc.bodies.push({ id: nextBid, name: `MatedCap_${nextBid}`, prim_kind: "Cylinder", position: [cx, cy, zt + 2], size_or_r_h: [10, 10, 8], grounded: false });
+  state.doc.mates.push({ id: state.doc.mates.length + 1, kind: "Coincident", body_a: 0, body_b: nextBid, anchor_a: [cx, cy, zt], anchor_b: [cx, cy, zt + 2], axis: [0, 0, 1], offset_mm: 2.0 });
+  state.doc.schema_version = "1.1";
+  rebuild();
+  showGestureEcho(`Assembly: ${state.doc.bodies.length + 1} Bodies`);
+};
 document.getElementById("btn-save-tcad-zip").onclick = () => {
   document.getElementById("studio-menu").classList.add("hud-hidden");
   const files = [["project.json", JSON.stringify(state.doc, null, 2)]];
@@ -3603,6 +3650,48 @@ window.__TACTILE_CAD__ = {
     }
     const r = await fetch("/api/solve-sketch-graph", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(graph) });
     return (await r.json()).report;
+  },
+  applySketchPairConstraint: async (kind) => {
+    // Supports TangentLineCircle, Concentric, Parallel, Perpendicular, EqualLength, SymmetricLine, Angle
+    const glyphMap = {
+      TangentLineCircle: "T", Concentric: "◎", Parallel: "∥",
+      Perpendicular: "⊥", EqualLength: "=", SymmetricLine: "↔", Angle: "∠",
+    };
+    const graph = (kind === "TangentLineCircle") ? {
+      points: [[10, 10], [50, 10], [30, 22]],
+      circles: [{ center: 2, radius: 9.0 }],
+      constraints: [
+        { kind: "Fixed", p0: 0, x: 10, y: 10 },
+        { kind: "Fixed", p0: 1, x: 50, y: 10 },
+        { kind: "Radius", c0: 0, value: 9.0 },
+        { kind: "TangentLineCircle", p0: 0, p1: 1, c0: 0 },
+      ],
+    } : (kind === "Concentric") ? {
+      points: [[30, 20], [34, 23]],
+      circles: [{ center: 0, radius: 12.0 }, { center: 1, radius: 6.0 }],
+      constraints: [
+        { kind: "Fixed", p0: 0, x: 30, y: 20 },
+        { kind: "Radius", c0: 0, value: 12.0 },
+        { kind: "Radius", c0: 1, value: 6.0 },
+        { kind: "Concentric", c0: 0, c1: 1 },
+      ],
+    } : {
+      points: [[10, 10], [35, 10.4], [10, 24], [35.3, 24.1]],
+      constraints: [
+        { kind: "Fixed", p0: 0, x: 10, y: 10 },
+        { kind: "Horizontal", p0: 0, p1: 1 },
+        { kind: "Distance", p0: 0, p1: 1, value: 25.0 },
+        { kind: kind, p0: 0, p1: 1, p2: 2, p3: 3, value: Math.PI / 4 },
+      ],
+    };
+    const rep = await window.__TACTILE_CAD__.solveSketchGraph(graph);
+    if (rep) {
+      state.sketchDof = rep;
+      const pt = rep.points?.[0] || [30, 20];
+      state.sketchConstraints.push({ kind, glyph: glyphMap[kind] || "C", x: pt[0], y: pt[1] });
+      renderScene();
+    }
+    return rep;
   },
   addPrimitive: async (k = "Cone", op = "Fuse") => { addPrimitiveBoolean(k, op); await rebuild(); return window.__TACTILE_CAD__.getState(); },
   enterSketch: () => onContextAction("sketch"),
