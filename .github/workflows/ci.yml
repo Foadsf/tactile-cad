@@ -132,9 +132,9 @@ jobs:
                       if name == "Desktop":
                           rt = page.evaluate("() => window.__TACTILE_CAD__.applySketchPairConstraint('TangentLineCircle')")
                           rc = page.evaluate("() => window.__TACTILE_CAD__.applySketchPairConstraint('Concentric')")
-                          assert rt and rt.get("converged"), f"Tangent constraint failed: {rt}"
-                          assert rc and rc.get("converged"), f"Concentric constraint failed: {rc}"
-                          print(f"[CI PLAYWRIGHT PASS] Multi-entity sketch constraints: Tangent(res={rt.get('residual')}) + Concentric(res={rc.get('residual')})")
+                          assert rt and rt.get("max_residual", 1.0) < 1e-6 and abs(rt["points"][2][1] - 19.0) < 1e-4, f"Tangent constraint failed: {rt}"
+                          assert rc and rc.get("max_residual", 1.0) < 1e-6 and abs(rc["points"][0][0] - rc["points"][1][0]) < 1e-4, f"Concentric constraint failed: {rc}"
+                          print(f"[CI PLAYWRIGHT PASS] Multi-entity sketch constraints: Tangent(y={rt['points'][2][1]:.2f}, res={rt['max_residual']}) + Concentric(res={rc['max_residual']})")
                       print(f"[CI PLAYWRIGHT PASS] {name} ({w}x{h}): source={st['meshSource']} vol={st['volume']:.1f}mm3 morph={st['morphology']}")
                       ctx.close()
                   browser.close()
