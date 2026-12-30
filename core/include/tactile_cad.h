@@ -128,6 +128,30 @@ int32_t tcad_solve_sketch_primitive(
     int32_t add_redundant_dim,
     tcad_sketch_solve_report_t* out);
 
+/* General multi-entity 2D sketch DogLeg solver (JSON in -> JSON out).
+ * Returns required byte length (excluding NUL), or 0 on error. */
+size_t tcad_solve_sketch_graph_json(
+    const char* sketch_json,
+    char* out_buf,
+    size_t out_buf_cap);
+
+/* Evaluates a .tcad project JSON into a full tessellated mesh + metrology JSON.
+ * Used directly by Android JNI and macOS native bridges (zero subprocesses). */
+size_t tcad_eval_project_json(
+    const char* tcad_json,
+    double chord_tol_mm,
+    char* out_buf,
+    size_t out_buf_cap);
+
+/* Exports a .tcad project JSON to "step", "dxf", "svg", "3mf", "stl", or "tcad-zip".
+ * Writes raw bytes into out_buf (up to out_buf_cap) and returns full byte size (0 on error). */
+size_t tcad_export_project_artifact(
+    const char* tcad_json,
+    const char* fmt,
+    double chord_tol_mm,
+    uint8_t* out_buf,
+    size_t out_buf_cap);
+
 #ifdef __cplusplus
 }
 #endif

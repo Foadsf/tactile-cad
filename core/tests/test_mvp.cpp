@@ -189,11 +189,52 @@ static void test_dxf_svg_2d_vector_export() {
     std::cout << "[PASS] 2D Vector DXF (" << dxf.size() << " B) & SVG (" << svg.size() << " B) Exporters\n";
 }
 
+static void test_tcad_zip_container_and_wave3_schema() {
+    ProjectDocument doc;
+    doc.name = "CachedZipPart";
+    FeatureNode base;
+    base.id = 1; base.type = FeatureType::BaseExtrude; base.name = "Base";
+    base.profile_pts = {{0, 0}, {50, 0}, {50, 40}, {0, 40}};
+    base.height_or_depth = 15.0;
+    doc.features.push_back(base);
+
+    FeatureNode edge_fil;
+    edge_fil.id = 2; edge_fil.type = FeatureType::CornerFillet; edge_fil.name = "Top Rim Fillet";
+    edge_fil.edge_filter_mode = "selected_edge";
+    edge_fil.selected_edge_midpoints.push_back({25.0, 0.0, 15.0});
+    edge_fil.corner_radii = {{0, 3.0}};
+    doc.features.push_back(edge_fil);
+
+    FeatureNode loft;
+    loft.id = 3; loft.type = FeatureType::Loft; loft.name = "Tapered Neck";
+    loft.wp_origin = {25.0, 20.0, 15.0};
+    loft.radius = 6.0; loft.top_scale = 0.55; loft.height_or_depth = 10.0;
+    doc.features.push_back(loft);
+
+    const auto built = build_project(doc, 0.02);
+    REQUIRE(built.manifold.valid && built.mesh_volume_mm3 > 30000.0);
+
+    const auto step = export_step_ap242_full(built.solid, doc.name);
+    const auto zip_bytes = export_tcad_zip_bytes(doc, step, "{\"cached\":true}");
+    REQUIRE(zip_bytes.size() > 500 && zip_bytes[0] == 'P' && zip_bytes[1] == 'K');
+
+    const std::string raw(reinterpret_cast<const char*>(zip_bytes.data()), zip_bytes.size());
+    const auto reopened = deserialize_project_tcad_any(raw);
+    REQUIRE(reopened.name == "CachedZipPart" && reopened.features.size() == 3);
+    REQUIRE(reopened.features[1].edge_filter_mode == "selected_edge");
+    REQUIRE(reopened.features[1].selected_edge_midpoints.size() == 1);
+    REQUIRE(reopened.features[2].type == FeatureType::Loft && std::abs(reopened.features[2].top_scale - 0.55) < 1e-6);
+    const std::string cached_step = zip_util::extract_store_zip_entry(raw, "cache/model.step");
+    REQUIRE(validate_step_ap242(cached_step).valid);
+    std::cout << "[PASS] Cached ZIP .tcad Container (" << zip_bytes.size() << " B) + Wave 3 Schema Roundtrip OK\n";
+}
+
 int main() {
     test_revolve_flange_and_step_roundtrip();
     test_multi_face_boss_pocket_sidewall_and_roundtrip();
     test_shell_hollowing_and_project_persistence_rollback();
     test_dxf_svg_2d_vector_export();
+    test_tcad_zip_container_and_wave3_schema();
     std::cout << "\nALL C++20 MVP END-TO-END TESTS PASSED.\n";
     return 0;
 }

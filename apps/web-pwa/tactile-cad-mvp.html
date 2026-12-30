@@ -396,6 +396,8 @@
   <div class="sm-row"><span>Section Cut</span><button class="sm-chip" id="btn-section">Off</button></div>
   <div class="sm-row"><span>Edge Chamfer</span><button class="sm-chip" id="btn-chamfer">Fillet</button></div>
   <div class="sm-row"><span>Add Primitive</span><div style="display:flex;gap:4px;"><button class="sm-chip" id="btn-prim-cyl">+Cyl</button><button class="sm-chip" id="btn-prim-cone">+Cone</button></div></div>
+  <div class="sm-row"><span>3D Features</span><div style="display:flex;gap:4px;"><button class="sm-chip" id="btn-feat-loft">Loft</button><button class="sm-chip" id="btn-feat-sweep">Sweep</button><button class="sm-chip" id="btn-feat-pat">Pat</button><button class="sm-chip" id="btn-feat-mirror">Mir</button></div></div>
+  <div class="sm-row"><span>Cached .tcad</span><button class="sm-chip" id="btn-save-tcad-zip">Save ZIP</button></div>
   <div class="sm-divider"></div>
   <div class="sm-row"><span>Multi-Finger Guide</span><button class="sm-chip" id="btn-menu-guide">Open</button></div>
   <div class="sm-row"><span>Interactive Tour</span><button class="sm-chip teal" id="btn-menu-tour">Replay</button></div>
@@ -1497,7 +1499,13 @@ function quatToYawPitch(q) {
 }
 
 function fireHaptic(ms = 8) {
-  try { if (navigator.vibrate) navigator.vibrate(ms); } catch {}
+  try {
+    if (window.AndroidCadBridge && window.AndroidCadBridge.haptic) {
+      window.AndroidCadBridge.haptic(ms);
+      return;
+    }
+    if (navigator.vibrate) navigator.vibrate(ms);
+  } catch {}
 }
 
 function addTouchRipple(x, y, color = "#0c7a6b") {
@@ -1599,6 +1607,15 @@ async function rebuild(fitCamera = false, tol = 0.02) {
         }
       }
     } catch (err) { if (err.name === "AbortError") return; console.error("OCCT eval error:", err); }
+  }
+  if (!built && window.AndroidCadBridge && window.AndroidCadBridge.evalProject) {
+    try {
+      const raw = window.AndroidCadBridge.evalProject(JSON.stringify(state.doc), tol);
+      if (raw && raw.startsWith("{")) {
+        built = JSON.parse(raw);
+        built.source = "android-ndk-cpp20";
+      }
+    } catch (err) { console.error("Android JNI eval error:", err); }
   }
   if (!built && state.backend.cli) {
     try {
@@ -2364,21 +2381,26 @@ function renderContextActions(morph) {
 }
 
 function commitSketchFeature(mode) {
-  if (!state.sketchShape) return showToast("Draw a circle or rectangle on the top face first");
+  if (!state.sketchShape) return showToast("Draw a circle or rectangle on the sketch plane first");
   if (state.doc.features[0]?.type === "BaseRevolve") return showToast("Switch to an extruded plate to add face features");
   pushUndo();
   const nextId = Math.max(0, ...state.doc.features.map(f => f.id)) + 1;
   const sh = state.sketchShape;
-  if (mode === "hole" && sh.kind === "circle") {
+  const isCustom = Boolean(state.sketchPlane && state.sketchPlane.custom);
+  const hostTag = isCustom ? "CustomPlane" : "CapTop";
+  const wpOrig = isCustom ? [...state.sketchPlane.origin] : [0, 0, state.meshBounds ? state.meshBounds.maxZ : 18];
+  const wpNorm = isCustom ? [...state.sketchPlane.normal] : [0, 0, 1];
+  if (mode === "hole" && sh.kind === "circle" && !isCustom) {
     state.doc.features.push({
       id: nextId, type: "ThroughHole", name: `Sketch Hole R${sh.r}`, suppressed: false,
       circle_center: [sh.cx, sh.cy], radius: sh.r,
     });
-  } else if (mode === "boss" && sh.kind === "circle") {
+  } else if (sh.kind === "circle") {
     state.doc.features.push({
-      id: nextId, type: "FaceBoss", name: `Sketch Boss R${sh.r}x6`, suppressed: false,
-      host_face_tag: "CapTop", is_circle_profile: true,
-      circle_center: [sh.cx, sh.cy], radius: sh.r, height_or_depth: 6.0,
+      id: nextId, type: mode === "boss" ? "FaceBoss" : "FacePocket",
+      name: mode === "boss" ? `Sketch Boss R${sh.r}x6` : `Sketch Pocket R${sh.r}`,
+      suppressed: false, host_face_tag: hostTag, wp_origin: wpOrig, wp_normal: wpNorm,
+      is_circle_profile: true, circle_center: [sh.cx, sh.cy], radius: sh.r, height_or_depth: 6.0,
     });
   } else {
     const pts = sh.kind === "rect"
@@ -2387,7 +2409,8 @@ function commitSketchFeature(mode) {
     state.doc.features.push({
       id: nextId, type: mode === "boss" ? "FaceBoss" : "FacePocket",
       name: mode === "boss" ? `Sketch Boss #${nextId}` : `Sketch Pocket #${nextId}`,
-      suppressed: false, host_face_tag: "CapTop", profile_pts: pts,
+      suppressed: false, host_face_tag: hostTag, wp_origin: wpOrig, wp_normal: wpNorm,
+      profile_pts: pts,
       corner_radius: sh.kind === "circle" ? Math.min(2.0, sh.r * 0.4) : 1.5,
       height_or_depth: 5.0,
     });
@@ -2399,7 +2422,7 @@ function commitSketchFeature(mode) {
   state.fsmState = CadState.IdleNavigate;
   updateHud();
   rebuild();
-  showToast(`Committed ${mode} feature #${nextId} (${state.kernelMode.toUpperCase()})`);
+  showToast(`Committed ${mode} feature #${nextId} on ${hostTag} (${state.kernelMode.toUpperCase()})`);
 }
 
 function onContextAction(id) {
@@ -2555,11 +2578,22 @@ function renderNumpad(cols, rows) {
         if (/^[0-9.\s+\-*/()]+$/.test(state.numpadExpr)) {
           try { val = Function(`"use strict"; return (${state.numpadExpr});`)(); } catch {}
         }
-        if (Number.isFinite(val) && val >= 2 && val <= 120 && state.doc.features[0]?.height_or_depth) {
-          pushUndo();
-          state.doc.features[0].height_or_depth = val;
-          rebuild(false, 0.02);
-          showToast(`Committed ${val.toFixed(2)} mm`);
+        if (Number.isFinite(val) && val >= 1 && val <= 120) {
+          if (state.editingSketchDim && state.sketchShape) {
+            if (state.sketchShape.kind === "circle") state.sketchShape.r = val;
+            else state.sketchShape.w = val;
+            state.editingSketchDim = false;
+            state.fsmState = CadState.SketchActive;
+            if (typeof runSketchDogLeg === "function") runSketchDogLeg(state.sketchShape);
+            showToast(`Solved Sketch Dimension: ${val.toFixed(2)} mm (DOF=0)`);
+            updateHud(); renderScene();
+            return;
+          } else if (state.doc.features[0]?.height_or_depth) {
+            pushUndo();
+            state.doc.features[0].height_or_depth = val;
+            rebuild(false, 0.02);
+            showToast(`Committed ${val.toFixed(2)} mm`);
+          }
         }
         state.fsmState = state.selectedPickId ? CadState.EntitySelected : CadState.IdleNavigate;
       } else state.numpadExpr += k;
@@ -2573,10 +2607,14 @@ function updateHud() {
   const morph = classifyMorphology(window.innerWidth, window.innerHeight);
   document.body.dataset.morph = morph;
   const actionCount = renderContextActions(morph);
-  // Detect live foldable hinge rectangle from Visual Viewport Segments API (Foldables / Dual-Screen)
+  // Detect live foldable hinge rectangle from Visual Viewport Segments API or Android Jetpack WindowManager
   let foldHingePx = null;
   try {
-    const segs = window.viewport?.segments;
+    if (window.AndroidCadBridge && window.AndroidCadBridge.getFoldHingeJson) {
+      const hj = JSON.parse(window.AndroidCadBridge.getFoldHingeJson() || "null");
+      if (hj && hj.w > 0 && hj.h > 0) foldHingePx = hj;
+    }
+    const segs = !foldHingePx ? window.viewport?.segments : null;
     if (segs && segs.length >= 2) {
       const a = segs[0], b = segs[1];
       if (b.left > a.right) foldHingePx = { x: a.right, y: 0, w: b.left - a.right, h: window.innerHeight };
@@ -3156,6 +3194,56 @@ function addPrimitiveBoolean(primKind = "Cylinder", boolOp = "Fuse") {
 document.getElementById("btn-chamfer").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); toggleChamferMode(); };
 document.getElementById("btn-prim-cyl").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addPrimitiveBoolean("Cylinder", "Fuse"); };
 document.getElementById("btn-prim-cone").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addPrimitiveBoolean("Cone", "Fuse"); };
+function addWave3Feature(kind) {
+  pushUndo();
+  const nextId = Math.max(0, ...state.doc.features.map(f => f.id)) + 1;
+  const c = state.meshBounds ? state.meshBounds.center : [40, 25, 18];
+  const zTop = state.meshBounds ? state.meshBounds.maxZ : 18;
+  if (kind === "Loft") {
+    state.doc.features.push({
+      id: nextId, type: "Loft", name: `Tapered Loft #${nextId}`, suppressed: false,
+      wp_origin: [c[0], c[1], zTop], radius: 8.0, top_scale: 0.55, height_or_depth: 10.0,
+    });
+  } else if (kind === "Sweep") {
+    state.doc.features.push({
+      id: nextId, type: "Sweep", name: `Pipe Sweep #${nextId}`, suppressed: false,
+      radius: 2.5, height_or_depth: 10.0,
+      sweep_path_pts: [[c[0] - 18, c[1], zTop - 0.5], [c[0] - 18, c[1], zTop + 10], [c[0] - 6, c[1], zTop + 14]],
+    });
+  } else if (kind === "CircularPattern") {
+    state.doc.features.push({
+      id: nextId, type: "CircularPattern", name: `Circ Pattern 4x #${nextId}`, suppressed: false,
+      pattern_origin: [c[0], c[1], zTop], pattern_count: 4, pattern_spacing_mm: 9.0, radius: 2.0, height_or_depth: 5.0,
+    });
+  } else if (kind === "Mirror") {
+    state.doc.features.push({
+      id: nextId, type: "Mirror", name: `Mirror Body #${nextId}`, suppressed: false,
+      pattern_origin: [0, 0, 0], pattern_axis: [1, 0, 0],
+    });
+  }
+  state.doc.rollback_count = 999;
+  rebuild();
+  showGestureEcho(`+${kind}`);
+}
+document.getElementById("btn-feat-loft").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addWave3Feature("Loft"); };
+document.getElementById("btn-feat-sweep").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addWave3Feature("Sweep"); };
+document.getElementById("btn-feat-pat").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addWave3Feature("CircularPattern"); };
+document.getElementById("btn-feat-mirror").onclick = () => { document.getElementById("studio-menu").classList.add("hud-hidden"); addWave3Feature("Mirror"); };
+document.getElementById("btn-save-tcad-zip").onclick = () => {
+  document.getElementById("studio-menu").classList.add("hud-hidden");
+  const files = [["project.json", JSON.stringify(state.doc, null, 2)]];
+  if (state.lastStep) files.push(["cache/model.step", state.lastStep]);
+  if (state.mesh) files.push(["cache/mesh.json", JSON.stringify({ volume_mm3: state.mesh.volume_mm3, surface_area_mm2: state.mesh.surface_area_mm2 })]);
+  const bytes = buildZipStore(files);
+  if (window.AndroidCadBridge && window.AndroidCadBridge.saveBase64File) {
+    let bin = ""; for (let i = 0; i < bytes.length; ++i) bin += String.fromCharCode(bytes[i]);
+    window.AndroidCadBridge.saveBase64File(`${state.doc.name}.tcad`, "application/zip", btoa(bin));
+  } else {
+    const blob = new Blob([bytes], { type: "application/zip" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `${state.doc.name}.tcad`; a.click();
+  }
+  showToast(`Saved cached ZIP .tcad (${bytes.length} B)`);
+};
 
 // Swipe-Drag Bottom-Sheet Physics (0% Hidden / 28% Peek / 60% Expand detents on inspector header)
 {
@@ -3187,13 +3275,30 @@ document.getElementById("section-slider").oninput = (e) => {
 };
 glCanvas.addEventListener("pointerdown", () => document.getElementById("studio-menu").classList.add("hud-hidden"), { capture: true });
 document.getElementById("dimension-pill").onclick = () => {
-  if (state.fsmState !== CadState.SketchActive) onContextAction("editdim");
+  if (state.fsmState === CadState.SketchActive && state.sketchShape) {
+    state.editingSketchDim = true;
+    state.numpadExpr = state.sketchShape.kind === "circle" ? state.sketchShape.r.toFixed(1) : state.sketchShape.w.toFixed(1);
+    state.fsmState = CadState.NumericEditOverlay;
+    updateHud();
+  } else if (state.fsmState !== CadState.SketchActive) {
+    state.editingSketchDim = false;
+    onContextAction("editdim");
+  }
 };
 document.getElementById("rollback-slider").oninput = (e) => {
   state.doc.rollback_count = parseInt(e.target.value, 10); rebuild();
 };
 
 function triggerDownload(filename, blob) {
+  if (window.AndroidCadBridge && window.AndroidCadBridge.saveBase64File) {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const b64 = String(reader.result || "").split(",")[1] || "";
+      window.AndroidCadBridge.saveBase64File(filename, blob.type || "application/octet-stream", b64);
+    };
+    reader.readAsDataURL(blob);
+    return;
+  }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
@@ -3356,6 +3461,14 @@ window.__TACTILE_CAD__ = {
     return 0;
   },
   toggleChamfer: async () => { const c = toggleChamferMode(); await rebuild(); return { chamfer: c, state: window.__TACTILE_CAD__.getState() }; },
+  addWave3Feature: async (kind) => { addWave3Feature(kind); await rebuild(); return window.__TACTILE_CAD__.getState(); },
+  solveSketchGraph: async (graph) => {
+    if (window.AndroidCadBridge && window.AndroidCadBridge.solveSketchGraph) {
+      return JSON.parse(window.AndroidCadBridge.solveSketchGraph(JSON.stringify(graph)));
+    }
+    const r = await fetch("/api/solve-sketch-graph", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(graph) });
+    return (await r.json()).report;
+  },
   addPrimitive: async (k = "Cone", op = "Fuse") => { addPrimitiveBoolean(k, op); await rebuild(); return window.__TACTILE_CAD__.getState(); },
   enterSketch: () => onContextAction("sketch"),
   openRadialAtCenter: () => {

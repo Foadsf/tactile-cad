@@ -111,6 +111,32 @@ int main(int argc, char** argv) {
                   << rep.volume_mm3 << " mm^3, over-radius clamped to R=" << orep.applied_fillet_mm << " mm)\n";
     }
 
+    // 4b. Wave 3 Features: Selective Single Horizontal Edge Fillet + Loft + Sweep + CircularPattern + Mirror
+    {
+        const char* wave3_tcad = R"JSON({
+          "name": "Wave3FullFeatureSuite",
+          "features": [
+            {"id": 1, "type": "BaseExtrude", "profile_pts": [[0,0],[60,0],[60,40],[0,40]], "height_or_depth": 14.0},
+            {"id": 2, "type": "CornerFillet", "as_chamfer": false, "edge_filter_mode": "selected_edge",
+             "selected_edge_midpoints": [[30.0, 0.0, 14.0]], "corner_radii": [[0, 3.0]]},
+            {"id": 3, "type": "Loft", "wp_origin": [30.0, 20.0, 14.0], "radius": 8.0, "top_scale": 0.55, "height_or_depth": 10.0},
+            {"id": 4, "type": "Sweep", "radius": 2.5, "sweep_path_pts": [[12.0, 20.0, 13.5], [12.0, 20.0, 24.0], [20.0, 20.0, 28.0]]},
+            {"id": 5, "type": "CircularPattern", "pattern_origin": [48.0, 20.0, 14.0], "pattern_count": 4, "pattern_spacing_mm": 6.5, "radius": 1.8, "height_or_depth": 4.0},
+            {"id": 6, "type": "Mirror", "pattern_origin": [0.0, 0.0, 0.0], "pattern_axis": [1.0, 0.0, 0.0]}
+          ]
+        })JSON";
+        tcad_occt_report_t w3{};
+        tcad_occt_mesh_t w3m{};
+        REQUIRE(tcad_occt_eval_project(wave3_tcad, 0.08, nullptr, &w3, &w3m) == 0);
+        REQUIRE(w3.valid == 1 && w3.shape_valid_analyzer == 1 && w3.solid_count == 1);
+        // Base block = 60*40*14 = 33600 mm^3; mirrored across X=0 doubles it to > 67000 mm^3!
+        REQUIRE(w3.volume_mm3 > 68000.0 && w3.volume_mm3 < 85000.0);
+        REQUIRE(w3m.vertex_count > 400 && w3m.triangle_count > 400);
+        tcad_occt_mesh_free(&w3m);
+        std::cout << "[PASS] OCCT 7.9.2 Wave 3 Suite (Selective Horizontal Edge Fillet + Loft + Sweep + CircularPattern + Mirror, vol="
+                  << w3.volume_mm3 << " mm^3, faces=" << w3.face_count << ")\n";
+    }
+
     // 5. Optional Independent Cross-Oracle: Import external STEP files produced by pure C++20 core!
     for (int i = 1; i < argc; ++i) {
         tcad_occt_report_t ext{};

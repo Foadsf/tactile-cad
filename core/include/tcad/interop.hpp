@@ -521,6 +521,52 @@ inline std::vector<std::uint8_t> build_store_zip(const std::vector<std::pair<std
     return out;
 }
 
+inline std::uint16_t read_u16(const std::uint8_t* p) {
+    return static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8u);
+}
+
+inline std::uint32_t read_u32(const std::uint8_t* p) {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8u) |
+           (static_cast<std::uint32_t>(p[2]) << 16u) |
+           (static_cast<std::uint32_t>(p[3]) << 24u);
+}
+
+inline bool is_zip_header(const std::string& raw) {
+    return raw.size() >= 4 &&
+           static_cast<std::uint8_t>(raw[0]) == 0x50u &&
+           static_cast<std::uint8_t>(raw[1]) == 0x4Bu &&
+           static_cast<std::uint8_t>(raw[2]) == 0x03u &&
+           static_cast<std::uint8_t>(raw[3]) == 0x04u;
+}
+
+inline std::string extract_store_zip_entry(const std::string& raw, const std::string& target_name) {
+    const auto* data = reinterpret_cast<const std::uint8_t*>(raw.data());
+    const std::size_t n = raw.size();
+    std::size_t off = 0;
+    while (off + 30 <= n) {
+        const std::uint32_t sig = read_u32(data + off);
+        if (sig != 0x04034B50u) break;
+        const std::uint16_t method = read_u16(data + off + 8);
+        const std::uint32_t crc_expected = read_u32(data + off + 14);
+        const std::uint32_t comp_sz = read_u32(data + off + 18);
+        const std::uint16_t name_len = read_u16(data + off + 26);
+        const std::uint16_t extra_len = read_u16(data + off + 28);
+        const std::size_t name_off = off + 30;
+        const std::size_t data_off = name_off + name_len + extra_len;
+        if (data_off + comp_sz > n) throw std::runtime_error("Truncated ZIP entry");
+        const std::string ename(raw.data() + name_off, name_len);
+        if (ename == target_name) {
+            if (method != 0) throw std::runtime_error("Only STORE ZIP entries supported in core");
+            const std::uint32_t crc_got = crc32_ieee(data + data_off, comp_sz);
+            if (crc_got != crc_expected) throw std::runtime_error("ZIP CRC-32 mismatch for " + target_name);
+            return std::string(raw.data() + data_off, comp_sz);
+        }
+        off = data_off + comp_sz;
+    }
+    throw std::runtime_error("ZIP entry not found: " + target_name);
+}
+
 } // namespace zip_util
 
 inline std::vector<std::uint8_t> export_3mf_bytes(const TessellatedBody& mesh, const std::string& part_name) {

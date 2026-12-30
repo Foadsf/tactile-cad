@@ -23,13 +23,17 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepGProp_Face.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -37,7 +41,9 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <GC_MakeCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <gp_Trsf.hxx>
 #include <Interface_Static.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_Reader.hxx>
@@ -665,7 +671,16 @@ int32_t tcad_occt_eval_project(
                     req_r = fv.at("radius").num();
                 }
                 const bool as_chamfer = fv.has("as_chamfer") && fv.at("as_chamfer").boolean();
-                const double max_safe = std::max(0.5, 0.42 * base_min_span);
+                const std::string edge_mode = fv.has("edge_filter_mode") ? fv.at("edge_filter_mode").str() : "all_vertical";
+                std::vector<gp_Pnt> sel_mids;
+                if (fv.has("selected_edge_midpoints") && fv.at("selected_edge_midpoints").is_arr()) {
+                    for (const auto& mv : fv.at("selected_edge_midpoints").arr()) {
+                        if (mv.is_arr() && mv.arr().size() >= 3) {
+                            sel_mids.emplace_back(mv.arr()[0].num(), mv.arr()[1].num(), mv.arr()[2].num());
+                        }
+                    }
+                }
+                const double max_safe = std::max(0.5, (edge_mode == "all_vertical" ? 0.42 * base_min_span : 0.35 * std::min(base_min_span, base_h)));
                 double eff_r = req_r;
                 if (eff_r > max_safe) {
                     eff_r = max_safe;
@@ -673,43 +688,63 @@ int32_t tcad_occt_eval_project(
                 }
                 applied_fillet = eff_r;
                 if (eff_r > 0.1) {
-                    if (as_chamfer) {
-                        TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
-                        TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edge_faces);
-                        BRepFilletAPI_MakeChamfer ch(body);
-                        int added = 0;
-                        for (int eidx = 1; eidx <= edge_faces.Extent(); ++eidx) {
-                            const TopoDS_Edge e = TopoDS::Edge(edge_faces.FindKey(eidx));
+                    TopTools_IndexedMapOfShape all_edges;
+                    TopExp::MapShapes(body, TopAbs_EDGE, all_edges);
+                    std::vector<TopoDS_Edge> target_edges;
+                    if (edge_mode == "selected_edge" && !sel_mids.empty()) {
+                        for (const auto& qpt : sel_mids) {
+                            double best_d2 = 1e18;
+                            int best_idx = -1;
+                            for (int eidx = 1; eidx <= all_edges.Extent(); ++eidx) {
+                                const TopoDS_Edge e = TopoDS::Edge(all_edges(eidx));
+                                if (BRep_Tool::Degenerated(e)) continue;
+                                BRepAdaptor_Curve crv(e);
+                                const double umid = 0.5 * (crv.FirstParameter() + crv.LastParameter());
+                                const gp_Pnt mid = crv.Value(umid);
+                                const double d2 = mid.SquareDistance(qpt);
+                                if (d2 < best_d2) { best_d2 = d2; best_idx = eidx; }
+                            }
+                            if (best_idx > 0 && best_d2 < 400.0) {
+                                target_edges.push_back(TopoDS::Edge(all_edges(best_idx)));
+                            }
+                        }
+                    } else if (edge_mode == "top_rim") {
+                        Bnd_Box bb; BRepBndLib::Add(body, bb);
+                        double bx0, by0, bz0, bx1, by1, bz1; bb.Get(bx0, by0, bz0, bx1, by1, bz1);
+                        for (int eidx = 1; eidx <= all_edges.Extent(); ++eidx) {
+                            const TopoDS_Edge e = TopoDS::Edge(all_edges(eidx));
+                            if (BRep_Tool::Degenerated(e)) continue;
+                            BRepAdaptor_Curve crv(e);
+                            const gp_Pnt p1 = crv.Value(crv.FirstParameter());
+                            const gp_Pnt p2 = crv.Value(crv.LastParameter());
+                            const gp_Pnt pm = crv.Value(0.5 * (crv.FirstParameter() + crv.LastParameter()));
+                            if (std::abs(p1.Z() - bz1) < 1e-3 && std::abs(p2.Z() - bz1) < 1e-3 && std::abs(pm.Z() - bz1) < 1e-3) {
+                                target_edges.push_back(e);
+                            }
+                        }
+                    } else {
+                        for (int eidx = 1; eidx <= all_edges.Extent(); ++eidx) {
+                            const TopoDS_Edge e = TopoDS::Edge(all_edges(eidx));
                             TopoDS_Vertex v1, v2;
                             TopExp::Vertices(e, v1, v2);
                             const gp_Pnt p1 = BRep_Tool::Pnt(v1), p2 = BRep_Tool::Pnt(v2);
                             const bool is_vert = std::abs(p1.X() - p2.X()) < 1e-5 &&
                                                  std::abs(p1.Y() - p2.Y()) < 1e-5 &&
                                                  std::abs(p1.Z() - p2.Z()) > 1e-3;
-                            if (is_vert && !edge_faces(eidx).IsEmpty()) {
-                                ch.Add(eff_r, e);
-                                ++added;
-                            }
+                            if (is_vert) target_edges.push_back(e);
                         }
-                        if (added > 0) {
+                    }
+
+                    if (!target_edges.empty()) {
+                        if (as_chamfer) {
+                            BRepFilletAPI_MakeChamfer ch(body);
+                            for (const auto& e : target_edges) ch.Add(eff_r, e);
                             ch.Build();
                             if (ch.IsDone()) body = ch.Shape();
                             else fillet_clamped = 1;
-                        }
-                    } else {
-                        BRepFilletAPI_MakeFillet fil(body);
-                        int added = 0;
-                        for (TopExp_Explorer exp(body, TopAbs_EDGE); exp.More(); exp.Next()) {
-                            const TopoDS_Edge e = TopoDS::Edge(exp.Current());
-                            TopoDS_Vertex v1, v2;
-                            TopExp::Vertices(e, v1, v2);
-                            const gp_Pnt p1 = BRep_Tool::Pnt(v1), p2 = BRep_Tool::Pnt(v2);
-                            const bool is_vert = std::abs(p1.X() - p2.X()) < 1e-5 &&
-                                                 std::abs(p1.Y() - p2.Y()) < 1e-5 &&
-                                                 std::abs(p1.Z() - p2.Z()) > 1e-3;
-                            if (is_vert) { fil.Add(eff_r, e); ++added; }
-                        }
-                        if (added > 0) {
+                        } else {
+                            BRepFilletAPI_MakeFillet fil(body);
+                            for (const auto& e : target_edges) fil.Add(eff_r, e);
                             fil.Build();
                             if (fil.IsDone()) body = fil.Shape();
                             else fillet_clamped = 1;
@@ -842,6 +877,130 @@ int32_t tcad_occt_eval_project(
                 } else {
                     BRepAlgoAPI_Fuse op(body, prim); op.Build(); if (op.IsDone()) body = op.Shape();
                 }
+            } else if (type == "Loft") {
+                const double h = fv.has("height_or_depth") ? fv.at("height_or_depth").num() : 14.0;
+                const double tscale = fv.has("top_scale") ? std::clamp(fv.at("top_scale").num(), 0.15, 2.5) : 0.6;
+                double ox = 40.0, oy = 25.0, oz = has_body ? base_h - 0.5 : 0.0;
+                if (fv.has("wp_origin") && fv.at("wp_origin").is_arr() && fv.at("wp_origin").arr().size() >= 3) {
+                    ox = fv.at("wp_origin").arr()[0].num();
+                    oy = fv.at("wp_origin").arr()[1].num();
+                    oz = fv.at("wp_origin").arr()[2].num();
+                    if (has_body && oz > 0.2) oz -= 0.5;
+                }
+                auto pts_bot = read_pts(fv);
+                if (pts_bot.size() < 3) {
+                    const double r = fv.has("radius") ? std::max(2.0, fv.at("radius").num()) : 9.0;
+                    pts_bot = {{ox - r, oy - r}, {ox + r, oy - r}, {ox + r, oy + r}, {ox - r, oy + r}};
+                }
+                std::vector<std::pair<double, double>> pts_top;
+                if (fv.has("profile_pts_top") && fv.at("profile_pts_top").is_arr() && fv.at("profile_pts_top").arr().size() >= 3) {
+                    for (const auto& pv : fv.at("profile_pts_top").arr()) {
+                        if (pv.is_arr() && pv.arr().size() >= 2)
+                            pts_top.emplace_back(pv.arr()[0].num(), pv.arr()[1].num());
+                    }
+                } else {
+                    double cx = 0.0, cy = 0.0;
+                    for (const auto& [x, y] : pts_bot) { cx += x; cy += y; }
+                    cx /= pts_bot.size(); cy /= pts_bot.size();
+                    for (const auto& [x, y] : pts_bot) {
+                        pts_top.emplace_back(cx + (x - cx) * tscale, cy + (y - cy) * tscale);
+                    }
+                }
+                BRepBuilderAPI_MakePolygon wb, wt;
+                for (const auto& [x, y] : pts_bot) wb.Add(gp_Pnt(x, y, oz));
+                wb.Close();
+                for (const auto& [x, y] : pts_top) wt.Add(gp_Pnt(x, y, oz + h + (has_body ? 0.5 : 0.0)));
+                wt.Close();
+                BRepOffsetAPI_ThruSections loft(Standard_True, Standard_True);
+                loft.AddWire(wb.Wire());
+                loft.AddWire(wt.Wire());
+                loft.Build();
+                if (loft.IsDone()) {
+                    TopoDS_Shape lshape = loft.Shape();
+                    if (!has_body) { body = lshape; has_body = true; }
+                    else { BRepAlgoAPI_Fuse fop(body, lshape); fop.Build(); if (fop.IsDone()) body = fop.Shape(); }
+                }
+            } else if (type == "Sweep") {
+                const double r = fv.has("radius") ? std::max(0.8, fv.at("radius").num()) : 3.0;
+                std::vector<gp_Pnt> path;
+                if (fv.has("sweep_path_pts") && fv.at("sweep_path_pts").is_arr()) {
+                    for (const auto& pv : fv.at("sweep_path_pts").arr()) {
+                        if (pv.is_arr() && pv.arr().size() >= 3)
+                            path.emplace_back(pv.arr()[0].num(), pv.arr()[1].num(), pv.arr()[2].num());
+                    }
+                }
+                if (path.size() < 2) {
+                    const double z0 = has_body ? base_h - 0.5 : 0.0;
+                    path = {gp_Pnt(20.0, 25.0, z0), gp_Pnt(20.0, 25.0, z0 + 10.0), gp_Pnt(34.0, 25.0, z0 + 16.0)};
+                }
+                BRepBuilderAPI_MakePolygon spine;
+                for (const auto& p : path) spine.Add(p);
+                gp_Vec tangent(path[0], path[1]);
+                if (tangent.Magnitude() > 1e-6) {
+                    gp_Ax2 sec_ax(path[0], gp_Dir(tangent));
+                    Handle(Geom_Circle) circ = GC_MakeCircle(sec_ax, r).Value();
+                    TopoDS_Wire sec_w = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire();
+                    TopoDS_Face sec_f = BRepBuilderAPI_MakeFace(sec_w, Standard_True).Face();
+                    BRepOffsetAPI_MakePipe pipe(spine.Wire(), sec_f);
+                    pipe.Build();
+                    if (pipe.IsDone()) {
+                        TopoDS_Shape pshape = pipe.Shape();
+                        if (!has_body) { body = pshape; has_body = true; }
+                        else { BRepAlgoAPI_Fuse fop(body, pshape); fop.Build(); if (fop.IsDone()) body = fop.Shape(); }
+                    }
+                }
+            } else if ((type == "LinearPattern" || type == "CircularPattern") && has_body) {
+                const uint32_t cnt = fv.has("pattern_count") ? static_cast<uint32_t>(std::clamp(fv.at("pattern_count").num(), 2.0, 12.0)) : 3u;
+                const double spacing = fv.has("pattern_spacing_mm") ? fv.at("pattern_spacing_mm").num() : 20.0;
+                const double r = fv.has("radius") ? std::max(1.2, fv.at("radius").num()) : 3.0;
+                const double h = fv.has("height_or_depth") ? std::max(1.5, fv.at("height_or_depth").num()) : 6.0;
+                gp_Pnt org(40.0, 25.0, base_h - 0.5);
+                if (fv.has("pattern_origin") && fv.at("pattern_origin").is_arr() && fv.at("pattern_origin").arr().size() >= 3) {
+                    const auto& a = fv.at("pattern_origin").arr();
+                    org = gp_Pnt(a[0].num(), a[1].num(), a[2].num() > 0.2 ? a[2].num() - 0.5 : base_h - 0.5);
+                }
+                gp_Vec ax(1.0, 0.0, 0.0);
+                if (fv.has("pattern_axis") && fv.at("pattern_axis").is_arr() && fv.at("pattern_axis").arr().size() >= 3) {
+                    const auto& a = fv.at("pattern_axis").arr();
+                    ax = gp_Vec(a[0].num(), a[1].num(), a[2].num());
+                }
+                if (ax.Magnitude() < 1e-6) ax = gp_Vec(0.0, 0.0, 1.0);
+                ax.Normalize();
+                if (type == "LinearPattern") {
+                    TopoDS_Shape seed = BRepPrimAPI_MakeCylinder(gp_Ax2(org, gp_Dir(0, 0, 1)), r, h + 0.5).Shape();
+                    for (uint32_t k = 0; k < cnt; ++k) {
+                        gp_Trsf tr; tr.SetTranslation(ax * (spacing * static_cast<double>(k)));
+                        TopoDS_Shape inst = BRepBuilderAPI_Transform(seed, tr, Standard_True).Shape();
+                        BRepAlgoAPI_Fuse fop(body, inst); fop.Build(); if (fop.IsDone()) body = fop.Shape();
+                    }
+                } else {
+                    const double orbit = std::max(5.0, spacing);
+                    TopoDS_Shape seed = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(org.X() + orbit, org.Y(), org.Z()), gp_Dir(0, 0, 1)), r, h + 0.5).Shape();
+                    const gp_Ax1 rot_ax(org, gp_Dir(0.0, 0.0, 1.0));
+                    for (uint32_t k = 0; k < cnt; ++k) {
+                        gp_Trsf tr; tr.SetRotation(rot_ax, (2.0 * M_PI * static_cast<double>(k)) / static_cast<double>(cnt));
+                        TopoDS_Shape inst = BRepBuilderAPI_Transform(seed, tr, Standard_True).Shape();
+                        BRepAlgoAPI_Fuse fop(body, inst); fop.Build(); if (fop.IsDone()) body = fop.Shape();
+                    }
+                }
+            } else if (type == "Mirror" && has_body) {
+                gp_Pnt org(0.0, 0.0, 0.0);
+                if (fv.has("pattern_origin") && fv.at("pattern_origin").is_arr() && fv.at("pattern_origin").arr().size() >= 3) {
+                    const auto& a = fv.at("pattern_origin").arr();
+                    org = gp_Pnt(a[0].num(), a[1].num(), a[2].num());
+                }
+                gp_Vec nrm(1.0, 0.0, 0.0);
+                if (fv.has("pattern_axis") && fv.at("pattern_axis").is_arr() && fv.at("pattern_axis").arr().size() >= 3) {
+                    const auto& a = fv.at("pattern_axis").arr();
+                    nrm = gp_Vec(a[0].num(), a[1].num(), a[2].num());
+                }
+                if (nrm.Magnitude() < 1e-6) nrm = gp_Vec(1.0, 0.0, 0.0);
+                gp_Trsf tr;
+                tr.SetMirror(gp_Ax2(org, gp_Dir(nrm)));
+                TopoDS_Shape mirrored = BRepBuilderAPI_Transform(body, tr, Standard_True).Shape();
+                BRepAlgoAPI_Fuse fop(body, mirrored);
+                fop.Build();
+                if (fop.IsDone()) body = fop.Shape();
             }
         }
 

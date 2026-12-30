@@ -1,9 +1,14 @@
 #include "tactile_cad.h"
 #include "tcad/brep.hpp"
 #include "tcad/doc.hpp"
+#include "tcad/interop.hpp"
 #include "tcad/layout.hpp"
+#include "tcad/project_io.hpp"
 #include "tcad/touch.hpp"
 #include <cstring>
+#include <iomanip>
+#include <map>
+#include <sstream>
 
 struct tcad_doc {
     tcad::DocumentEngine engine;
@@ -236,6 +241,227 @@ int32_t tcad_solve_sketch_primitive(
         }
     } catch (...) {
         return -2;
+    }
+}
+
+size_t tcad_solve_sketch_graph_json(
+    const char* sketch_json,
+    char* out_buf,
+    size_t out_buf_cap)
+{
+    if (!sketch_json || sketch_json[0] == '\0') return 0;
+    try {
+        const std::string input(sketch_json);
+        tcad::JsonParser parser(input);
+        const tcad::JsonVal root = parser.parse();
+        tcad::Sketch2D sk;
+        if (root.has("points") && root.at("points").is_arr()) {
+            for (const auto& pv : root.at("points").as_arr()) {
+                const auto& a = pv.as_arr();
+                sk.add_point(a[0].as_num(), a[1].as_num());
+            }
+        }
+        if (root.has("circles") && root.at("circles").is_arr()) {
+            for (const auto& cv : root.at("circles").as_arr()) {
+                const auto center = static_cast<tcad::PointId>(cv.at("center").as_num());
+                const double r = cv.at("radius").as_num();
+                sk.add_circle(center, r);
+            }
+        }
+        if (root.has("constraints") && root.at("constraints").is_arr()) {
+            for (const auto& cv : root.at("constraints").as_arr()) {
+                const std::string kind = cv.at("kind").as_str();
+                auto p = [&](const char* k) -> tcad::PointId {
+                    return cv.has(k) ? static_cast<tcad::PointId>(cv.at(k).as_num()) : 0u;
+                };
+                auto c = [&](const char* k) -> tcad::CircleId {
+                    return cv.has(k) ? static_cast<tcad::CircleId>(cv.at(k).as_num()) : 0u;
+                };
+                auto v = [&](const char* k) -> double {
+                    return cv.has(k) ? cv.at(k).as_num() : 0.0;
+                };
+                if (kind == "Fixed") sk.add_constraint(tcad::Constraint2D::fixed(p("p0"), v("x"), v("y")));
+                else if (kind == "Coincident") sk.add_constraint(tcad::Constraint2D::coincident(p("p0"), p("p1")));
+                else if (kind == "Horizontal") sk.add_constraint(tcad::Constraint2D::horizontal(p("p0"), p("p1")));
+                else if (kind == "Vertical") sk.add_constraint(tcad::Constraint2D::vertical(p("p0"), p("p1")));
+                else if (kind == "Distance") sk.add_constraint(tcad::Constraint2D::distance(p("p0"), p("p1"), v("value")));
+                else if (kind == "PointOnLine") sk.add_constraint(tcad::Constraint2D::point_on_line(p("p0"), p("p1"), p("p2")));
+                else if (kind == "PointOnCircle") sk.add_constraint(tcad::Constraint2D::point_on_circle(p("p0"), c("c0")));
+                else if (kind == "Radius") sk.add_constraint(tcad::Constraint2D::radius(c("c0"), v("value")));
+                else if (kind == "Concentric") sk.add_constraint(tcad::Constraint2D::concentric(c("c0"), c("c1")));
+                else if (kind == "Parallel") sk.add_constraint(tcad::Constraint2D::parallel(p("p0"), p("p1"), p("p2"), p("p3")));
+                else if (kind == "Perpendicular") sk.add_constraint(tcad::Constraint2D::perpendicular(p("p0"), p("p1"), p("p2"), p("p3")));
+                else if (kind == "EqualLength") sk.add_constraint(tcad::Constraint2D::equal_length(p("p0"), p("p1"), p("p2"), p("p3")));
+                else if (kind == "TangentLineCircle") sk.add_constraint(tcad::Constraint2D::tangent_line_circle(p("p0"), p("p1"), c("c0")));
+                else if (kind == "Midpoint") sk.add_constraint(tcad::Constraint2D::midpoint(p("p0"), p("p1"), p("p2")));
+                else if (kind == "SymmetricLine") sk.add_constraint(tcad::Constraint2D::symmetric_line(p("p0"), p("p1"), p("p2"), p("p3")));
+                else if (kind == "Angle") sk.add_constraint(tcad::Constraint2D::angle(p("p0"), p("p1"), p("p2"), p("p3"), v("value")));
+            }
+        }
+        const auto rep = sk.solve(80);
+        static const char* kNames[] = {"FullyConstrained", "UnderConstrained", "OverConstrained", "Unsolvable"};
+        static const char* kColors[] = {"#0c7a6b", "#2563eb", "#dc2626", "#dc2626"};
+        const int si = static_cast<int>(rep.status) <= 3 ? static_cast<int>(rep.status) : 3;
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(6);
+        os << "{\"status\":\"" << kNames[si] << "\","
+           << "\"status_code\":" << si << ","
+           << "\"color\":\"" << kColors[si] << "\","
+           << "\"dof\":" << rep.dof << ","
+           << "\"rank\":" << rep.rank << ","
+           << "\"iterations\":" << rep.iterations << ","
+           << "\"redundant_count\":" << rep.redundant_count << ","
+           << "\"max_residual\":" << rep.max_residual << ","
+           << "\"points\":[";
+        for (std::size_t i = 0; i < sk.points.size(); ++i) {
+            if (i) os << ",";
+            os << "[" << sk.points[i].x << "," << sk.points[i].y << "]";
+        }
+        os << "],\"circles\":[";
+        for (std::size_t i = 0; i < sk.circles.size(); ++i) {
+            if (i) os << ",";
+            os << "{\"center\":" << sk.circles[i].center << ",\"radius\":" << sk.circles[i].radius << "}";
+        }
+        os << "]}";
+        const std::string res = os.str();
+        if (out_buf && out_buf_cap > 0) {
+            const size_t n = std::min(res.size(), out_buf_cap - 1);
+            std::memcpy(out_buf, res.data(), n);
+            out_buf[n] = '\0';
+        }
+        return res.size();
+    } catch (...) {
+        return 0;
+    }
+}
+
+size_t tcad_eval_project_json(
+    const char* tcad_json,
+    double chord_tol_mm,
+    char* out_buf,
+    size_t out_buf_cap)
+{
+    if (!tcad_json || tcad_json[0] == '\0') return 0;
+    try {
+        const auto doc = tcad::deserialize_project_tcad_any(std::string(tcad_json));
+        const auto built = tcad::build_project(doc, chord_tol_mm > 1e-4 ? chord_tol_mm : 0.04);
+        struct FaceAcc { double sx{0}, sy{0}, sz{0}, nx{0}, ny{0}, nz{0}; std::size_t n{0}; };
+        std::map<std::uint32_t, FaceAcc> faces_acc;
+        for (const auto& v : built.mesh.vertices) {
+            if ((v.pick_id >> 28u) != 4u) continue;
+            auto& a = faces_acc[v.pick_id];
+            a.sx += v.position[0]; a.sy += v.position[1]; a.sz += v.position[2];
+            a.nx += v.normal[0];   a.ny += v.normal[1];   a.nz += v.normal[2];
+            a.n++;
+        }
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(4);
+        os << "{\"name\":\"" << doc.name << "\","
+           << "\"active_features\":" << built.active_feature_count << ","
+           << "\"manifold_valid\":" << (built.manifold.valid ? "true" : "false") << ","
+           << "\"vertices_topo\":" << built.manifold.vertices << ","
+           << "\"edges_topo\":" << built.manifold.edges << ","
+           << "\"faces_topo\":" << built.manifold.faces << ","
+           << "\"genus\":" << built.manifold.genus << ","
+           << "\"volume_mm3\":" << built.mesh_volume_mm3 << ","
+           << "\"surface_area_mm2\":" << built.mesh_surface_area_mm2 << ","
+           << "\"positions\":[";
+        for (std::size_t i = 0; i < built.mesh.vertices.size(); ++i) {
+            if (i) os << ",";
+            const auto& v = built.mesh.vertices[i];
+            os << v.position[0] << "," << v.position[1] << "," << v.position[2];
+        }
+        os << "],\"normals\":[";
+        for (std::size_t i = 0; i < built.mesh.vertices.size(); ++i) {
+            if (i) os << ",";
+            const auto& v = built.mesh.vertices[i];
+            os << v.normal[0] << "," << v.normal[1] << "," << v.normal[2];
+        }
+        os << "],\"pick_ids\":[";
+        for (std::size_t i = 0; i < built.mesh.vertices.size(); ++i) {
+            if (i) os << ",";
+            os << built.mesh.vertices[i].pick_id;
+        }
+        os << "],\"indices\":[";
+        for (std::size_t i = 0; i < built.mesh.triangle_indices.size(); ++i) {
+            if (i) os << ",";
+            os << built.mesh.triangle_indices[i];
+        }
+        os << "],\"edge_positions\":[";
+        for (std::size_t i = 0; i < built.mesh.edge_line_vertices.size(); ++i) {
+            if (i) os << ",";
+            const auto& e = built.mesh.edge_line_vertices[i];
+            os << e.position[0] << "," << e.position[1] << "," << e.position[2];
+        }
+        os << "],\"edge_pick_ids\":[";
+        for (std::size_t i = 0; i < built.mesh.edge_line_vertices.size(); ++i) {
+            if (i) os << ",";
+            const std::uint32_t eid = built.mesh.edge_line_vertices[i].pick_id;
+            os << (eid != 0u ? eid : tcad::pack_pick_id(tcad::TopoKind::Edge, static_cast<std::uint32_t>((i / 2) + 1)));
+        }
+        os << "],\"face_planes\":[";
+        bool first_f = true;
+        for (const auto& [pid, a] : faces_acc) {
+            if (a.n == 0) continue;
+            const tcad::Vec3 nrm = tcad::Vec3{a.nx, a.ny, a.nz}.norm();
+            if (!first_f) os << ",";
+            first_f = false;
+            os << "{\"pick_id\":" << pid
+               << ",\"centroid\":[" << (a.sx / a.n) << "," << (a.sy / a.n) << "," << (a.sz / a.n) << "]"
+               << ",\"normal\":[" << nrm.x << "," << nrm.y << "," << nrm.z << "]}";
+        }
+        os << "]}";
+        const std::string res = os.str();
+        if (out_buf && out_buf_cap > 0) {
+            const size_t n = std::min(res.size(), out_buf_cap - 1);
+            std::memcpy(out_buf, res.data(), n);
+            out_buf[n] = '\0';
+        }
+        return res.size();
+    } catch (...) {
+        return 0;
+    }
+}
+
+size_t tcad_export_project_artifact(
+    const char* tcad_json,
+    const char* fmt,
+    double chord_tol_mm,
+    uint8_t* out_buf,
+    size_t out_buf_cap)
+{
+    if (!tcad_json || !fmt) return 0;
+    try {
+        const auto doc = tcad::deserialize_project_tcad_any(std::string(tcad_json));
+        const auto built = tcad::build_project(doc, chord_tol_mm > 1e-4 ? chord_tol_mm : 0.04);
+        const std::string f(fmt);
+        std::vector<uint8_t> bytes;
+        if (f == "step") {
+            const std::string s = tcad::export_step_ap242_full(built.solid, doc.name);
+            bytes.assign(s.begin(), s.end());
+        } else if (f == "dxf") {
+            const std::string s = tcad::export_dxf_2d(built.mesh, doc.name);
+            bytes.assign(s.begin(), s.end());
+        } else if (f == "svg") {
+            const std::string s = tcad::export_svg_2d(built.mesh, doc.name);
+            bytes.assign(s.begin(), s.end());
+        } else if (f == "3mf") {
+            bytes = tcad::export_3mf_bytes(built.mesh, doc.name);
+        } else if (f == "stl") {
+            bytes = tcad::export_stl_binary(built.mesh, "TactileCAD " + doc.name);
+        } else if (f == "tcad-zip") {
+            const std::string step = tcad::export_step_ap242_full(built.solid, doc.name);
+            bytes = tcad::export_tcad_zip_bytes(doc, step, "");
+        } else {
+            return 0;
+        }
+        if (out_buf && out_buf_cap > 0) {
+            const size_t n = std::min(bytes.size(), out_buf_cap);
+            std::memcpy(out_buf, bytes.data(), n);
+        }
+        return bytes.size();
+    } catch (...) {
+        return 0;
     }
 }
 

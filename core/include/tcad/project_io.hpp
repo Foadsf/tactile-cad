@@ -132,6 +132,11 @@ enum class FeatureType {
     Shell,
     PlaneClip3D,
     PrimitiveBoolean,
+    Loft,
+    Sweep,
+    LinearPattern,
+    CircularPattern,
+    Mirror,
 };
 
 struct FeatureNode {
@@ -140,12 +145,13 @@ struct FeatureNode {
     std::string name{"Feature"};
     bool suppressed{false};
 
-    // Workplane (for BaseExtrude / BaseRevolve)
+    // Workplane (for BaseExtrude / BaseRevolve / CustomPlane)
     Vec3 wp_origin{0.0, 0.0, 0.0};
     Vec3 wp_normal{0.0, 0.0, 1.0};
 
     // Profile polygon (2D xy for extrude/boss/pocket, or (r,z) for revolve)
     std::vector<Vec2> profile_pts;
+    std::vector<Vec2> profile_pts_top; // Optional upper section for Loft
     bool is_circle_profile{false};
     Vec2 circle_center{0.0, 0.0};
     double radius{5.0};
@@ -157,7 +163,19 @@ struct FeatureNode {
     bool as_chamfer{false};
     std::vector<std::pair<std::size_t, double>> corner_radii;
 
-    // Target host face selector (for FaceBoss / FacePocket: "CapTop", "CapBottom", "SidePlane:0", "PocketFloor:N", "BossCap:N")
+    // Selective 3D edge fillet/chamfer ("all_vertical" | "top_rim" | "selected_edge")
+    std::string edge_filter_mode{"all_vertical"};
+    std::vector<Vec3> selected_edge_midpoints;
+
+    // Loft / Sweep / Pattern / Mirror parameters
+    double top_scale{0.65};
+    std::vector<Vec3> sweep_path_pts;
+    std::uint32_t pattern_count{3};
+    double pattern_spacing_mm{24.0};
+    Vec3 pattern_axis{1.0, 0.0, 0.0};
+    Vec3 pattern_origin{0.0, 0.0, 0.0};
+
+    // Target host face selector (for FaceBoss / FacePocket: "CapTop", "CapBottom", "SidePlane:0", "PocketFloor:N", "BossCap:N", "CustomPlane")
     std::string host_face_tag{"CapTop"};
 
     // Primitive boolean parameters ("Box" | "Cylinder" | "Cone", "Fuse" | "Cut" | "Intersect")
@@ -309,6 +327,55 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
                 ? make_rect_profile_2d(op->wp_origin.x - r, op->wp_origin.y - r, 2.0 * r, 2.0 * r, 0.0)
                 : make_circle_profile_2d({op->wp_origin.x, op->wp_origin.y}, r);
             apply_face_boss_or_pocket(solid, op->id, host_idx, prof, op->height_or_depth, is_cut, chord_tol_mm);
+        } else if (op->type == FeatureType::Loft) {
+            // Pure DCEL fallback: extrude top-cap loft boss using profile_pts or centered rectangle
+            const std::size_t host_idx = resolve_host_face_index(solid, "CapTop");
+            std::vector<Vec2> pts = op->profile_pts;
+            if (pts.size() < 3) {
+                const double r = std::max(2.0, op->radius);
+                pts = {{op->wp_origin.x - r, op->wp_origin.y - r},
+                       {op->wp_origin.x + r, op->wp_origin.y - r},
+                       {op->wp_origin.x + r, op->wp_origin.y + r},
+                       {op->wp_origin.x - r, op->wp_origin.y + r}};
+            }
+            if (polygon_signed_area_2d(pts) < 0.0) std::reverse(pts.begin(), pts.end());
+            apply_face_boss_or_pocket(solid, op->id, host_idx, fillet_polygon_corners(pts, {}, false), op->height_or_depth, false, chord_tol_mm);
+        } else if (op->type == FeatureType::Sweep) {
+            // Pure DCEL fallback: circular boss approximating pipe base on CapTop
+            const std::size_t host_idx = resolve_host_face_index(solid, "CapTop");
+            const double r = std::max(1.0, op->radius);
+            const Vec2 c = op->sweep_path_pts.empty() ? Vec2{op->wp_origin.x, op->wp_origin.y}
+                                                      : Vec2{op->sweep_path_pts.front().x, op->sweep_path_pts.front().y};
+            apply_face_boss_or_pocket(solid, op->id, host_idx, make_circle_profile_2d(c, r), std::max(2.0, op->height_or_depth), false, chord_tol_mm);
+        } else if (op->type == FeatureType::LinearPattern || op->type == FeatureType::CircularPattern || op->type == FeatureType::Mirror) {
+            // Pattern/Mirror are evaluated analytically in OpenCASCADE; in DCEL fallback add patterned circular lugs on CapTop if safe
+            const std::size_t host_idx = resolve_host_face_index(solid, "CapTop");
+            if (op->type == FeatureType::CircularPattern && op->pattern_count >= 2 && op->radius >= 1.5) {
+                const double orbit_r = std::max(6.0, op->pattern_spacing_mm);
+                const std::uint32_t cnt = std::min<std::uint32_t>(op->pattern_count, 8u);
+                for (std::uint32_t k = 0; k < cnt; ++k) {
+                    const double ang = (2.0 * 3.14159265358979323846 * k) / static_cast<double>(cnt);
+                    const Vec2 c{op->pattern_origin.x + orbit_r * std::cos(ang),
+                                 op->pattern_origin.y + orbit_r * std::sin(ang)};
+                    try {
+                        apply_face_boss_or_pocket(solid, op->id * 100u + k, resolve_host_face_index(solid, "CapTop"),
+                                                  make_circle_profile_2d(c, std::min(op->radius, 3.0)),
+                                                  std::max(2.0, op->height_or_depth), false, chord_tol_mm);
+                    } catch (...) {}
+                }
+            } else if (op->type == FeatureType::LinearPattern && op->pattern_count >= 2 && op->radius >= 1.5) {
+                const Vec3 ax = op->pattern_axis.norm();
+                const std::uint32_t cnt = std::min<std::uint32_t>(op->pattern_count, 6u);
+                for (std::uint32_t k = 0; k < cnt; ++k) {
+                    const Vec2 c{op->pattern_origin.x + ax.x * op->pattern_spacing_mm * k,
+                                 op->pattern_origin.y + ax.y * op->pattern_spacing_mm * k};
+                    try {
+                        apply_face_boss_or_pocket(solid, op->id * 100u + k, host_idx,
+                                                  make_circle_profile_2d(c, std::min(op->radius, 3.0)),
+                                                  std::max(2.0, op->height_or_depth), false, chord_tol_mm);
+                    } catch (...) {}
+                }
+            }
         }
     }
 
@@ -333,6 +400,11 @@ inline std::string feature_type_to_str(FeatureType t) {
         case FeatureType::Shell: return "Shell";
         case FeatureType::PlaneClip3D: return "PlaneClip3D";
         case FeatureType::PrimitiveBoolean: return "PrimitiveBoolean";
+        case FeatureType::Loft: return "Loft";
+        case FeatureType::Sweep: return "Sweep";
+        case FeatureType::LinearPattern: return "LinearPattern";
+        case FeatureType::CircularPattern: return "CircularPattern";
+        case FeatureType::Mirror: return "Mirror";
     }
     return "BaseExtrude";
 }
@@ -347,6 +419,11 @@ inline FeatureType str_to_feature_type(const std::string& s) {
     if (s == "Shell") return FeatureType::Shell;
     if (s == "PlaneClip3D") return FeatureType::PlaneClip3D;
     if (s == "PrimitiveBoolean") return FeatureType::PrimitiveBoolean;
+    if (s == "Loft") return FeatureType::Loft;
+    if (s == "Sweep") return FeatureType::Sweep;
+    if (s == "LinearPattern") return FeatureType::LinearPattern;
+    if (s == "CircularPattern") return FeatureType::CircularPattern;
+    if (s == "Mirror") return FeatureType::Mirror;
     throw std::runtime_error("Unknown feature type: " + s);
 }
 
@@ -378,11 +455,29 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
           << "      \"host_face_tag\": \"" << f.host_face_tag << "\",\n"
           << "      \"prim_kind\": \"" << f.prim_kind << "\",\n"
           << "      \"bool_op\": \"" << f.bool_op << "\",\n"
+          << "      \"edge_filter_mode\": \"" << f.edge_filter_mode << "\",\n"
+          << "      \"top_scale\": " << f.top_scale << ",\n"
+          << "      \"pattern_count\": " << f.pattern_count << ",\n"
+          << "      \"pattern_spacing_mm\": " << f.pattern_spacing_mm << ",\n"
+          << "      \"pattern_axis\": [" << f.pattern_axis.x << ", " << f.pattern_axis.y << ", " << f.pattern_axis.z << "],\n"
+          << "      \"pattern_origin\": [" << f.pattern_origin.x << ", " << f.pattern_origin.y << ", " << f.pattern_origin.z << "],\n"
           << "      \"clip_origin\": [" << f.clip_origin.x << ", " << f.clip_origin.y << ", " << f.clip_origin.z << "],\n"
           << "      \"clip_normal\": [" << f.clip_normal.x << ", " << f.clip_normal.y << ", " << f.clip_normal.z << "],\n"
           << "      \"profile_pts\": [";
         for (std::size_t k = 0; k < f.profile_pts.size(); ++k) {
             o << (k ? ", " : "") << "[" << f.profile_pts[k].x << ", " << f.profile_pts[k].y << "]";
+        }
+        o << "],\n      \"profile_pts_top\": [";
+        for (std::size_t k = 0; k < f.profile_pts_top.size(); ++k) {
+            o << (k ? ", " : "") << "[" << f.profile_pts_top[k].x << ", " << f.profile_pts_top[k].y << "]";
+        }
+        o << "],\n      \"selected_edge_midpoints\": [";
+        for (std::size_t k = 0; k < f.selected_edge_midpoints.size(); ++k) {
+            o << (k ? ", " : "") << "[" << f.selected_edge_midpoints[k].x << ", " << f.selected_edge_midpoints[k].y << ", " << f.selected_edge_midpoints[k].z << "]";
+        }
+        o << "],\n      \"sweep_path_pts\": [";
+        for (std::size_t k = 0; k < f.sweep_path_pts.size(); ++k) {
+            o << (k ? ", " : "") << "[" << f.sweep_path_pts[k].x << ", " << f.sweep_path_pts[k].y << ", " << f.sweep_path_pts[k].z << "]";
         }
         o << "],\n      \"corner_radii\": [";
         for (std::size_t k = 0; k < f.corner_radii.size(); ++k) {
@@ -430,10 +525,25 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
         if (fv.has("host_face_tag")) f.host_face_tag = fv.at("host_face_tag").as_str();
         if (fv.has("prim_kind")) f.prim_kind = fv.at("prim_kind").as_str();
         if (fv.has("bool_op")) f.bool_op = fv.at("bool_op").as_str();
+        if (fv.has("edge_filter_mode")) f.edge_filter_mode = fv.at("edge_filter_mode").as_str();
+        if (fv.has("top_scale")) f.top_scale = fv.at("top_scale").as_num();
+        if (fv.has("pattern_count")) f.pattern_count = static_cast<std::uint32_t>(std::max(1.0, fv.at("pattern_count").as_num()));
+        if (fv.has("pattern_spacing_mm")) f.pattern_spacing_mm = fv.at("pattern_spacing_mm").as_num();
+        if (fv.has("pattern_axis")) f.pattern_axis = read_v3(fv.at("pattern_axis"));
+        if (fv.has("pattern_origin")) f.pattern_origin = read_v3(fv.at("pattern_origin"));
         if (fv.has("clip_origin")) f.clip_origin = read_v3(fv.at("clip_origin"));
         if (fv.has("clip_normal")) f.clip_normal = read_v3(fv.at("clip_normal"));
         if (fv.has("profile_pts")) {
             for (const auto& pv : fv.at("profile_pts").as_arr()) f.profile_pts.push_back(read_v2(pv));
+        }
+        if (fv.has("profile_pts_top")) {
+            for (const auto& pv : fv.at("profile_pts_top").as_arr()) f.profile_pts_top.push_back(read_v2(pv));
+        }
+        if (fv.has("selected_edge_midpoints")) {
+            for (const auto& pv : fv.at("selected_edge_midpoints").as_arr()) f.selected_edge_midpoints.push_back(read_v3(pv));
+        }
+        if (fv.has("sweep_path_pts")) {
+            for (const auto& pv : fv.at("sweep_path_pts").as_arr()) f.sweep_path_pts.push_back(read_v3(pv));
         }
         if (fv.has("corner_radii")) {
             for (const auto& rv : fv.at("corner_radii").as_arr()) {
@@ -444,6 +554,27 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
         doc.features.push_back(std::move(f));
     }
     return doc;
+}
+
+/// Builds a cached ZIP `.tcad` container bundling `project.json`, `cache/model.step`, and `cache/mesh.json`.
+inline std::vector<std::uint8_t> export_tcad_zip_bytes(
+    const ProjectDocument& doc,
+    const std::string& cached_step = "",
+    const std::string& cached_mesh_json = "")
+{
+    std::vector<std::pair<std::string, std::string>> entries;
+    entries.emplace_back("project.json", serialize_project_tcad(doc));
+    if (!cached_step.empty()) entries.emplace_back("cache/model.step", cached_step);
+    if (!cached_mesh_json.empty()) entries.emplace_back("cache/mesh.json", cached_mesh_json);
+    return zip_util::build_store_zip(entries);
+}
+
+/// Opens either a cached ZIP `.tcad` container (`PK\x03\x04`) or a plain-JSON `.tcad` file transparently.
+inline ProjectDocument deserialize_project_tcad_any(const std::string& raw_bytes) {
+    if (zip_util::is_zip_header(raw_bytes)) {
+        return deserialize_project_tcad(zip_util::extract_store_zip_entry(raw_bytes, "project.json"));
+    }
+    return deserialize_project_tcad(raw_bytes);
 }
 
 } // namespace tcad

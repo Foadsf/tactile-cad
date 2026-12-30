@@ -1,0 +1,483 @@
+name: Release Monolithic Cross-Platform Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.4.0)"
+        required: true
+        default: "v0.4.0"
+
+permissions:
+  contents: write
+
+env:
+  GRADLE_VERSION: "8.10.2"
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+  # =========================================================================
+  # 1. ANDROID (ALL OSes API 24..35+, ALL 4 ABIs: arm64-v8a, armeabi-v7a, x86_64, x86)
+  # =========================================================================
+  build-android:
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install clang/lld & Gradle
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang lld unzip curl
+          curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+          sudo unzip -q /tmp/gradle.zip -d /opt
+          echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Compile wasm32 and stage offline web assets into Android APK
+        run: |
+          set -euo pipefail
+          mkdir -p build apps/android/app/src/main/assets/icons
+          clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined \
+            wasm/tcad_wasm.c -o build/tcad_wasm.wasm
+          cp apps/web-pwa/tactile-cad-mvp.html apps/android/app/src/main/assets/
+          cp apps/web-pwa/manifest.json apps/android/app/src/main/assets/
+          cp apps/web-pwa/icons/*.png apps/android/app/src/main/assets/icons/
+          cp build/tcad_wasm.wasm apps/android/app/src/main/assets/
+
+      - name: Ensure Android NDK & CMake 3.22.1 installed
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
+            "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.2.12479018" >/dev/null
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Generate release signing keystore (FLOSS self-signed for universal sideload)
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -v -keystore /tmp/tactilecad-release.jks \
+            -storepass tactilecad-floss -keypass tactilecad-floss \
+            -alias tactilecad -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=TactileCAD FLOSS, O=TactileCAD, C=NL"
+          echo "ANDROID_KEYSTORE_PATH=/tmp/tactilecad-release.jks" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASS=tactilecad-floss" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=tactilecad" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASS=tactilecad-floss" >> "$GITHUB_ENV"
+
+      - name: Build Universal + All-4-ABI Android APKs (minSdk 24 / Android 7.0 through 15+)
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          cd apps/android
+          gradle --no-daemon assembleRelease "-PTCAD_VERSION=$VER" -PTCAD_VERSION_CODE=40
+          cd ../..
+          mkdir -p dist/android
+          for apk in apps/android/app/build/outputs/apk/release/*.apk; do
+            base="$(basename "$apk")"
+            if [[ "$base" == *universal* ]]; then
+              cp "$apk" "dist/android/TactileCAD-v${VER}-android-universal.apk"
+            elif [[ "$base" == *arm64-v8a* ]]; then
+              cp "$apk" "dist/android/TactileCAD-v${VER}-android-arm64-v8a.apk"
+            elif [[ "$base" == *armeabi-v7a* ]]; then
+              cp "$apk" "dist/android/TactileCAD-v${VER}-android-armeabi-v7a.apk"
+            elif [[ "$base" == *x86_64* ]]; then
+              cp "$apk" "dist/android/TactileCAD-v${VER}-android-x86_64.apk"
+            elif [[ "$base" == *x86* ]]; then
+              cp "$apk" "dist/android/TactileCAD-v${VER}-android-x86.apk"
+            fi
+          done
+
+      - name: Build standalone Android NDK CLI binaries (all 4 ABIs for Termux / ADB)
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          TB="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          declare -A TARGETS=(
+            ["arm64-v8a"]="aarch64-linux-android24-clang++"
+            ["armeabi-v7a"]="armv7a-linux-androideabi24-clang++"
+            ["x86_64"]="x86_64-linux-android24-clang++"
+            ["x86"]="i686-linux-android24-clang++"
+          )
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            cc="$TB/${TARGETS[$abi]}"
+            "$cc" -std=c++20 -O2 -static-libstdc++ -s -Icore/include \
+              core/src/tcad_cli.cpp core/src/c_api.cpp \
+              -o "dist/android/tcad-cli-v${VER}-android-${abi}"
+          done
+          ls -lh dist/android/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: dist/android/*
+
+  # =========================================================================
+  # 2. macOS (Apple Silicon arm64 + Intel x86_64 Universal 2) BUILT ON LINUX!
+  #    Pattern learned from Foadsf/floss-macos-gui-mwe (zero macOS runner!)
+  # =========================================================================
+  build-macos-on-linux:
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install hfsprogs, libdmg build deps, clang/lld, llvm-otool, Pillow
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            hfsprogs cmake build-essential zlib1g-dev libbz2-dev liblzma-dev libssl-dev \
+            clang lld llvm python3-pil
+          echo "/usr/sbin" >> "$GITHUB_PATH"
+
+      - name: Compile wasm32 for embedded macOS studio
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined \
+            wasm/tcad_wasm.c -o build/tcad_wasm.wasm
+
+      - name: Bootstrap pinned Zig 0.16 + rcodesign + libdmg-hfsplus
+        run: python3 packaging/macos/bootstrap_macos.py --dmg
+
+      - name: Cross-compile, lipo Universal 2, audit, sign (ad-hoc), and package .dmg + .pkg
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          python3 packaging/macos/build_macos.py --version "$VER" --out dist/macos --wasm build/tcad_wasm.wasm --dmg
+          llvm-otool -L "dist/macos/TactileCAD-v${VER}-macos-universal"
+          llvm-otool -L "dist/macos/tcad-cli-v${VER}-macos-universal"
+          ls -lh dist/macos/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/macos/*
+
+  # =========================================================================
+  # 3. LINUX (x86_64 AppImage + portable bundle + static musl x86_64/aarch64 CLIs + Win ARM64 CLI + Web PWA)
+  # =========================================================================
+  build-linux-and-web:
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Qt6, OpenCASCADE, GLEW, clang/lld, zip, FUSE tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential pkg-config clang lld zip patchelf file \
+            qt6-base-dev libglew-dev libgl1-mesa-dev libxkbcommon-dev \
+            libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev libocct-data-exchange-dev
+
+      - name: Bootstrap Zig 0.16 for static musl Linux (x86_64, aarch64) & Windows ARM64 monolithic CLIs
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          python3 packaging/macos/bootstrap_macos.py
+          ZIG="$(python3 -c 'import json; print(json.load(open(".macos-tools/tools.json"))["zig"])')"
+          mkdir -p dist/linux dist/web
+          "$ZIG" c++ -target x86_64-linux-musl -std=c++20 -O2 -static -s -Icore/include \
+            core/src/tcad_cli.cpp core/src/c_api.cpp -o "dist/linux/tcad-cli-v${VER}-linux-x86_64"
+          "$ZIG" c++ -target aarch64-linux-musl -std=c++20 -O2 -static -s -Icore/include \
+            core/src/tcad_cli.cpp core/src/c_api.cpp -o "dist/linux/tcad-cli-v${VER}-linux-aarch64"
+          "$ZIG" c++ -target aarch64-windows-gnu -std=c++20 -O2 -static -s -Icore/include \
+            core/src/tcad_cli.cpp core/src/c_api.cpp -o "dist/linux/tcad-cli-v${VER}-windows-aarch64.exe"
+          "./dist/linux/tcad-cli-v${VER}-linux-x86_64" layout-solve --w 390 --h 844 --dpi 160 >/dev/null
+          file "dist/linux/tcad-cli-v${VER}-linux-x86_64" "dist/linux/tcad-cli-v${VER}-linux-aarch64" "dist/linux/tcad-cli-v${VER}-windows-aarch64.exe"
+
+      - name: Build native Linux x86_64 Qt6 + OpenCASCADE Studio, OCCT CLI, and Rust wgpu Desktop
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          mkdir -p build
+          OCCT_LIBS="-lTKSTEP -lTKSTEPAttr -lTKSTEPBase -lTKSTEP209 -lTKXSBase -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
+          g++ -std=c++20 -O2 -fPIC -Icore/include -c core/src/c_api.cpp -o build/c_api.o
+          ar rcs build/libtactile_cad.a build/c_api.o
+          g++ -std=c++20 -O2 -fPIC -Iadapters/occt/include -I/usr/include/opencascade -c adapters/occt/src/occt_bridge.cpp -o build/occt_bridge.o
+          g++ -std=c++20 -O2 -Iadapters/occt/include -I/usr/include/opencascade adapters/occt/src/tcad_occt_cli.cpp build/occt_bridge.o $OCCT_LIBS -o build/tcad-occt-cli
+
+          QT_CFLAGS="$(pkg-config --cflags Qt6Widgets Qt6OpenGLWidgets Qt6Gui Qt6Core)"
+          QT_LIBS="$(pkg-config --libs Qt6Widgets Qt6OpenGLWidgets Qt6Gui Qt6Core)"
+          g++ -std=c++20 -O2 -fPIC -DTCAD_HAS_OCCT=1 $QT_CFLAGS \
+            -Icore/include -Iadapters/occt/include -I/usr/include/opencascade \
+            apps/native-qt/src/main.cpp build/libtactile_cad.a build/occt_bridge.o \
+            $QT_LIBS $OCCT_LIBS -lGLEW -lGL -lpthread -o build/tcad-studio
+
+          (cd rust && cargo build --release --bin tactile-cad-desktop)
+          cp rust/target/release/tactile-cad-desktop "dist/linux/tactile-cad-desktop-v${VER}-linux-x86_64"
+
+      - name: Assemble self-contained Linux x86_64 AppImage & portable tarball
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          APPDIR="build/TactileCAD.AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/icons/hicolor/512x512/apps" "$APPDIR/usr/share/licenses" "$APPDIR/usr/bin/assets/icons"
+          cp build/tcad-studio "$APPDIR/usr/bin/tcad-studio"
+          cp build/tcad-occt-cli "$APPDIR/usr/bin/tcad-occt-cli"
+          cp "dist/linux/tcad-cli-v${VER}-linux-x86_64" "$APPDIR/usr/bin/tcad-cli"
+          cp "dist/linux/tactile-cad-desktop-v${VER}-linux-x86_64" "$APPDIR/usr/bin/tactile-cad-desktop"
+          cp assets/icons/*.png "$APPDIR/usr/bin/assets/icons/"
+          cp apps/web-pwa/icons/logo-512.png "$APPDIR/tactilecad.png"
+          cp apps/web-pwa/icons/logo-512.png "$APPDIR/usr/share/icons/hicolor/512x512/apps/tactilecad.png"
+          cp LICENSE-MIT LICENSE-APACHE adapters/occt/LICENSE-LGPL-2.1 "$APPDIR/usr/share/licenses/"
+
+          # Bundle Qt6 + OpenCASCADE + GLEW shared libraries (excluding core libc/GL system libs)
+          python3 - <<'PY'
+          import os, pathlib, re, shutil, subprocess
+          appdir = pathlib.Path("build/TactileCAD.AppDir")
+          libdir = appdir / "usr/lib"
+          skip_re = re.compile(r"^(libc\.|libm\.|libdl\.|librt\.|libpthread\.|ld-linux|libGL\.|libGLX\.|libGLdispatch\.|libEGL\.|libOpenGL\.|libdrm\.|libX11\.|libxcb\.|libwayland-client\.|libfontconfig\.|libfreetype\.|libstdc\+\+\.|libgcc_s\.)")
+          seen = set()
+          queue = [appdir / "usr/bin/tcad-studio", appdir / "usr/bin/tcad-occt-cli"]
+          qt_plug = pathlib.Path("/usr/lib/x86_64-linux-gnu/qt6/plugins")
+          if qt_plug.exists():
+              for sub in ("platforms", "xcbglintegrations", "platformthemes", "imageformats"):
+                  src = qt_plug / sub
+                  if src.exists():
+                      dst = appdir / "usr/plugins" / sub
+                      shutil.copytree(src, dst, dirs_exist_ok=True)
+                      queue.extend(dst.glob("*.so"))
+          while queue:
+              cur = queue.pop()
+              out = subprocess.run(["ldd", str(cur)], capture_output=True, text=True).stdout
+              for line in out.splitlines():
+                  m = re.search(r"=>\s+(/\S+)", line)
+                  if not m:
+                      continue
+                  so = pathlib.Path(m.group(1))
+                  if not so.exists() or skip_re.match(so.name):
+                      continue
+                  if so.name in seen:
+                      continue
+                  seen.add(so.name)
+                  dst = libdir / so.name
+                  shutil.copy2(so.resolve(), dst)
+                  queue.append(dst)
+          print(f"Bundled {len(seen)} shared libraries into AppDir")
+          PY
+
+          cat > "$APPDIR/tactilecad.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=TactileCAD
+          Comment=Touch-First Parametric B-Rep CAD Studio
+          Exec=tcad-studio
+          Icon=tactilecad
+          Categories=Graphics;3DGraphics;Engineering;
+          Terminal=false
+          EOF
+
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="$HERE/usr/plugins"
+          export TCAD_ASSETS_DIR="$HERE/usr/bin/assets"
+          exec "$HERE/usr/bin/tcad-studio" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+
+          # Portable tarball (works even without FUSE)
+          tar -C build -czf "dist/linux/tactile-cad-v${VER}-linux-x86_64-portable.tar.gz" TactileCAD.AppDir
+
+          # Install appimagetool (with fallback to direct ELF extraction)
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run "$APPDIR" "dist/linux/TactileCAD-v${VER}-linux-x86_64.AppImage"
+          chmod +x "dist/linux/TactileCAD-v${VER}-linux-x86_64.AppImage"
+
+      - name: Build Offline Web PWA + WASM bundle
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined \
+            wasm/tcad_wasm.c -o build/tcad_wasm.wasm
+          STAGE="build/tactile-cad-web-pwa"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -r apps/web-pwa/* "$STAGE/"
+          cp build/tcad_wasm.wasm "$STAGE/tcad_wasm.wasm"
+          cp LICENSE-MIT LICENSE-APACHE README.md "$STAGE/"
+          (cd build && zip -rq "../dist/web/tactile-cad-v${VER}-web-pwa-offline.zip" tactile-cad-web-pwa)
+          ls -lh dist/linux/ dist/web/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-web
+          path: |
+            dist/linux/*
+            dist/web/*
+
+  # =========================================================================
+  # 4. WINDOWS (x86_64 Portable Qt6+OCCT Studio + Static CLI + Rust wgpu Desktop)
+  # =========================================================================
+  build-windows:
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-opencascade
+            mingw-w64-ucrt-x86_64-glew
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Build Windows x86_64 monolithic CLI, Qt6+OCCT Studio, and Rust wgpu Desktop
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          mkdir -p build dist/windows
+
+          # 1. Static monolithic CLI (runs on any Windows x86_64 with zero DLLs!)
+          g++ -std=c++20 -O2 -static -static-libgcc -static-libstdc++ -s -Icore/include \
+            core/src/tcad_cli.cpp core/src/c_api.cpp \
+            -o "dist/windows/tcad-cli-v${VER}-windows-x86_64.exe"
+          "./dist/windows/tcad-cli-v${VER}-windows-x86_64.exe" layout-solve --w 390 --h 844 --dpi 160 >/dev/null
+
+          # 2. Native Qt6 + OpenCASCADE Studio + OCCT CLI
+          g++ -std=c++20 -O2 -Icore/include -c core/src/c_api.cpp -o build/c_api.o
+          ar rcs build/libtactile_cad.a build/c_api.o
+          OCCT_LIBS="-lTKDESTEP -lTKXSBase -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
+          g++ -std=c++20 -O2 -Iadapters/occt/include -I/ucrt64/include/opencascade -c adapters/occt/src/occt_bridge.cpp -o build/occt_bridge.o
+          g++ -std=c++20 -O2 -Iadapters/occt/include -I/ucrt64/include/opencascade adapters/occt/src/tcad_occt_cli.cpp build/occt_bridge.o $OCCT_LIBS -o build/tcad-occt-cli.exe
+
+          QT_CFLAGS="$(pkg-config --cflags Qt6Widgets Qt6OpenGLWidgets Qt6Gui Qt6Core)"
+          QT_LIBS="$(pkg-config --libs Qt6Widgets Qt6OpenGLWidgets Qt6Gui Qt6Core)"
+          g++ -std=c++20 -O2 -DTCAD_HAS_OCCT=1 $QT_CFLAGS \
+            -Icore/include -Iadapters/occt/include -I/ucrt64/include/opencascade \
+            apps/native-qt/src/main.cpp build/libtactile_cad.a build/occt_bridge.o \
+            $QT_LIBS $OCCT_LIBS -lglew32 -lopengl32 -o build/tcad-studio.exe
+
+      - name: Build Rust wgpu Windows x86_64 monolithic binary & package portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $VER = "${{ needs.meta.outputs.version }}"
+          Push-Location rust
+          cargo build --release --bin tactile-cad-desktop
+          Pop-Location
+          Copy-Item "rust\target\release\tactile-cad-desktop.exe" "dist\windows\tactile-cad-desktop-v${VER}-windows-x86_64.exe" -Force
+
+          $stage = "build\TactileCAD-v${VER}-windows-x86_64"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force "$stage\assets\icons","$stage\platforms","$stage\licenses" | Out-Null
+          Copy-Item "build\tcad-studio.exe" "$stage\"
+          Copy-Item "build\tcad-occt-cli.exe" "$stage\"
+          Copy-Item "dist\windows\tcad-cli-v${VER}-windows-x86_64.exe" "$stage\tcad-cli.exe"
+          Copy-Item "dist\windows\tactile-cad-desktop-v${VER}-windows-x86_64.exe" "$stage\tactile-cad-desktop.exe"
+          Copy-Item "assets\icons\*.png" "$stage\assets\icons\"
+          Copy-Item "LICENSE-MIT","LICENSE-APACHE","adapters\occt\LICENSE-LGPL-2.1" "$stage\licenses\"
+
+          # Deploy Qt6 + OCCT + GLEW + UCRT64 runtime DLLs so it runs from any USB stick with zero install
+          $ucrt = "C:\msys64\ucrt64\bin"
+          $env:PATH = "$ucrt;$env:PATH"
+          if (Test-Path "$ucrt\windeployqt6.exe") {
+            & "$ucrt\windeployqt6.exe" --no-translations --no-compiler-runtime "$stage\tcad-studio.exe"
+          }
+          if (-not (Test-Path "$stage\platforms\qwindows.dll") -and (Test-Path "C:\msys64\ucrt64\share\qt6\plugins\platforms\qwindows.dll")) {
+            Copy-Item "C:\msys64\ucrt64\share\qt6\plugins\platforms\qwindows.dll" "$stage\platforms\" -Force
+          }
+          $lddTargets = @("$stage\tcad-studio.exe", "$stage\tcad-occt-cli.exe")
+          if (Test-Path "$stage\platforms\qwindows.dll") { $lddTargets += "$stage\platforms\qwindows.dll" }
+          $lddOut = & "C:\msys64\usr\bin\ldd.exe" @lddTargets
+          foreach ($line in $lddOut) {
+            if ($line -match "=>\s+(/ucrt64/bin/[^\s]+\.dll)") {
+              $winDll = "C:\msys64" + ($Matches[1] -replace "/", "\")
+              if (Test-Path $winDll) { Copy-Item $winDll "$stage\" -Force }
+            }
+          }
+          # Verify self-contained portability with clean system-only PATH (no MSYS2 in PATH!)
+          $savedPath = $env:PATH
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          & "$stage\tcad-cli.exe" layout-solve --w 390 --h 844 --dpi 160 | Out-Null
+          & "$stage\tcad-occt-cli.exe" housing --w 60 --d 40 --h 15 | Out-Null
+          $env:PATH = $savedPath
+
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\windows\tactile-cad-v${VER}-windows-x86_64-portable.zip" -Force
+          Get-ChildItem dist\windows\
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/windows/*
+
+  # =========================================================================
+  # 5. PUBLISH VERIFIED MONOLITHIC RELEASE + SHA256SUMS TO GITHUB RELEASES
+  # =========================================================================
+  publish-release:
+    needs: [meta, build-android, build-macos-on-linux, build-linux-and-web, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and verify non-empty release matrix
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: "TactileCAD ${{ needs.meta.outputs.tag }} - Portable Cross-Platform Monolithic Release"
+          generate_release_notes: true
+          body: |
+            ## TactileCAD ${{ needs.meta.outputs.tag }}
+
+            Hardware- and vendor-agnostic, offline, portable monolithic binaries built on Linux & Windows runners (zero paid macOS runners; macOS Universal 2 cross-compiled via Zig + AppKit/WebKit runtime + `rcodesign` + `macpack` + `libdmg-hfsplus`).
+
+            ### Platform Matrix
+
+            | Platform | Architectures / OS | Artifacts |
+            |---|---|---|
+            | **Android** | Android 7.0 (API 24) through Android 15+, **ALL 4 ABIs** (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) + Universal | `TactileCAD-${{ needs.meta.outputs.tag }}-android-universal.apk` + per-ABI APKs + native NDK `tcad-cli` binaries |
+            | **macOS** | Apple Silicon (`arm64`) + Intel (`x86_64`) **Universal 2** (macOS 11.0+, built on Linux runner) | `TactileCAD-${{ needs.meta.outputs.tag }}-macos.dmg`, `.pkg`, monolithic executables (`universal`, `arm64`, `x86_64`), `tcad-cli` |
+            | **Linux** | `x86_64` + `aarch64` (ARM64) | `TactileCAD-${{ needs.meta.outputs.tag }}-linux-x86_64.AppImage`, portable `.tar.gz`, static musl `tcad-cli` (`x86_64` & `aarch64`), Rust `wgpu` desktop |
+            | **Windows** | `x86_64` + `aarch64` (ARM64 CLI) | `tactile-cad-${{ needs.meta.outputs.tag }}-windows-x86_64-portable.zip`, static monolithic `tcad-cli` (`x86_64` & `aarch64`), Rust `wgpu` desktop |
+            | **Web / iPadOS / ChromeOS** | Any modern WebGL2 + WASM browser (100% offline PWA) | `tactile-cad-${{ needs.meta.outputs.tag }}-web-pwa-offline.zip` |
+
+            ### Notes
+            - **macOS (ad-hoc signed)**: Open `.dmg` or `.pkg` -> if macOS prompts, approve once in *System Settings -> Privacy & Security -> Open Anyway*. For standalone executables via terminal: `curl -LO <url> && chmod +x <file> && ./<file>`.
+            - **Android**: Install `TactileCAD-${{ needs.meta.outputs.tag }}-android-universal.apk` (or your device's exact ABI APK) directly on any Android 7.0+ phone, tablet, foldable, or Chromebook. Includes native C++20 NDK B-Rep + DogLeg JNI library, offline WebGL2 + WASM studio, S-Pen/USI stylus, LRA haptics, Jetpack WindowManager foldable hinge detection, and SAF export.
+            - **Checksums**: Verify all downloads against `SHA256SUMS.txt`.
+          files: |
+            release-assets/*

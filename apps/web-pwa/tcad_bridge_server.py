@@ -166,6 +166,18 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
             return self._send_json(200, {"ok": True, "report": json.loads(p.stdout)})
 
+        if parsed.path == "/api/solve-sketch-graph":
+            cli = find_exe("tcad-cli")
+            if not cli:
+                return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})
+            with tempfile.TemporaryDirectory() as td:
+                in_f = pathlib.Path(td) / "sketch.json"
+                in_f.write_text(json.dumps(body), encoding="utf-8")
+                p = subprocess.run([str(cli), "solve-sketch-graph", str(in_f)], env=make_env(), capture_output=True, text=True, timeout=10)
+                if p.returncode != 0:
+                    return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
+                return self._send_json(200, {"ok": True, "report": json.loads(p.stdout)})
+
         if parsed.path == "/api/export-2d":
             cli = find_exe("tcad-cli")
             if not cli:

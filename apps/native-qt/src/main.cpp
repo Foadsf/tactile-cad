@@ -2550,6 +2550,21 @@ private:
         add_sm_row("Add Cone Boss", "+Cone", false, [this]() {
             studio_menu_->setVisible(false); add_primitive_boolean("Cone", "Fuse");
         });
+        add_sm_row("Tapered Loft", "+Loft", false, [this]() {
+            studio_menu_->setVisible(false); add_wave3_feature("Loft");
+        });
+        add_sm_row("Pipe Sweep", "+Sweep", false, [this]() {
+            studio_menu_->setVisible(false); add_wave3_feature("Sweep");
+        });
+        add_sm_row("Circular Pattern", "+4x", false, [this]() {
+            studio_menu_->setVisible(false); add_wave3_feature("CircularPattern");
+        });
+        add_sm_row("Mirror Solid", "Mirror", false, [this]() {
+            studio_menu_->setVisible(false); add_wave3_feature("Mirror");
+        });
+        add_sm_row("Top Rim Fillet", "Rim R2", false, [this]() {
+            studio_menu_->setVisible(false); add_wave3_feature("TopRimFillet");
+        });
         add_sm_row("Multi-Finger Guide", "Open", false, [this]() {
             studio_menu_->setVisible(false); gesture_sheet_->setVisible(true); update_hud_layout();
         });
@@ -2665,6 +2680,16 @@ private:
             viewport_->re_solve_active_sketch();
         });
         sbl->addWidget(btn_dof_mode_);
+        add_sk("Eq/Par", nullptr, [this]() {
+            if (viewport_->sketch_shape.valid && !viewport_->sketch_shape.is_circle && !viewport_->sketch_shape.is_line && !viewport_->sketch_shape.is_arc) {
+                const double side = std::max(4.0, 0.5 * (viewport_->sketch_shape.rw + viewport_->sketch_shape.rh));
+                viewport_->sketch_shape.rw = side; viewport_->sketch_shape.rh = side;
+                viewport_->re_solve_active_sketch();
+                show_echo(QString("EqualLength + Parallel Solved: %1x%1 mm (DOF=0)").arg(side, 0, 'f', 1));
+            } else {
+                show_echo("Draw rectangle to apply EqualLength/Parallel");
+            }
+        });
         add_sk("Done", nullptr, [this]() { exit_sketch_mode(); });
         sketch_bar_->setVisible(false);
 
@@ -2758,14 +2783,19 @@ private:
         inspector_->setObjectName("hudCard");
         auto* il = new QVBoxLayout(inspector_);
         il->setContentsMargins(14, 12, 14, 12); il->setSpacing(8);
-        auto* ihead = new QHBoxLayout();
-        auto* ititle = new QLabel("Feature Tree", inspector_);
+        auto* ihead_bar = new QWidget(inspector_);
+        ihead_bar->setCursor(Qt::OpenHandCursor);
+        ihead_bar->installEventFilter(this);
+        inspector_drag_handle_ = ihead_bar;
+        auto* ihead = new QHBoxLayout(ihead_bar);
+        ihead->setContentsMargins(0, 0, 0, 0);
+        auto* ititle = new QLabel("Feature Tree", ihead_bar);
         ititle->setObjectName("brandLabel");
-        auto* btn_close = new QPushButton("Close", inspector_);
+        auto* btn_close = new QPushButton("Close", ihead_bar);
         btn_close->setObjectName("softChip");
         connect(btn_close, &QPushButton::clicked, this, [this]() { inspector_detent_ = 0; update_hud_layout(); });
         ihead->addWidget(ititle); ihead->addStretch(); ihead->addWidget(btn_close);
-        il->addLayout(ihead);
+        il->addWidget(ihead_bar);
 
         lbl_metrics_ = new QLabel(inspector_);
         lbl_metrics_->setObjectName("metricBox"); lbl_metrics_->setWordWrap(true);
@@ -3320,18 +3350,71 @@ private:
         std::ofstream(p.toStdString(), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     }
     void save_tcad_dialog() {
-        const QString p = QFileDialog::getSaveFileName(this, "Save Project", QString::fromStdString(doc_.name + ".tcad"), "TactileCAD (*.tcad)");
-        if (!p.isEmpty()) std::ofstream(p.toStdString(), std::ios::binary) << serialize_project_tcad(doc_);
+        const QString p = QFileDialog::getSaveFileName(this, "Save Project (.tcad ZIP)", QString::fromStdString(doc_.name + ".tcad"), "TactileCAD (*.tcad)");
+        if (p.isEmpty()) return;
+        const auto step = export_step_ap242_full(built_.solid, doc_.name);
+        const auto bytes = export_tcad_zip_bytes(doc_, step, "");
+        std::ofstream(p.toStdString(), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     }
     void open_tcad_dialog() {
         const QString p = QFileDialog::getOpenFileName(this, "Open Project", "", "TactileCAD (*.tcad *.json)");
         if (p.isEmpty()) return;
         std::ifstream ifs(p.toStdString(), std::ios::binary);
         std::ostringstream oss; oss << ifs.rdbuf();
-        push_undo(); doc_ = deserialize_project_tcad(oss.str()); rebuild_model(true);
+        push_undo(); doc_ = deserialize_project_tcad_any(oss.str()); rebuild_model(true);
+    }
+    void add_wave3_feature(const std::string& kind) {
+        push_undo();
+        std::uint32_t next_id = 1;
+        for (const auto& f : doc_.features) next_id = std::max(next_id, f.id + 1);
+        const double cx = current_mesh_.bbox_center.x;
+        const double cy = current_mesh_.bbox_center.y;
+        const double zt = current_mesh_.bbox_zmax;
+        FeatureNode fn; fn.id = next_id;
+        if (kind == "Loft") {
+            fn.type = FeatureType::Loft; fn.name = "Tapered Loft";
+            fn.wp_origin = {cx, cy, zt}; fn.radius = 8.0; fn.top_scale = 0.55; fn.height_or_depth = 10.0;
+        } else if (kind == "Sweep") {
+            fn.type = FeatureType::Sweep; fn.name = "Pipe Sweep";
+            fn.radius = 2.5; fn.height_or_depth = 10.0;
+            fn.sweep_path_pts = {{cx - 18.0, cy, zt - 0.5}, {cx - 18.0, cy, zt + 10.0}, {cx - 6.0, cy, zt + 14.0}};
+        } else if (kind == "CircularPattern") {
+            fn.type = FeatureType::CircularPattern; fn.name = "Circular Pattern 4x";
+            fn.pattern_origin = {cx, cy, zt}; fn.pattern_count = 4; fn.pattern_spacing_mm = 9.0; fn.radius = 2.0; fn.height_or_depth = 5.0;
+        } else if (kind == "Mirror") {
+            fn.type = FeatureType::Mirror; fn.name = "Mirror Solid";
+            fn.pattern_origin = {0.0, 0.0, 0.0}; fn.pattern_axis = {1.0, 0.0, 0.0};
+        } else if (kind == "TopRimFillet") {
+            fn.type = FeatureType::CornerFillet; fn.name = "Top Rim Fillet R2";
+            fn.edge_filter_mode = "top_rim"; fn.corner_radii = {{0, 2.0}};
+        }
+        doc_.features.push_back(std::move(fn));
+        doc_.rollback_count = 999;
+        rebuild_model(false);
+        show_echo(QString::fromStdString("+" + kind));
+    }
+    bool eventFilter(QObject* obj, QEvent* ev) override {
+        if (obj == inspector_drag_handle_) {
+            if (ev->type() == QEvent::MouseButtonPress) {
+                sheet_drag_y0_ = static_cast<QMouseEvent*>(ev)->globalPosition().y();
+                sheet_dragging_ = true;
+                return true;
+            } else if (ev->type() == QEvent::MouseButtonRelease && sheet_dragging_) {
+                const double dy = static_cast<QMouseEvent*>(ev)->globalPosition().y() - sheet_drag_y0_;
+                sheet_dragging_ = false;
+                if (dy < -36.0) inspector_detent_ = 2;
+                else if (dy > 48.0) inspector_detent_ = (inspector_detent_ == 2) ? 1 : 0;
+                update_hud_layout();
+                return true;
+            }
+        }
+        return QMainWindow::eventFilter(obj, ev);
     }
 
     struct CtxBtn { QPushButton* btn; QString label; };
+    QWidget* inspector_drag_handle_ = nullptr;
+    bool sheet_dragging_ = false;
+    double sheet_drag_y0_ = 0.0;
     CadViewportWidget* viewport_ = nullptr;
     ViewCubeWidget* viewcube_ = nullptr;
     RotaryScrubDial* scrub_dial_ = nullptr;

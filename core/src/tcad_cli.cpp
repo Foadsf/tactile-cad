@@ -221,7 +221,7 @@ int main(int argc, char** argv) {
         if (cmd == "build") {
             if (argc < 3) throw std::runtime_error("Missing input .tcad path");
             const std::string in_path = argv[2];
-            std::string step_out, tmf_out, stl_out, dxf_out, svg_out, mesh_json_out;
+            std::string step_out, tmf_out, stl_out, dxf_out, svg_out, mesh_json_out, tcad_zip_out;
             double tol = 0.02;
             for (int i = 3; i < argc; ++i) {
                 const std::string arg = argv[i];
@@ -231,9 +231,10 @@ int main(int argc, char** argv) {
                 else if (arg == "--dxf" && i + 1 < argc) dxf_out = argv[++i];
                 else if (arg == "--svg" && i + 1 < argc) svg_out = argv[++i];
                 else if (arg == "--mesh-json" && i + 1 < argc) mesh_json_out = argv[++i];
+                else if (arg == "--tcad-zip" && i + 1 < argc) tcad_zip_out = argv[++i];
                 else if (arg == "--tol" && i + 1 < argc) tol = std::stod(argv[++i]);
             }
-            const auto doc = deserialize_project_tcad(read_file(in_path));
+            const auto doc = deserialize_project_tcad_any(read_file(in_path));
             const auto built = build_project(doc, tol);
             std::cout << std::fixed << std::setprecision(3)
                       << "Built '" << doc.name << "' (" << built.active_feature_count << " active features)\n"
@@ -277,6 +278,24 @@ int main(int argc, char** argv) {
                 write_text(mesh_json_out, mesh_to_json(built, doc));
                 std::cout << "  Wrote MeshJSON: " << mesh_json_out << "\n";
             }
+            if (!tcad_zip_out.empty()) {
+                const auto step = export_step_ap242_full(built.solid, doc.name);
+                const auto mjson = mesh_to_json(built, doc);
+                const auto zbytes = export_tcad_zip_bytes(doc, step, mjson);
+                write_bytes(tcad_zip_out, zbytes);
+                std::cout << "  Wrote TCAD-ZIP: " << tcad_zip_out << " (" << zbytes.size() << " bytes)\n";
+            }
+            return 0;
+        }
+
+        if (cmd == "solve-sketch-graph") {
+            if (argc < 3) throw std::runtime_error("Missing sketch graph JSON path");
+            const std::string raw = read_file(argv[2]);
+            const size_t need = tcad_solve_sketch_graph_json(raw.c_str(), nullptr, 0);
+            if (need == 0) throw std::runtime_error("DogLeg sketch graph solve failed");
+            std::string out(need + 1, '\0');
+            tcad_solve_sketch_graph_json(raw.c_str(), out.data(), out.size());
+            std::cout << out.c_str() << "\n";
             return 0;
         }
 
