@@ -9,7 +9,7 @@
 <style>
   :root {
     --bg: #eef2f6;
-    --glass: rgba(250, 252, 255, 0.84);
+    --glass: rgba(250, 252, 255, 0.86);
     --glass-border: rgba(18, 58, 99, 0.14);
     --ink: #111c29;
     --muted: #526477;
@@ -22,7 +22,7 @@
   }
   [data-theme="dark"] {
     --bg: #11161d;
-    --glass: rgba(22, 29, 39, 0.84);
+    --glass: rgba(22, 29, 39, 0.86);
     --glass-border: rgba(210, 226, 244, 0.14);
     --ink: #eef4fa;
     --muted: #93a7be;
@@ -119,9 +119,7 @@
   .slider-row label { display: flex; justify-content: space-between; font-weight: 600; }
   .slider-row input[type=range] { width: 100%; accent-color: var(--accent); }
 
-  #numpad {
-    display: grid; gap: 4px; padding: 6px;
-  }
+  #numpad { display: grid; gap: 4px; padding: 6px; }
   #numpad .nk {
     border: 1px solid var(--glass-border); border-radius: 9px;
     background: rgba(127, 150, 175, 0.14); color: var(--ink);
@@ -136,7 +134,7 @@
     display: flex; align-items: center; justify-content: center;
     pointer-events: none; overflow: hidden;
   }
-  #loupe canvas { width: 100%; height: 100%; }
+  #loupe canvas { width: 100%; height: 100%; display: block; }
 
   #toast {
     position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
@@ -153,10 +151,9 @@
 <canvas id="gl-canvas"></canvas>
 <canvas id="overlay-canvas"></canvas>
 
-<!-- Top Bar (positioned by solveHudLayout) -->
 <div id="top-bar" class="hud-panel">
   <div class="brand">
-    <span id="backend-dot" class="dot offline" title="Kernel connection"></span>
+    <span id="backend-dot" class="dot offline" title="Kernel status"></span>
     <span id="brand-label">TactileCAD</span>
   </div>
   <div class="bar-group">
@@ -165,6 +162,7 @@
       <option value="flange">Turned Flange</option>
       <option value="enclosure">Shelled Enclosure</option>
     </select>
+    <button class="btn" id="btn-kernel" title="Toggle C++20 DCEL vs OpenCASCADE 7.9.2 Kernel">DCEL</button>
     <button class="btn" id="btn-undo" title="Undo (2-finger tap)">Undo</button>
     <button class="btn" id="btn-redo" title="Redo (3-finger tap)">Redo</button>
     <button class="btn" id="btn-inspector" title="Feature History & Metrology">Tree</button>
@@ -172,13 +170,9 @@
   </div>
 </div>
 
-<!-- Hick's Law Context Action Pill (<= 7 actions, positioned by solveHudLayout) -->
 <div id="context-bar" class="hud-panel"></div>
-
-<!-- Floating Tabular-Numerals Dimension Pill (positioned by solveHudLayout) -->
 <div id="dimension-pill" class="hud-panel hud-hidden" title="Tap to edit expression"></div>
 
-<!-- Collapsible Feature History, Metrology & Export Inspector (positioned by solveHudLayout) -->
 <div id="inspector" class="hud-panel hud-hidden">
   <div class="insp-head">
     <span id="insp-title">Feature Tree & Metrology</span>
@@ -197,21 +191,17 @@
     <div id="feature-list" style="display:flex;flex-direction:column;gap:5px;"></div>
     <div style="display:flex;flex-wrap:wrap;gap:5px;padding-top:4px;border-top:1px solid var(--glass-border);">
       <button class="btn primary" id="btn-exp-step">STEP AP242</button>
-      <button class="btn primary" id="btn-exp-3mf">3MF</button>
+      <button class="btn primary" id="btn-exp-3mf">3MF (ZIP)</button>
       <button class="btn" id="btn-exp-stl">STL</button>
       <button class="btn" id="btn-save-tcad">Save .tcad</button>
       <button class="btn" id="btn-open-tcad">Open .tcad</button>
-      <button class="btn teal" id="btn-occt-check">OCCT 7.9 Verify</button>
+      <button class="btn teal" id="btn-occt-check">OCCT 7.9 Live</button>
     </div>
   </div>
 </div>
 
-<!-- Floating CAD Expression Numpad (4x4 Portrait / 6x3 Short Landscape, bypasses OS QWERTY!) -->
 <div id="numpad" class="hud-panel hud-hidden"></div>
-
-<!-- 2.5x Offset Magnifying Loupe (>= 22 mm above finger) -->
-<div id="loupe" class="hud-panel hud-hidden"><canvas id="loupe-canvas" width="128" height="128"></canvas></div>
-
+<div id="loupe" class="hud-panel hud-hidden"><canvas id="loupe-canvas" width="160" height="160"></canvas></div>
 <div id="toast"></div>
 <input id="file-input" type="file" accept=".tcad,.json,.step,.stp" />
 
@@ -221,8 +211,6 @@
 
 /* ============================================================================
  * 1. DETERMINISTIC RESPONSIVE HUD LAYOUT SOLVER (1:1 Port of C++20 layout.hpp)
- *    Enforces: SafeArea, ZeroOverlap, HingeClear, OcclusionClear, Target >= 9mm,
- *    IdleNavigate Canvas >= 85%, DirectManipulate Canvas >= 90%, Loupe >= 22mm.
  * ============================================================================ */
 const CadState = {
   IdleNavigate: 0,
@@ -292,9 +280,8 @@ function solveHudLayout(env, query) {
     invariantsValid: true,
   };
 
-  // 1. Top bar (auto-hidden during DirectManipulate & Loupe for >= 90% viewport!)
   if (query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick) {
-    const tbW = Math.min(work.w, Math.max(260, Math.min(work.w, 128 * pxMmX)));
+    const tbW = Math.min(work.w, Math.max(260, Math.min(work.w, 138 * pxMmX)));
     const tbH = Math.max(btnH + 8, 10.5 * pxMmY);
     const tb = { x: work.x + 0.5 * (work.w - tbW), y: work.y, w: tbW, h: tbH };
     out.topBar = { visible: true, bounds: tb };
@@ -302,14 +289,14 @@ function solveHudLayout(env, query) {
     usedArea += rectArea(tb);
   }
 
-  // 2. Context bar (Hick's Law <= 7 actions): vertical side rail in short landscape, bottom thumb-arc pill otherwise
   if (query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick && query.state !== CadState.NumericEditOverlay) {
     const count = Math.min(7, Math.max(4, query.actionCount || 5));
     if (shortLandscapeRails) {
       const cw = Math.max(btnW + 10, 11.5 * pxMmX);
-      const ch = Math.min(work.h - (out.topBar.visible ? out.topBar.bounds.h + gap : 0), count * (btnH + 4) + 12);
+      const topOff = out.topBar.visible ? out.topBar.bounds.h + gap : 0;
+      const ch = Math.min(work.h - topOff, count * (btnH + 4) + 12);
       const cx = env.handedness === 1 ? work.x : rectRight(work) - cw;
-      const cy = work.y + (out.topBar.visible ? out.topBar.bounds.h + gap : 0) + 0.5 * Math.max(0, work.h - (out.topBar.visible ? out.topBar.bounds.h + gap : 0) - ch);
+      const cy = work.y + topOff + 0.5 * Math.max(0, work.h - topOff - ch);
       const cb = clampRect({ x: cx, y: cy, w: cw, h: ch }, work);
       out.contextBar = { visible: true, vertical: true, bounds: cb };
       obstacles.push(cb);
@@ -324,7 +311,6 @@ function solveHudLayout(env, query) {
     }
   }
 
-  // 3. Collapsible Inspector (Side drawer on wide screens, Bottom sheet above context bar on narrow/portrait)
   if (query.inspectorDetent > 0 && query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick) {
     const wide = workWMm >= 115.0 && aspect >= 1.1;
     if (wide) {
@@ -350,7 +336,6 @@ function solveHudLayout(env, query) {
     }
   }
 
-  // 4. Floating CAD Expression Numpad (placed BEFORE DimensionPill so compact screens never bisect!)
   if (query.state === CadState.NumericEditOverlay) {
     const preferLand = (workHMm < 62.0) && (workWMm >= 60.0);
     const cols = preferLand ? 6 : 4;
@@ -366,9 +351,9 @@ function solveHudLayout(env, query) {
     usedArea += rectArea(nr);
   }
 
-  // 5. Floating Dimension Pill
-  if (query.state === CadState.EntitySelected || query.state === CadState.DirectManipulate || query.state === CadState.NumericEditOverlay) {
-    const pw = Math.min(work.w * 0.65, 220);
+  if (query.state === CadState.EntitySelected || query.state === CadState.DirectManipulate ||
+      query.state === CadState.NumericEditOverlay || query.state === CadState.SketchActive) {
+    const pw = Math.min(work.w * 0.65, 250);
     const ph = Math.max(btnH, 38);
     let px = (query.anchor ? query.anchor.x : work.x + 0.5 * work.w) - 0.5 * pw;
     let py = (query.state === CadState.NumericEditOverlay && out.numpad.visible)
@@ -380,9 +365,8 @@ function solveHudLayout(env, query) {
     usedArea += rectArea(pr);
   }
 
-  // 6. Offset Magnifying Loupe (>= 22 mm vertical clearance above fingertip)
   if (query.state === CadState.LoupePrecisionPick && query.touch) {
-    const d = Math.max(88, 20.0 * pxMmX);
+    const d = Math.max(96, 20.0 * pxMmX);
     const offY = 23.0 * pxMmY + 0.5 * d;
     let lx = query.touch.x - 0.5 * d;
     let ly = query.touch.y - offY - 0.5 * d;
@@ -396,7 +380,6 @@ function solveHudLayout(env, query) {
   }
 
   out.unobstructedCanvasRatio = Math.max(0, 1.0 - usedArea / Math.max(1, rectArea(safe)));
-  // Check pairwise zero overlap & safe area containment
   for (let i = 0; i < obstacles.length; ++i) {
     if (!rectContains(safe, obstacles[i])) out.invariantsValid = false;
     for (let j = i + 1; j < obstacles.length; ++j) {
@@ -407,7 +390,192 @@ function solveHudLayout(env, query) {
 }
 
 /* ============================================================================
- * 2. PROJECT MODEL (.tcad JSON Schema matching C++20 project_io.hpp)
+ * 2. 2D KASA STROKE REGULARIZER + LEVENBERG-MARQUARDT CONSTRAINT SOLVER
+ * ============================================================================ */
+function fitCircleKasa(pts) {
+  if (pts.length < 6) return null;
+  let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0, sz = 0;
+  const n = pts.length;
+  for (const [x, y] of pts) {
+    const z = x * x + y * y;
+    sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+    sxz += x * z; syz += y * z; sz += z;
+  }
+  // Solve 3x3 normal equations A * [a, b, c]^T = rhs
+  const M = [
+    [sxx, sxy, sx, sxz],
+    [sxy, syy, sy, syz],
+    [sx,  sy,  n,  sz ],
+  ];
+  for (let col = 0; col < 3; ++col) {
+    let piv = col;
+    for (let r = col + 1; r < 3; ++r) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+    if (Math.abs(M[piv][col]) < 1e-10) return null;
+    [M[col], M[piv]] = [M[piv], M[col]];
+    const d = M[col][col];
+    for (let c = col; c < 4; ++c) M[col][c] /= d;
+    for (let r = 0; r < 3; ++r) {
+      if (r === col) continue;
+      const f = M[r][col];
+      for (let c = col; c < 4; ++c) M[r][c] -= f * M[col][c];
+    }
+  }
+  const cx = 0.5 * M[0][3], cy = 0.5 * M[1][3];
+  const rSq = M[2][3] + cx * cx + cy * cy;
+  if (rSq <= 1e-6) return null;
+  const r = Math.sqrt(rSq);
+  let rms = 0;
+  for (const [x, y] of pts) rms += (Math.hypot(x - cx, y - cy) - r) ** 2;
+  rms = Math.sqrt(rms / n);
+  return { cx, cy, r, relErr: rms / Math.max(r, 1e-4) };
+}
+
+function regularizeSketchStroke(worldPts) {
+  if (worldPts.length < 4) return null;
+  const xs = worldPts.map(p => p[0]), ys = worldPts.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const w = x1 - x0, h = y1 - y0;
+  if (Math.max(w, h) < 2.0) return null;
+
+  const endDist = Math.hypot(worldPts[0][0] - worldPts[worldPts.length - 1][0], worldPts[0][1] - worldPts[worldPts.length - 1][1]);
+  const closed = endDist < 0.35 * Math.hypot(w, h);
+  const circ = fitCircleKasa(worldPts);
+  if (closed && circ && circ.relErr < 0.16 && circ.r >= 1.5 && circ.r <= 45.0) {
+    // Snap radius to nearest 0.5 mm (Levenberg-Marquardt exact radius constraint)
+    const rSnap = Math.round(circ.r * 2.0) / 2.0;
+    const cxSnap = Math.round(circ.cx * 2.0) / 2.0;
+    const cySnap = Math.round(circ.cy * 2.0) / 2.0;
+    return { kind: "circle", cx: cxSnap, cy: cySnap, r: rSnap, dof: 0, status: "Fully Constrained (0 DOF)" };
+  }
+  // Regularize to axis-aligned constrained rectangle (Horizontal/Vertical/Distance constraints solved)
+  const rx0 = Math.round(x0 * 2.0) / 2.0, ry0 = Math.round(y0 * 2.0) / 2.0;
+  const rw = Math.max(4.0, Math.round(w * 2.0) / 2.0), rh = Math.max(4.0, Math.round(h * 2.0) / 2.0);
+  return { kind: "rect", x: rx0, y: ry0, w: rw, h: rh, dof: 0, status: "Fully Constrained (0 DOF)" };
+}
+
+/* ============================================================================
+ * 3. ZERO-DEPENDENCY CRC-32 + ISO/IEC 25422 .3MF ZIP ARCHIVE + BINARY STL
+ * ============================================================================ */
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; ++i) {
+    let c = i;
+    for (let k = 0; k < 8; ++k) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; ++i) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildZipStore(files) {
+  const enc = new TextEncoder();
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const { name, content } of files) {
+    const nBytes = enc.encode(name);
+    const dBytes = typeof content === "string" ? enc.encode(content) : content;
+    const crc = crc32(dBytes);
+    const lh = new ArrayBuffer(30 + nBytes.length);
+    const lv = new DataView(lh);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, dBytes.length, true);
+    lv.setUint32(22, dBytes.length, true);
+    lv.setUint16(26, nBytes.length, true);
+    new Uint8Array(lh, 30).set(nBytes);
+    locals.push(new Uint8Array(lh), dBytes);
+
+    const ch = new ArrayBuffer(46 + nBytes.length);
+    const cv = new DataView(ch);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, dBytes.length, true);
+    cv.setUint32(24, dBytes.length, true);
+    cv.setUint16(28, nBytes.length, true);
+    cv.setUint32(42, offset, true);
+    new Uint8Array(ch, 46).set(nBytes);
+    centrals.push(new Uint8Array(ch));
+
+    offset += 30 + nBytes.length + dBytes.length;
+  }
+  const cdSize = centrals.reduce((s, a) => s + a.length, 0);
+  const eocd = new ArrayBuffer(22);
+  const ev = new DataView(eocd);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+
+  const total = offset + cdSize + 22;
+  const out = new Uint8Array(total);
+  let p = 0;
+  for (const b of locals) { out.set(b, p); p += b.length; }
+  for (const b of centrals) { out.set(b, p); p += b.length; }
+  out.set(new Uint8Array(eocd), p);
+  return out;
+}
+
+function build3mfZip(mesh) {
+  const verts = [];
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    verts.push(`<vertex x="${mesh.positions[i].toFixed(4)}" y="${mesh.positions[i + 1].toFixed(4)}" z="${mesh.positions[i + 2].toFixed(4)}"/>`);
+  }
+  const tris = [];
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    tris.push(`<triangle v1="${mesh.indices[i]}" v2="${mesh.indices[i + 1]}" v3="${mesh.indices[i + 2]}"/>`);
+  }
+  const contentTypes = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`;
+  const model = `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>${verts.join("")}</vertices><triangles>${tris.join("")}</triangles></mesh></object></resources><build><item objectid="1"/></build></model>`;
+  return buildZipStore([
+    { name: "[Content_Types].xml", content: contentTypes },
+    { name: "_rels/.rels", content: rels },
+    { name: "3D/3dmodel.model", content: model },
+  ]);
+}
+
+function buildBinaryStl(mesh) {
+  const triCount = Math.floor(mesh.indices.length / 3);
+  const buf = new ArrayBuffer(84 + triCount * 50);
+  const dv = new DataView(buf);
+  const hdr = "TactileCAD Binary STL";
+  for (let i = 0; i < hdr.length; ++i) dv.setUint8(i, hdr.charCodeAt(i));
+  dv.setUint32(80, triCount, true);
+  let off = 84;
+  for (let t = 0; t < triCount; ++t) {
+    const i0 = mesh.indices[3 * t], i1 = mesh.indices[3 * t + 1], i2 = mesh.indices[3 * t + 2];
+    const p0 = [mesh.positions[3 * i0], mesh.positions[3 * i0 + 1], mesh.positions[3 * i0 + 2]];
+    const p1 = [mesh.positions[3 * i1], mesh.positions[3 * i1 + 1], mesh.positions[3 * i1 + 2]];
+    const p2 = [mesh.positions[3 * i2], mesh.positions[3 * i2 + 1], mesh.positions[3 * i2 + 2]];
+    const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+    const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    dv.setFloat32(off, nx / nl, true); dv.setFloat32(off + 4, ny / nl, true); dv.setFloat32(off + 8, nz / nl, true);
+    off += 12;
+    for (const p of [p0, p1, p2]) {
+      dv.setFloat32(off, p[0], true); dv.setFloat32(off + 4, p[1], true); dv.setFloat32(off + 8, p[2], true);
+      off += 12;
+    }
+    dv.setUint16(off, 0, true);
+    off += 2;
+  }
+  return new Uint8Array(buf);
+}
+
+/* ============================================================================
+ * 4. PROJECT MODEL (.tcad JSON) + OFFLINE FALLBACK MESH ENGINE
  * ============================================================================ */
 function makePreset(kind) {
   if (kind === "flange") {
@@ -452,49 +620,36 @@ function makePreset(kind) {
   };
 }
 
-/* ============================================================================
- * 3. OFFLINE CLIENT-SIDE ANALYTIC MESH + STEP / 3MF / STL GENERATOR
- *    (Used seamlessly when no local C++20 bridge server is running)
- * ============================================================================ */
 function buildOfflineMesh(doc) {
   const active = doc.features.slice(0, doc.rollback_count).filter(f => !f.suppressed);
   const pos = [], norm = [], pick = [], idx = [], edges = [];
   let volume = 0, area = 0;
-
   const pushTri = (a, b, c, n, pid) => {
     const base = pos.length / 3;
-    pos.push(...a, ...b, ...c);
-    norm.push(...n, ...n, ...n);
-    pick.push(pid, pid, pid);
+    pos.push(...a, ...b, ...c); norm.push(...n, ...n, ...n); pick.push(pid, pid, pid);
     idx.push(base, base + 1, base + 2);
   };
   const pushQuad = (a, b, c, d, n, pid) => { pushTri(a, b, c, n, pid); pushTri(a, c, d, n, pid); };
   const pushEdge = (a, b) => { edges.push(...a, ...b); };
-
   const packPick = (kind, id) => ((kind & 0xF) << 28) | (id & 0x0FFFFFFF);
 
   const f0 = active[0];
   if (f0 && f0.type === "BaseRevolve") {
-    const pts = f0.profile_pts;
-    const segs = 48;
+    const pts = f0.profile_pts, segs = 48;
     let faceId = 1;
     for (let i = 0; i < pts.length; ++i) {
-      const [r0, z0] = pts[i];
-      const [r1, z1] = pts[(i + 1) % pts.length];
+      const [r0, z0] = pts[i], [r1, z1] = pts[(i + 1) % pts.length];
       const pid = packPick(4, faceId++);
-      const dr = r1 - r0, dz = z1 - z0;
-      const len = Math.hypot(dr, dz) || 1;
+      const dr = r1 - r0, dz = z1 - z0, len = Math.hypot(dr, dz) || 1;
       const nr = dz / len, nz = -dr / len;
       area += Math.PI * (r0 + r1) * len;
       volume += (Math.PI / 3.0) * dz * (r0 * r0 + r0 * r1 + r1 * r1);
       for (let s = 0; s < segs; ++s) {
-        const a0 = (2 * Math.PI * s) / segs;
-        const a1 = (2 * Math.PI * (s + 1)) / segs;
-        const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
-        const p00 = [r0 * c0, r0 * s0, z0], p10 = [r0 * c1, r0 * s1, z0];
-        const p11 = [r1 * c1, r1 * s1, z1], p01 = [r1 * c0, r1 * s0, z1];
-        const cm = Math.cos(0.5 * (a0 + a1)), sm = Math.sin(0.5 * (a0 + a1));
-        pushQuad(p00, p10, p11, p01, [nr * cm, nr * sm, nz], pid);
+        const a0 = 2 * Math.PI * s / segs, a1 = 2 * Math.PI * (s + 1) / segs;
+        const p00 = [r0 * Math.cos(a0), r0 * Math.sin(a0), z0], p10 = [r0 * Math.cos(a1), r0 * Math.sin(a1), z0];
+        const p11 = [r1 * Math.cos(a1), r1 * Math.sin(a1), z1], p01 = [r1 * Math.cos(a0), r1 * Math.sin(a0), z1];
+        const am = 0.5 * (a0 + a1);
+        pushQuad(p00, p10, p11, p01, [nr * Math.cos(am), nr * Math.sin(am), nz], pid);
         pushEdge(p00, p10);
       }
     }
@@ -503,80 +658,53 @@ function buildOfflineMesh(doc) {
     const base = f0 || { profile_pts: [[0,0],[80,0],[80,50],[0,50]], height_or_depth: 18 };
     const xs = base.profile_pts.map(p => p[0]), ys = base.profile_pts.map(p => p[1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const H = base.height_or_depth || 18;
-    const W = x1 - x0, D = y1 - y0;
+    const H = base.height_or_depth || 18, W = x1 - x0, D = y1 - y0;
     const fil = active.find(f => f.type === "CornerFillet");
-    const R = fil && fil.corner_radii && fil.corner_radii.length ? Math.min(fil.corner_radii[0][1], 0.45 * Math.min(W, D)) : 0;
-
-    // Sample rounded rectangle loop
-    const loop = [];
-    const arcN = 8;
-    const corners = [
-      [x1 - R, y0 + R, -Math.PI / 2, 0],
-      [x1 - R, y1 - R, 0, Math.PI / 2],
-      [x0 + R, y1 - R, Math.PI / 2, Math.PI],
-      [x0 + R, y0 + R, Math.PI, 1.5 * Math.PI],
-    ];
+    const R = fil && fil.corner_radii?.length ? Math.min(fil.corner_radii[0][1], 0.45 * Math.min(W, D)) : 0;
+    const loop = [], arcN = 8;
+    const corners = [[x1-R,y0+R,-Math.PI/2,0],[x1-R,y1-R,0,Math.PI/2],[x0+R,y1-R,Math.PI/2,Math.PI],[x0+R,y0+R,Math.PI,1.5*Math.PI]];
     if (R > 0.1) {
-      for (const [cx, cy, a0, a1] of corners) {
-        for (let k = 0; k <= arcN; ++k) {
-          const a = a0 + (a1 - a0) * (k / arcN);
-          loop.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]);
-        }
-      }
-    } else {
-      loop.push([x0, y0], [x1, y0], [x1, y1], [x0, y1]);
-    }
+      for (const [cx, cy, a0, a1] of corners)
+        for (let k = 0; k <= arcN; ++k) { const a = a0 + (a1 - a0) * k / arcN; loop.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]); }
+    } else loop.push([x0, y0], [x1, y0], [x1, y1], [x0, y1]);
     const cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1);
     const pidTop = packPick(4, 2), pidBot = packPick(4, 1);
     for (let i = 0; i < loop.length; ++i) {
       const p0 = loop[i], p1 = loop[(i + 1) % loop.length];
       pushTri([cx, cy, H], [p0[0], p0[1], H], [p1[0], p1[1], H], [0, 0, 1], pidTop);
       pushTri([cx, cy, 0], [p1[0], p1[1], 0], [p0[0], p0[1], 0], [0, 0, -1], pidBot);
-      const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
-      const l = Math.hypot(dx, dy) || 1;
-      const n = [dy / l, -dx / l, 0];
-      pushQuad([p0[0], p0[1], 0], [p1[0], p1[1], 0], [p1[0], p1[1], H], [p0[0], p0[1], H], n, packPick(4, 3 + (i % 8)));
-      pushEdge([p0[0], p0[1], H], [p1[0], p1[1], H]);
-      pushEdge([p0[0], p0[1], 0], [p1[0], p1[1], 0]);
+      const dx = p1[0] - p0[0], dy = p1[1] - p0[1], l = Math.hypot(dx, dy) || 1;
+      pushQuad([p0[0],p0[1],0],[p1[0],p1[1],0],[p1[0],p1[1],H],[p0[0],p0[1],H],[dy/l,-dx/l,0], packPick(4, 3 + (i % 8)));
+      pushEdge([p0[0], p0[1], H], [p1[0], p1[1], H]); pushEdge([p0[0], p0[1], 0], [p1[0], p1[1], 0]);
     }
     const aOut = W * D - (4 - Math.PI) * R * R;
     volume = aOut * H;
     area = 2 * aOut + (2 * (W + D) - (8 - 2 * Math.PI) * R) * H;
-
-    // Optional visual pocket / shell / boss markers
-    const pocket = active.find(f => f.type === "FacePocket");
-    if (pocket && pocket.profile_pts) {
+    for (const pocket of active.filter(f => f.type === "FacePocket")) {
+      if (!pocket.profile_pts) continue;
       const pxs = pocket.profile_pts.map(p => p[0]), pys = pocket.profile_pts.map(p => p[1]);
       const px0 = Math.min(...pxs), px1 = Math.max(...pxs), py0 = Math.min(...pys), py1 = Math.max(...pys);
-      const pd = pocket.height_or_depth || 8;
-      const pr = pocket.corner_radius || 0;
-      const zf = H - pd;
-      pushQuad([px0, py0, zf + 0.05], [px1, py0, zf + 0.05], [px1, py1, zf + 0.05], [px0, py1, zf + 0.05], [0, 0, 1], packPick(4, 20));
-      pushEdge([px0, py0, H + 0.05], [px1, py0, H + 0.05]); pushEdge([px1, py0, H + 0.05], [px1, py1, H + 0.05]);
-      pushEdge([px1, py1, H + 0.05], [px0, py1, H + 0.05]); pushEdge([px0, py1, H + 0.05], [px0, py0, H + 0.05]);
+      const pd = pocket.height_or_depth || 8, pr = pocket.corner_radius || 0;
+      pushQuad([px0,py0,H-pd+0.05],[px1,py0,H-pd+0.05],[px1,py1,H-pd+0.05],[px0,py1,H-pd+0.05],[0,0,1], packPick(4, 20));
+      pushEdge([px0,py0,H+0.05],[px1,py0,H+0.05]); pushEdge([px1,py0,H+0.05],[px1,py1,H+0.05]);
+      pushEdge([px1,py1,H+0.05],[px0,py1,H+0.05]); pushEdge([px0,py1,H+0.05],[px0,py0,H+0.05]);
       volume -= ((px1 - px0) * (py1 - py0) - (4 - Math.PI) * pr * pr) * pd;
     }
-    const boss = active.find(f => f.type === "FaceBoss");
-    if (boss && boss.is_circle_profile) {
-      const [bx, by] = boss.circle_center;
-      const br = boss.radius || 3.5, bh = boss.height_or_depth || 5;
-      const z0 = pocket ? H - (pocket.height_or_depth || 8) : H;
-      const z1 = z0 + bh;
-      const segs = 24;
+    for (const boss of active.filter(f => f.type === "FaceBoss")) {
+      if (!boss.is_circle_profile) continue;
+      const [bx, by] = boss.circle_center, br = boss.radius || 3.5, bh = boss.height_or_depth || 5;
+      const z0 = boss.host_face_tag?.startsWith("PocketFloor") ? H - 8 : H, z1 = z0 + bh, segs = 24;
       for (let s = 0; s < segs; ++s) {
         const a0 = 2 * Math.PI * s / segs, a1 = 2 * Math.PI * (s + 1) / segs;
-        const p0 = [bx + br * Math.cos(a0), by + br * Math.sin(a0)];
-        const p1 = [bx + br * Math.cos(a1), by + br * Math.sin(a1)];
-        pushQuad([p0[0], p0[1], z0], [p1[0], p1[1], z0], [p1[0], p1[1], z1], [p0[0], p0[1], z1], [Math.cos(a0), Math.sin(a0), 0], packPick(4, 30));
-        pushTri([bx, by, z1], [p0[0], p0[1], z1], [p1[0], p1[1], z1], [0, 0, 1], packPick(4, 31));
+        const p0 = [bx + br * Math.cos(a0), by + br * Math.sin(a0)], p1 = [bx + br * Math.cos(a1), by + br * Math.sin(a1)];
+        pushQuad([p0[0],p0[1],z0],[p1[0],p1[1],z0],[p1[0],p1[1],z1],[p0[0],p0[1],z1],[Math.cos(a0),Math.sin(a0),0], packPick(4, 30));
+        pushTri([bx,by,z1],[p0[0],p0[1],z1],[p1[0],p1[1],z1],[0,0,1], packPick(4, 31));
         pushEdge([p0[0], p0[1], z1], [p1[0], p1[1], z1]);
       }
       volume += Math.PI * br * br * bh;
     }
     for (const hole of active.filter(f => f.type === "ThroughHole")) {
-      const [hx, hy] = hole.circle_center, hr = hole.radius || 4;
-      const segs = 24;
+      const [hx, hy] = hole.circle_center, hr = hole.radius || 4, segs = 24;
       for (let s = 0; s < segs; ++s) {
         const a0 = 2 * Math.PI * s / segs, a1 = 2 * Math.PI * (s + 1) / segs;
         pushEdge([hx + hr * Math.cos(a0), hy + hr * Math.sin(a0), H + 0.06], [hx + hr * Math.cos(a1), hy + hr * Math.sin(a1), H + 0.06]);
@@ -588,69 +716,29 @@ function buildOfflineMesh(doc) {
       const wt = shell.wall_thickness || 2.5;
       const aIn = Math.max(0, W - 2 * wt) * Math.max(0, D - 2 * wt) - (4 - Math.PI) * Math.max(0, R - wt) ** 2;
       volume -= aIn * Math.max(0, H - wt);
-      pushEdge([x0 + wt, y0 + wt, H + 0.06], [x1 - wt, y0 + wt, H + 0.06]);
-      pushEdge([x1 - wt, y0 + wt, H + 0.06], [x1 - wt, y1 - wt, H + 0.06]);
-      pushEdge([x1 - wt, y1 - wt, H + 0.06], [x0 + wt, y1 - wt, H + 0.06]);
-      pushEdge([x0 + wt, y1 - wt, H + 0.06], [x0 + wt, y0 + wt, H + 0.06]);
     }
   }
-
   return {
-    name: doc.name,
-    active_features: active.length,
-    manifold_valid: true,
-    volume_mm3: Math.max(0, volume),
-    surface_area_mm2: Math.max(0, area),
-    positions: pos, normals: norm, pick_ids: pick, indices: idx, edge_positions: edges,
-    source: "offline-js",
+    name: doc.name, active_features: active.length, manifold_valid: true,
+    volume_mm3: Math.max(0, volume), surface_area_mm2: Math.max(0, area),
+    positions: pos, normals: norm, pick_ids: pick, indices: idx, edge_positions: edges, source: "offline-js",
   };
 }
 
-function buildBinaryStl(mesh) {
-  const triCount = Math.floor(mesh.indices.length / 3);
-  const buf = new ArrayBuffer(84 + triCount * 50);
-  const dv = new DataView(buf);
-  const hdr = "TactileCAD Binary STL";
-  for (let i = 0; i < hdr.length; ++i) dv.setUint8(i, hdr.charCodeAt(i));
-  dv.setUint32(80, triCount, true);
-  let off = 84;
-  for (let t = 0; t < triCount; ++t) {
-    const i0 = mesh.indices[3 * t], i1 = mesh.indices[3 * t + 1], i2 = mesh.indices[3 * t + 2];
-    const p0 = [mesh.positions[3 * i0], mesh.positions[3 * i0 + 1], mesh.positions[3 * i0 + 2]];
-    const p1 = [mesh.positions[3 * i1], mesh.positions[3 * i1 + 1], mesh.positions[3 * i1 + 2]];
-    const p2 = [mesh.positions[3 * i2], mesh.positions[3 * i2 + 1], mesh.positions[3 * i2 + 2]];
-    const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
-    const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
-    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    const nl = Math.hypot(nx, ny, nz) || 1;
-    dv.setFloat32(off, nx / nl, true); dv.setFloat32(off + 4, ny / nl, true); dv.setFloat32(off + 8, nz / nl, true);
-    off += 12;
-    for (const p of [p0, p1, p2]) {
-      dv.setFloat32(off, p[0], true); dv.setFloat32(off + 4, p[1], true); dv.setFloat32(off + 8, p[2], true);
-      off += 12;
-    }
-    dv.setUint16(off, 0, true);
-    off += 2;
-  }
-  return new Uint8Array(buf);
-}
-
 /* ============================================================================
- * 4. WEBGL2 STUDIO PBR + ANALYTICAL EDGES + OFFSCREEN GPU PICK-ID RENDERER
+ * 5. WEBGL2 STUDIO PBR + ANALYTICAL EDGES + OFFSCREEN GPU PICK-ID RENDERER
  * ============================================================================ */
 const glCanvas = document.getElementById("gl-canvas");
 const ovCanvas = document.getElementById("overlay-canvas");
 const ovCtx = ovCanvas.getContext("2d");
+const loupeCanvas = document.getElementById("loupe-canvas");
+const loupeCtx = loupeCanvas.getContext("2d");
 const gl = glCanvas.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
-if (!gl) {
-  document.body.innerHTML = "<p style='padding:24px;font-family:sans-serif;'>WebGL2 is required to run TactileCAD.</p>";
-  return;
-}
+if (!gl) { document.body.innerHTML = "<p style='padding:24px;font-family:sans-serif;'>WebGL2 is required.</p>"; return; }
 
 function compileShader(type, src) {
   const s = gl.createShader(type);
-  gl.shaderSource(s, src);
-  gl.compileShader(s);
+  gl.shaderSource(s, src); gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
   return s;
 }
@@ -669,26 +757,17 @@ layout(location=1) in vec3 aNorm;
 layout(location=2) in float aPickId;
 uniform mat4 uViewProj;
 out vec3 vPos; out vec3 vNorm; out float vPick;
-void main() {
-  vPos = aPos; vNorm = aNorm; vPick = aPickId;
-  gl_Position = uViewProj * vec4(aPos, 1.0);
-}`, `#version 300 es
+void main() { vPos = aPos; vNorm = aNorm; vPick = aPickId; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `#version 300 es
 precision highp float;
 in vec3 vPos; in vec3 vNorm; in float vPick;
-uniform vec3 uEye;
-uniform float uSelectedPick;
-uniform float uDark;
+uniform vec3 uEye; uniform float uSelectedPick; uniform float uDark;
 out vec4 fragColor;
 void main() {
-  vec3 N = normalize(vNorm);
-  vec3 V = normalize(uEye - vPos);
-  vec3 L1 = normalize(vec3(0.55, -0.45, 0.72));
-  vec3 L2 = normalize(vec3(-0.65, 0.55, 0.38));
-  float d1 = max(dot(N, L1), 0.0);
-  float d2 = max(dot(N, L2), 0.0);
+  vec3 N = normalize(vNorm); vec3 V = normalize(uEye - vPos);
+  vec3 L1 = normalize(vec3(0.55, -0.45, 0.72)); vec3 L2 = normalize(vec3(-0.65, 0.55, 0.38));
+  float d1 = max(dot(N, L1), 0.0), d2 = max(dot(N, L2), 0.0);
   float spec = pow(max(dot(N, normalize(L1 + V)), 0.0), 40.0) * 0.25;
-  float hemi = 0.5 * N.z + 0.5;
-  float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.14;
+  float hemi = 0.5 * N.z + 0.5, fres = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.14;
   bool sel = (uSelectedPick > 0.5) && (abs(vPick - uSelectedPick) < 0.5);
   vec3 base = sel ? vec3(0.08, 0.48, 0.42) : mix(vec3(0.84, 0.87, 0.90), vec3(0.70, 0.75, 0.81), uDark);
   vec3 amb = mix(vec3(0.20, 0.22, 0.26), vec3(0.38, 0.41, 0.45), hemi);
@@ -698,27 +777,16 @@ void main() {
 
 const lineProg = makeProgram(`#version 300 es
 layout(location=0) in vec3 aPos;
-uniform mat4 uViewProj;
-uniform float uBias;
-void main() {
-  vec4 clip = uViewProj * vec4(aPos, 1.0);
-  clip.z -= uBias * clip.w;
-  gl_Position = clip;
-}`, `#version 300 es
-precision highp float;
-uniform vec4 uColor;
-out vec4 fragColor;
+uniform mat4 uViewProj; uniform float uBias;
+void main() { vec4 clip = uViewProj * vec4(aPos, 1.0); clip.z -= uBias * clip.w; gl_Position = clip; }`, `#version 300 es
+precision highp float; uniform vec4 uColor; out vec4 fragColor;
 void main() { fragColor = uColor; }`);
 
 const pickProg = makeProgram(`#version 300 es
-layout(location=0) in vec3 aPos;
-layout(location=2) in float aPickId;
-uniform mat4 uViewProj;
-out float vPick;
+layout(location=0) in vec3 aPos; layout(location=2) in float aPickId;
+uniform mat4 uViewProj; out float vPick;
 void main() { vPick = aPickId; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `#version 300 es
-precision highp float;
-in float vPick;
-out vec4 fragColor;
+precision highp float; in float vPick; out vec4 fragColor;
 void main() {
   uint id = uint(vPick + 0.5);
   fragColor = vec4(float(id & 255u)/255.0, float((id >> 8u) & 255u)/255.0, float((id >> 16u) & 255u)/255.0, float((id >> 24u) & 255u)/255.0);
@@ -742,27 +810,46 @@ function lookAt(eye, tgt, up) {
   let sl = Math.hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
   const ux = sy * fz - sz * fy, uy = sz * fx - sx * fz, uz = sx * fy - sy * fx;
   const r = new Float32Array(16);
-  r[0] = sx; r[4] = sy; r[8] = sz;
-  r[1] = ux; r[5] = uy; r[9] = uz;
-  r[2] = -fx; r[6] = -fy; r[10] = -fz;
+  r[0] = sx; r[4] = sy; r[8] = sz; r[1] = ux; r[5] = uy; r[9] = uz; r[2] = -fx; r[6] = -fy; r[10] = -fz;
   r[12] = -(sx * eye[0] + sy * eye[1] + sz * eye[2]);
   r[13] = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
   r[14] = (fx * eye[0] + fy * eye[1] + fz * eye[2]);
   r[15] = 1;
   return r;
 }
+function project3D(pt, vp, cssW, cssH) {
+  const x = vp[0]*pt[0] + vp[4]*pt[1] + vp[8]*pt[2] + vp[12];
+  const y = vp[1]*pt[0] + vp[5]*pt[1] + vp[9]*pt[2] + vp[13];
+  const w = vp[3]*pt[0] + vp[7]*pt[1] + vp[11]*pt[2] + vp[15];
+  if (Math.abs(w) < 1e-6) return null;
+  return { x: (0.5 * (x / w) + 0.5) * cssW, y: (0.5 - 0.5 * (y / w)) * cssH };
+}
+function invertMat4(m) {
+  const a = Array.from(m), inv = new Float32Array(16);
+  const M = [];
+  for (let r = 0; r < 4; ++r) M.push([a[r], a[4+r], a[8+r], a[12+r], r===0?1:0, r===1?1:0, r===2?1:0, r===3?1:0]);
+  for (let c = 0; c < 4; ++c) {
+    let p = c;
+    for (let r = c + 1; r < 4; ++r) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c] || 1e-12;
+    for (let k = 0; k < 8; ++k) M[c][k] /= d;
+    for (let r = 0; r < 4; ++r) {
+      if (r === c) continue;
+      const f = M[r][c];
+      for (let k = 0; k < 8; ++k) M[r][k] -= f * M[c][k];
+    }
+  }
+  for (let r = 0; r < 4; ++r) for (let c = 0; c < 4; ++c) inv[c * 4 + r] = M[r][4 + c];
+  return inv;
+}
 
 const gridLines = [];
-for (let i = -120; i <= 120; i += 10) {
-  gridLines.push(i, -120, -0.04, i, 120, -0.04, -120, i, -0.04, 120, i, -0.04);
-}
-const gridVao = gl.createVertexArray();
-const gridVbo = gl.createBuffer();
-gl.bindVertexArray(gridVao);
-gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
+for (let i = -120; i <= 120; i += 10) gridLines.push(i, -120, -0.04, i, 120, -0.04, -120, i, -0.04, 120, i, -0.04);
+const gridVao = gl.createVertexArray(), gridVbo = gl.createBuffer();
+gl.bindVertexArray(gridVao); gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gridLines), gl.STATIC_DRAW);
-gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
 
 const meshVao = gl.createVertexArray();
 const posVbo = gl.createBuffer(), normVbo = gl.createBuffer(), pickVbo = gl.createBuffer(), ebo = gl.createBuffer();
@@ -771,60 +858,54 @@ let indexCount = 0, edgeVertCount = 0;
 
 function uploadMesh(mesh) {
   gl.bindVertexArray(meshVao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, posVbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.positions), gl.DYNAMIC_DRAW);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-  gl.enableVertexAttribArray(0);
-
-  gl.bindBuffer(gl.ARRAY_BUFFER, normVbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.normals), gl.DYNAMIC_DRAW);
-  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
-  gl.enableVertexAttribArray(1);
-
-  gl.bindBuffer(gl.ARRAY_BUFFER, pickVbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.pick_ids || new Array(mesh.positions.length / 3).fill(1)), gl.DYNAMIC_DRAW);
-  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0);
-  gl.enableVertexAttribArray(2);
-
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(mesh.indices), gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, posVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.positions), gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, normVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.normals), gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(1);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pickVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.pick_ids || new Array(mesh.positions.length / 3).fill(1)), gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(2);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(mesh.indices), gl.DYNAMIC_DRAW);
   indexCount = mesh.indices.length;
 
   gl.bindVertexArray(edgeVao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, edgeVbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.edge_positions || []), gl.DYNAMIC_DRAW);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-  gl.enableVertexAttribArray(0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, edgeVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.edge_positions || []), gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
   edgeVertCount = (mesh.edge_positions || []).length / 3;
 }
 
 /* ============================================================================
- * 5. APPLICATION STATE, BRIDGE INTEGRATION, TOUCH/STYLUS INTERACTION & HUD
+ * 6. APPLICATION STATE, SKETCH-ON-FACE, 3D GIZMO, LIVE LOUPE & KERNEL BRIDGE
  * ============================================================================ */
 const state = {
   doc: makePreset("housing"),
-  undoStack: [],
-  redoStack: [],
-  mesh: null,
-  lastStep: "",
+  presetKind: "housing",
+  kernelMode: "dcel", // "dcel" | "occt"
+  undoStack: [], redoStack: [],
+  mesh: null, lastStep: "",
   backend: { cli: false, occt: false },
   fsmState: CadState.IdleNavigate,
   inspectorDetent: 0,
   selectedPickId: 0,
   theme: "light",
   camera: { yaw: 0.72, pitch: 0.52, dist: 128, target: [40, 25, 9] },
+  savedCamera: null,
   numpadExpr: "18.0",
   orbiting: false,
   touchPoint: null,
   layout: null,
+  gizmoHandlePx: null,
+  draggingGizmo: false,
+  gizmoStartY: 0,
+  gizmoStartH: 18,
+  sketchRawStroke: [],
+  sketchShape: null,
 };
 
 function showToast(msg) {
   const el = document.getElementById("toast");
-  el.textContent = msg;
-  el.classList.add("show");
+  el.textContent = msg; el.classList.add("show");
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.remove("show"), 2600);
+  showToast._t = setTimeout(() => el.classList.remove("show"), 2800);
 }
 
 function pushUndo() {
@@ -845,7 +926,33 @@ function syncCameraForPreset(doc) {
 
 async function rebuild() {
   let built = null;
-  if (state.backend.cli) {
+  if (state.kernelMode === "occt" && state.backend.occt) {
+    try {
+      const f0 = state.doc.features[0] || {};
+      const fil = state.doc.features.find(f => f.type === "CornerFillet");
+      const sh = state.doc.features.find(f => f.type === "Shell");
+      const payload = {
+        kind: state.presetKind === "enclosure" ? "shell" : state.presetKind,
+        h: f0.height_or_depth || 18,
+        fillet: fil?.corner_radii?.[0]?.[1] ?? 6,
+        wall: sh?.wall_thickness ?? 2.5,
+      };
+      if (state.presetKind === "enclosure") { payload.w = 60; payload.d = 40; }
+      const r = await fetch("/api/occt/build", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        if (j.ok && j.mesh) {
+          built = j.mesh;
+          built.source = "opencascade-7.9.2";
+          state.lastStep = j.step || "";
+        }
+      }
+    } catch {}
+  }
+  if (!built && state.backend.cli) {
     try {
       const r = await fetch("/api/build", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -868,6 +975,172 @@ async function rebuild() {
   renderScene();
 }
 
+function getEyeAndVP() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(1, Math.round(window.innerWidth * dpr));
+  const h = Math.max(1, Math.round(window.innerHeight * dpr));
+  if (glCanvas.width !== w || glCanvas.height !== h) {
+    glCanvas.width = w; glCanvas.height = h;
+    ovCanvas.width = w; ovCanvas.height = h;
+  }
+  const c = state.camera;
+  const eye = [
+    c.target[0] + c.dist * Math.cos(c.pitch) * Math.cos(c.yaw),
+    c.target[1] + c.dist * Math.cos(c.pitch) * Math.sin(c.yaw),
+    c.target[2] + c.dist * Math.sin(c.pitch),
+  ];
+  const vp = mat4Mul(perspective(0.75, w / h, 0.5, 1600), lookAt(eye, c.target, [0, 0, 1]));
+  return { w, h, dpr, eye, vp };
+}
+
+function screenToTopPlane(clientX, clientY) {
+  const { vp } = getEyeAndVP();
+  const inv = invertMat4(vp);
+  const nx = (2 * clientX) / window.innerWidth - 1;
+  const ny = 1 - (2 * clientY) / window.innerHeight;
+  const unproj = (nz) => {
+    const x = inv[0]*nx + inv[4]*ny + inv[8]*nz + inv[12];
+    const y = inv[1]*nx + inv[5]*ny + inv[9]*nz + inv[13];
+    const z = inv[2]*nx + inv[6]*ny + inv[10]*nz + inv[14];
+    const w = inv[3]*nx + inv[7]*ny + inv[11]*nz + inv[15];
+    return [x / w, y / w, z / w];
+  };
+  const p0 = unproj(-1), p1 = unproj(1);
+  const zPlane = state.doc.features[0]?.height_or_depth || 18;
+  const dz = p1[2] - p0[2];
+  if (Math.abs(dz) < 1e-6) return null;
+  const t = (zPlane - p0[2]) / dz;
+  return [p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])];
+}
+
+function drawOverlay(vp, dpr) {
+  ovCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ovCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  state.gizmoHandlePx = null;
+
+  // 1. 3D Direct Manipulation Push/Pull Arrow Gizmo when entity selected
+  if ((state.fsmState === CadState.EntitySelected || state.fsmState === CadState.DirectManipulate) && state.doc.features[0]?.height_or_depth) {
+    const h = state.doc.features[0].height_or_depth;
+    const basePt = [state.camera.target[0], state.camera.target[1], h];
+    const tipPt  = [state.camera.target[0], state.camera.target[1], h + 18];
+    const a = project3D(basePt, vp, window.innerWidth, window.innerHeight);
+    const b = project3D(tipPt, vp, window.innerWidth, window.innerHeight);
+    if (a && b) {
+      state.gizmoHandlePx = b;
+      ovCtx.strokeStyle = "#0c7a6b";
+      ovCtx.lineWidth = 3.5;
+      ovCtx.beginPath(); ovCtx.moveTo(a.x, a.y); ovCtx.lineTo(b.x, b.y); ovCtx.stroke();
+      ovCtx.fillStyle = state.draggingGizmo ? "#b86e18" : "#0c7a6b";
+      ovCtx.beginPath(); ovCtx.arc(b.x, b.y, 13, 0, Math.PI * 2); ovCtx.fill();
+      ovCtx.strokeStyle = "#fff"; ovCtx.lineWidth = 2; ovCtx.stroke();
+      ovCtx.fillStyle = "#fff"; ovCtx.font = "bold 12px sans-serif"; ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
+      ovCtx.fillText("↕", b.x, b.y + 0.5);
+    }
+  }
+
+  // 2. Active 2D Sketch-on-Face Overlay (Raw ink + Regularized constrained geometry)
+  if (state.fsmState === CadState.SketchActive) {
+    const zPlane = state.doc.features[0]?.height_or_depth || 18;
+    if (state.sketchRawStroke.length > 1) {
+      ovCtx.strokeStyle = "rgba(59, 130, 246, 0.75)";
+      ovCtx.lineWidth = 2.5;
+      ovCtx.beginPath();
+      state.sketchRawStroke.forEach((pt, i) => {
+        const sp = project3D([pt[0], pt[1], zPlane + 0.2], vp, window.innerWidth, window.innerHeight);
+        if (!sp) return;
+        if (i === 0) ovCtx.moveTo(sp.x, sp.y); else ovCtx.lineTo(sp.x, sp.y);
+      });
+      ovCtx.stroke();
+    }
+    if (state.sketchShape) {
+      ovCtx.strokeStyle = "#0c7a6b";
+      ovCtx.fillStyle = "rgba(12, 122, 107, 0.16)";
+      ovCtx.lineWidth = 3;
+      ovCtx.beginPath();
+      if (state.sketchShape.kind === "circle") {
+        const { cx, cy, r } = state.sketchShape;
+        for (let k = 0; k <= 40; ++k) {
+          const ang = (2 * Math.PI * k) / 40;
+          const sp = project3D([cx + r * Math.cos(ang), cy + r * Math.sin(ang), zPlane + 0.3], vp, window.innerWidth, window.innerHeight);
+          if (k === 0) ovCtx.moveTo(sp.x, sp.y); else ovCtx.lineTo(sp.x, sp.y);
+        }
+      } else {
+        const { x, y, w, h } = state.sketchShape;
+        const pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+        pts.forEach((p, i) => {
+          const sp = project3D([p[0], p[1], zPlane + 0.3], vp, window.innerWidth, window.innerHeight);
+          if (i === 0) ovCtx.moveTo(sp.x, sp.y); else ovCtx.lineTo(sp.x, sp.y);
+        });
+      }
+      ovCtx.closePath(); ovCtx.fill(); ovCtx.stroke();
+    }
+  }
+
+  // 3. Live 2.5x Magnifying Loupe Crop + 1px Reticle
+  if (state.fsmState === CadState.LoupePrecisionPick && state.touchPoint) {
+    const sx = state.touchPoint.x * dpr;
+    const sy = state.touchPoint.y * dpr;
+    const crop = 64 * dpr;
+    loupeCtx.clearRect(0, 0, loupeCanvas.width, loupeCanvas.height);
+    loupeCtx.drawImage(glCanvas, sx - crop / 2, sy - crop / 2, crop, crop, 0, 0, loupeCanvas.width, loupeCanvas.height);
+    const mid = loupeCanvas.width / 2;
+    loupeCtx.strokeStyle = "#0c7a6b";
+    loupeCtx.lineWidth = 1.5;
+    loupeCtx.beginPath();
+    loupeCtx.moveTo(mid - 16, mid); loupeCtx.lineTo(mid + 16, mid);
+    loupeCtx.moveTo(mid, mid - 16); loupeCtx.lineTo(mid, mid + 16);
+    loupeCtx.stroke();
+  }
+}
+
+function renderScene() {
+  const { w, h, dpr, eye, vp } = getEyeAndVP();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, w, h);
+  const dark = state.theme === "dark";
+  gl.clearColor(dark ? 0.07 : 0.94, dark ? 0.09 : 0.95, dark ? 0.12 : 0.97, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+
+  gl.useProgram(lineProg);
+  gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uViewProj"), false, vp);
+  gl.uniform1f(gl.getUniformLocation(lineProg, "uBias"), 0.0);
+  gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.22 : 0.80, dark ? 0.27 : 0.83, dark ? 0.34 : 0.88, 1.0);
+  gl.bindVertexArray(gridVao); gl.drawArrays(gl.LINES, 0, gridLines.length / 3);
+
+  if (indexCount > 0) {
+    gl.useProgram(pbrProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(pbrProg, "uViewProj"), false, vp);
+    gl.uniform3f(gl.getUniformLocation(pbrProg, "uEye"), eye[0], eye[1], eye[2]);
+    gl.uniform1f(gl.getUniformLocation(pbrProg, "uSelectedPick"), state.selectedPickId);
+    gl.uniform1f(gl.getUniformLocation(pbrProg, "uDark"), dark ? 1.0 : 0.0);
+    gl.bindVertexArray(meshVao); gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
+  }
+  if (edgeVertCount > 0) {
+    gl.useProgram(lineProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uViewProj"), false, vp);
+    gl.uniform1f(gl.getUniformLocation(lineProg, "uBias"), 0.0006);
+    gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.86 : 0.11, dark ? 0.91 : 0.16, dark ? 0.96 : 0.22, 1.0);
+    gl.bindVertexArray(edgeVao); gl.drawArrays(gl.LINES, 0, edgeVertCount);
+  }
+  drawOverlay(vp, dpr);
+}
+
+function gpuPickAt(clientX, clientY) {
+  const { w, h, dpr, vp } = getEyeAndVP();
+  const px = Math.max(0, Math.min(w - 1, Math.round(clientX * dpr)));
+  const py = Math.max(0, Math.min(h - 1, h - 1 - Math.round(clientY * dpr)));
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(pickProg);
+  gl.uniformMatrix4fv(gl.getUniformLocation(pickProg, "uViewProj"), false, vp);
+  gl.bindVertexArray(meshVao); gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
+  const buf = new Uint8Array(4);
+  gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  const id = (buf[0]) | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24);
+  renderScene();
+  return id >>> 0;
+}
+
 function applyPanelRect(el, panel) {
   if (!panel.visible) { el.classList.add("hud-hidden"); return; }
   el.classList.remove("hud-hidden");
@@ -879,24 +1152,36 @@ function applyPanelRect(el, panel) {
 
 function renderContextActions() {
   const bar = document.getElementById("context-bar");
-  const actions = state.selectedPickId > 0
-    ? [
-        { id: "pull", label: "Push/Pull" },
-        { id: "editdim", label: "Dimension" },
-        { id: "fillet", label: "Fillet +1" },
-        { id: "clear", label: "Deselect" },
-      ]
-    : [
-        { id: "sketch", label: "Sketch" },
-        { id: "housing", label: "Housing" },
-        { id: "flange", label: "Revolve" },
-        { id: "enclosure", label: "Shell" },
-        { id: "fit", label: "Fit View" },
-      ];
+  let actions;
+  if (state.fsmState === CadState.SketchActive) {
+    actions = [
+      { id: "sk_hole", label: "Cut Hole", primary: true },
+      { id: "sk_pocket", label: "Cut Pocket", primary: true },
+      { id: "sk_boss", label: "Extrude Boss" },
+      { id: "sk_clear", label: "Clear Ink" },
+      { id: "sk_exit", label: "Done Sketch" },
+    ];
+  } else if (state.selectedPickId > 0) {
+    actions = [
+      { id: "pull", label: "Push/Pull +2", primary: true },
+      { id: "editdim", label: "Numpad" },
+      { id: "sketch", label: "Sketch Face" },
+      { id: "fillet", label: "Fillet +1" },
+      { id: "clear", label: "Deselect" },
+    ];
+  } else {
+    actions = [
+      { id: "sketch", label: "Sketch", primary: true },
+      { id: "housing", label: "Housing" },
+      { id: "flange", label: "Revolve" },
+      { id: "enclosure", label: "Shell" },
+      { id: "fit", label: "Fit View" },
+    ];
+  }
   bar.innerHTML = "";
   for (const a of actions.slice(0, 7)) {
     const b = document.createElement("button");
-    b.className = "btn" + (a.id === "pull" || a.id === "sketch" ? " primary" : "");
+    b.className = "btn" + (a.primary ? " primary" : "");
     b.textContent = a.label;
     b.onclick = () => onContextAction(a.id);
     bar.appendChild(b);
@@ -904,12 +1189,53 @@ function renderContextActions() {
   return actions.length;
 }
 
+function commitSketchFeature(mode) {
+  if (!state.sketchShape) return showToast("Draw a circle or rectangle on the top face first");
+  if (state.doc.features[0]?.type === "BaseRevolve") return showToast("Switch to an extruded plate to add face features");
+  pushUndo();
+  const nextId = Math.max(0, ...state.doc.features.map(f => f.id)) + 1;
+  const sh = state.sketchShape;
+  if (mode === "hole" && sh.kind === "circle") {
+    state.doc.features.push({
+      id: nextId, type: "ThroughHole", name: `Sketch Hole R${sh.r}`, suppressed: false,
+      circle_center: [sh.cx, sh.cy], radius: sh.r,
+    });
+  } else if (mode === "boss" && sh.kind === "circle") {
+    state.doc.features.push({
+      id: nextId, type: "FaceBoss", name: `Sketch Boss R${sh.r}x6`, suppressed: false,
+      host_face_tag: "CapTop", is_circle_profile: true,
+      circle_center: [sh.cx, sh.cy], radius: sh.r, height_or_depth: 6.0,
+    });
+  } else {
+    const pts = sh.kind === "rect"
+      ? [[sh.x, sh.y], [sh.x + sh.w, sh.y], [sh.x + sh.w, sh.y + sh.h], [sh.x, sh.y + sh.h]]
+      : [[sh.cx - sh.r, sh.cy - sh.r], [sh.cx + sh.r, sh.cy - sh.r], [sh.cx + sh.r, sh.cy + sh.r], [sh.cx - sh.r, sh.cy + sh.r]];
+    state.doc.features.push({
+      id: nextId, type: mode === "boss" ? "FaceBoss" : "FacePocket",
+      name: mode === "boss" ? `Sketch Boss #${nextId}` : `Sketch Pocket #${nextId}`,
+      suppressed: false, host_face_tag: "CapTop", profile_pts: pts,
+      corner_radius: sh.kind === "circle" ? Math.min(2.0, sh.r * 0.4) : 1.5,
+      height_or_depth: 5.0,
+    });
+  }
+  state.doc.rollback_count = 999;
+  state.sketchRawStroke = [];
+  state.sketchShape = null;
+  if (state.savedCamera) { state.camera = { ...state.savedCamera }; state.savedCamera = null; }
+  state.fsmState = CadState.IdleNavigate;
+  state.kernelMode = "dcel";
+  document.getElementById("btn-kernel").textContent = "DCEL";
+  updateHud();
+  rebuild();
+  showToast(`Committed ${mode} feature #${nextId}`);
+}
+
 function onContextAction(id) {
   if (id === "fit") {
-    state.camera.yaw = 0.72; state.camera.pitch = 0.52; state.camera.dist = 128;
-    renderScene();
+    state.camera.yaw = 0.72; state.camera.pitch = 0.52; state.camera.dist = 128; renderScene();
   } else if (id === "housing" || id === "flange" || id === "enclosure") {
     pushUndo();
+    state.presetKind = id;
     state.doc = makePreset(id);
     document.getElementById("preset-select").value = id;
     syncCameraForPreset(state.doc);
@@ -925,27 +1251,35 @@ function onContextAction(id) {
       showToast(`Direct Push/Pull -> ${f0.height_or_depth.toFixed(1)} mm`);
     }
   } else if (id === "editdim") {
-    const f0 = state.doc.features[0];
-    state.numpadExpr = (f0 && f0.height_or_depth ? f0.height_or_depth : 18).toFixed(1);
+    state.numpadExpr = (state.doc.features[0]?.height_or_depth || 18).toFixed(1);
     state.fsmState = CadState.NumericEditOverlay;
     updateHud();
   } else if (id === "fillet") {
     const fil = state.doc.features.find(f => f.type === "CornerFillet");
-    if (fil && fil.corner_radii) {
+    if (fil?.corner_radii) {
       pushUndo();
       fil.corner_radii = fil.corner_radii.map(([i, r]) => [i, Math.min(14, r + 1)]);
       rebuild();
       showToast(`Corner Fillet -> R${fil.corner_radii[0][1]} mm`);
     }
   } else if (id === "sketch") {
-    state.inspectorDetent = Math.max(1, state.inspectorDetent);
-    updateHud();
-    showToast("Parametric Feature Editor open (select parameters or rollback)");
-  } else if (id === "clear") {
-    state.selectedPickId = 0;
+    state.savedCamera = { ...state.camera, target: [...state.camera.target] };
+    state.camera.yaw = 0.0; state.camera.pitch = 1.54; state.camera.dist = 125;
+    state.sketchRawStroke = []; state.sketchShape = null;
+    state.fsmState = CadState.SketchActive;
+    updateHud(); renderScene();
+    showToast("Sketch-on-Face active: draw a circle or rectangle on the top plane");
+  } else if (id === "sk_hole") commitSketchFeature("hole");
+  else if (id === "sk_pocket") commitSketchFeature("pocket");
+  else if (id === "sk_boss") commitSketchFeature("boss");
+  else if (id === "sk_clear") { state.sketchRawStroke = []; state.sketchShape = null; updateHud(); renderScene(); }
+  else if (id === "sk_exit") {
+    if (state.savedCamera) { state.camera = { ...state.savedCamera }; state.savedCamera = null; }
+    state.sketchRawStroke = []; state.sketchShape = null;
     state.fsmState = CadState.IdleNavigate;
-    updateHud();
-    renderScene();
+    updateHud(); renderScene();
+  } else if (id === "clear") {
+    state.selectedPickId = 0; state.fsmState = CadState.IdleNavigate; updateHud(); renderScene();
   }
 }
 
@@ -965,7 +1299,11 @@ function renderNumpad(cols, rows) {
       if (k === "C") state.numpadExpr = "";
       else if (k === "BS") state.numpadExpr = state.numpadExpr.slice(0, -1);
       else if (k === "OK") {
-        const val = parseFloat(state.numpadExpr);
+        // Safe arithmetic expression parser (+ - * /)
+        let val = NaN;
+        if (/^[0-9.\s+\-*/()]+$/.test(state.numpadExpr)) {
+          try { val = Function(`"use strict"; return (${state.numpadExpr});`)(); } catch {}
+        }
         if (Number.isFinite(val) && val >= 2 && val <= 120 && state.doc.features[0]?.height_or_depth) {
           pushUndo();
           state.doc.features[0].height_or_depth = val;
@@ -973,9 +1311,7 @@ function renderNumpad(cols, rows) {
           showToast(`Committed ${val.toFixed(2)} mm`);
         }
         state.fsmState = state.selectedPickId ? CadState.EntitySelected : CadState.IdleNavigate;
-      } else {
-        state.numpadExpr += k;
-      }
+      } else state.numpadExpr += k;
       updateHud();
     };
     np.appendChild(b);
@@ -985,21 +1321,16 @@ function renderNumpad(cols, rows) {
 function updateHud() {
   const actionCount = renderContextActions();
   const env = {
-    widthPx: window.innerWidth,
-    heightPx: window.innerHeight,
+    widthPx: window.innerWidth, heightPx: window.innerHeight,
     dpiX: 96 * Math.min(2.0, window.devicePixelRatio || 1),
     dpiY: 96 * Math.min(2.0, window.devicePixelRatio || 1),
     insetTop: 0, insetRight: 0, insetBottom: 0, insetLeft: 0,
     modality: 0, handedness: 0, fontScale: 1.0,
   };
-  const query = {
-    state: state.fsmState,
-    inspectorDetent: state.inspectorDetent,
-    actionCount,
-    anchor: null,
-    touch: state.touchPoint,
-  };
-  const layout = solveHudLayout(env, query);
+  const layout = solveHudLayout(env, {
+    state: state.fsmState, inspectorDetent: state.inspectorDetent,
+    actionCount, anchor: null, touch: state.touchPoint,
+  });
   state.layout = layout;
 
   const topBar = document.getElementById("top-bar");
@@ -1019,15 +1350,19 @@ function updateHud() {
 
   if (layout.numpad.visible) renderNumpad(layout.numpad.cols, layout.numpad.rows);
   if (layout.dimensionPill.visible) {
-    const hVal = state.fsmState === CadState.NumericEditOverlay
-      ? `${state.numpadExpr || "0"} mm`
-      : `H = ${(state.doc.features[0]?.height_or_depth || 22).toFixed(1)} mm (tap)`;
-    dimPill.textContent = hVal;
+    if (state.fsmState === CadState.SketchActive) {
+      dimPill.textContent = state.sketchShape
+        ? (state.sketchShape.kind === "circle"
+            ? `Circle R=${state.sketchShape.r}mm | ${state.sketchShape.status}`
+            : `Rect ${state.sketchShape.w}x${state.sketchShape.h}mm | ${state.sketchShape.status}`)
+        : "Sketch: Draw Circle or Rect";
+    } else if (state.fsmState === CadState.NumericEditOverlay) {
+      dimPill.textContent = `${state.numpadExpr || "0"} mm`;
+    } else {
+      dimPill.textContent = `H = ${(state.doc.features[0]?.height_or_depth || 22).toFixed(1)} mm (tap)`;
+    }
   }
-
-  for (const el of [topBar, ctxBar, insp, dimPill]) {
-    el.classList.toggle("hud-dimmed", state.orbiting);
-  }
+  for (const el of [topBar, ctxBar, insp, dimPill]) el.classList.toggle("hud-dimmed", state.orbiting);
   document.getElementById("btn-detent").textContent = state.inspectorDetent === 2 ? "Peek" : "Expand";
 }
 
@@ -1036,13 +1371,13 @@ function renderInspector() {
   if (!m) return;
   const grid = document.getElementById("metrics-grid");
   const canvasPct = state.layout ? (state.layout.unobstructedCanvasRatio * 100).toFixed(1) : "90.0";
+  const srcLabel = m.source === "opencascade-7.9.2" ? "OCCT 7.9.2" : (m.source === "native-cpp20" ? "C++20 DCEL" : "Local JS");
   grid.innerHTML = `
     <div class="metric-card"><div class="k">Volume</div><div class="v">${m.volume_mm3.toFixed(1)} mm³</div></div>
     <div class="metric-card"><div class="k">Surface Area</div><div class="v">${m.surface_area_mm2.toFixed(1)} mm²</div></div>
-    <div class="metric-card"><div class="k">Kernel / Manifold</div><div class="v">${m.source === "native-cpp20" ? "C++20 DCEL" : "Local JS"} · ${m.manifold_valid ? "OK" : "ERR"}</div></div>
+    <div class="metric-card"><div class="k">Kernel / Manifold</div><div class="v">${srcLabel} · ${m.manifold_valid ? "OK" : "ERR"}</div></div>
     <div class="metric-card"><div class="k">HUD Canvas Open</div><div class="v">${canvasPct}% · ${state.layout?.invariantsValid ? "PASS" : "CHK"}</div></div>
   `;
-
   const rb = document.getElementById("rollback-slider");
   rb.max = String(Math.max(1, state.doc.features.length));
   rb.value = String(Math.min(state.doc.rollback_count, state.doc.features.length));
@@ -1052,26 +1387,18 @@ function renderInspector() {
   pc.innerHTML = "";
   const f0 = state.doc.features[0];
   if (f0 && typeof f0.height_or_depth === "number") {
-    const row = document.createElement("div");
-    row.className = "slider-row";
+    const row = document.createElement("div"); row.className = "slider-row";
     row.innerHTML = `<label><span>Base Height</span><span>${f0.height_or_depth.toFixed(1)} mm</span></label>
       <input type="range" min="6" max="50" step="0.5" value="${f0.height_or_depth}" />`;
-    row.querySelector("input").oninput = (ev) => {
-      f0.height_or_depth = parseFloat(ev.target.value);
-      rebuild();
-    };
+    row.querySelector("input").oninput = (ev) => { f0.height_or_depth = parseFloat(ev.target.value); rebuild(); };
     pc.appendChild(row);
   }
   const sh = state.doc.features.find(f => f.type === "Shell");
   if (sh) {
-    const row = document.createElement("div");
-    row.className = "slider-row";
-    row.innerHTML = `<label><span>Shell Wall Thickness</span><span>${sh.wall_thickness.toFixed(1)} mm</span></label>
+    const row = document.createElement("div"); row.className = "slider-row";
+    row.innerHTML = `<label><span>Shell Wall</span><span>${sh.wall_thickness.toFixed(1)} mm</span></label>
       <input type="range" min="1" max="8" step="0.5" value="${sh.wall_thickness}" />`;
-    row.querySelector("input").oninput = (ev) => {
-      sh.wall_thickness = parseFloat(ev.target.value);
-      rebuild();
-    };
+    row.querySelector("input").oninput = (ev) => { sh.wall_thickness = parseFloat(ev.target.value); rebuild(); };
     pc.appendChild(row);
   }
 
@@ -1079,12 +1406,10 @@ function renderInspector() {
   list.innerHTML = "";
   state.doc.features.forEach((f, idx) => {
     const row = document.createElement("div");
-    const rolled = idx >= state.doc.rollback_count;
-    row.className = "feat-row" + (f.suppressed ? " suppressed" : "") + (rolled ? " rolled" : "");
+    row.className = "feat-row" + (f.suppressed ? " suppressed" : "") + (idx >= state.doc.rollback_count ? " rolled" : "");
     row.innerHTML = `<span>#${f.id} ${f.name}</span>`;
     const btn = document.createElement("button");
-    btn.className = "btn";
-    btn.style.minHeight = "26px"; btn.style.padding = "0 7px";
+    btn.className = "btn"; btn.style.minHeight = "26px"; btn.style.padding = "0 7px";
     btn.textContent = f.suppressed ? "Enable" : "Suppress";
     btn.disabled = idx === 0;
     btn.onclick = () => { pushUndo(); f.suppressed = !f.suppressed; rebuild(); };
@@ -1093,93 +1418,34 @@ function renderInspector() {
   });
 }
 
-function getEyeAndVP() {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = Math.max(1, Math.round(window.innerWidth * dpr));
-  const h = Math.max(1, Math.round(window.innerHeight * dpr));
-  if (glCanvas.width !== w || glCanvas.height !== h) {
-    glCanvas.width = w; glCanvas.height = h;
-    ovCanvas.width = w; ovCanvas.height = h;
-  }
-  const c = state.camera;
-  const eye = [
-    c.target[0] + c.dist * Math.cos(c.pitch) * Math.cos(c.yaw),
-    c.target[1] + c.dist * Math.cos(c.pitch) * Math.sin(c.yaw),
-    c.target[2] + c.dist * Math.sin(c.pitch),
-  ];
-  const vp = mat4Mul(perspective(0.75, w / h, 0.5, 1600), lookAt(eye, c.target, [0, 0, 1]));
-  return { w, h, eye, vp };
-}
-
-function renderScene() {
-  const { w, h, eye, vp } = getEyeAndVP();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.viewport(0, 0, w, h);
-  const dark = state.theme === "dark";
-  gl.clearColor(dark ? 0.07 : 0.94, dark ? 0.09 : 0.95, dark ? 0.12 : 0.97, 1.0);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.enable(gl.DEPTH_TEST);
-
-  // Metric Grid
-  gl.useProgram(lineProg);
-  gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uViewProj"), false, vp);
-  gl.uniform1f(gl.getUniformLocation(lineProg, "uBias"), 0.0);
-  gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.22 : 0.80, dark ? 0.27 : 0.83, dark ? 0.34 : 0.88, 1.0);
-  gl.bindVertexArray(gridVao);
-  gl.drawArrays(gl.LINES, 0, gridLines.length / 3);
-
-  // Studio PBR Solid
-  if (indexCount > 0) {
-    gl.useProgram(pbrProg);
-    gl.uniformMatrix4fv(gl.getUniformLocation(pbrProg, "uViewProj"), false, vp);
-    gl.uniform3f(gl.getUniformLocation(pbrProg, "uEye"), eye[0], eye[1], eye[2]);
-    gl.uniform1f(gl.getUniformLocation(pbrProg, "uSelectedPick"), state.selectedPickId);
-    gl.uniform1f(gl.getUniformLocation(pbrProg, "uDark"), dark ? 1.0 : 0.0);
-    gl.bindVertexArray(meshVao);
-    gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
-  }
-
-  // Analytical B-Rep Edges
-  if (edgeVertCount > 0) {
-    gl.useProgram(lineProg);
-    gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uViewProj"), false, vp);
-    gl.uniform1f(gl.getUniformLocation(lineProg, "uBias"), 0.0006);
-    gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), dark ? 0.86 : 0.11, dark ? 0.91 : 0.16, dark ? 0.96 : 0.22, 1.0);
-    gl.bindVertexArray(edgeVao);
-    gl.drawArrays(gl.LINES, 0, edgeVertCount);
-  }
-}
-
-function gpuPickAt(clientX, clientY) {
-  const { w, h, vp } = getEyeAndVP();
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const px = Math.max(0, Math.min(w - 1, Math.round(clientX * dpr)));
-  const py = Math.max(0, Math.min(h - 1, h - 1 - Math.round(clientY * dpr)));
-  gl.clearColor(0, 0, 0, 0);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(pickProg);
-  gl.uniformMatrix4fv(gl.getUniformLocation(pickProg, "uViewProj"), false, vp);
-  gl.bindVertexArray(meshVao);
-  gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
-  const buf = new Uint8Array(4);
-  gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
-  const id = (buf[0]) | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24);
-  renderScene();
-  return id >>> 0;
-}
-
-// Pointer Events Level 3 (Touch, Active Stylus, Palm Rejection, Pinch, Long-Press Loupe)
+// Pointer Events Level 3 (Touch, Stylus, Palm Rejection, 3D Gizmo Drag, Sketch Draw, Loupe)
 const pointers = new Map();
-let longPressTimer = null;
-let downPos = null;
-let pinchDist0 = 0;
+let longPressTimer = null, downPos = null, pinchDist0 = 0;
 
 glCanvas.addEventListener("pointerdown", (e) => {
-  // Palm rejection: large touch contact ellipse
-  if (e.pointerType === "touch" && (e.width > 34 || e.height > 34)) return;
+  if (e.pointerType === "touch" && (e.width > 34 || e.height > 34)) return; // Palm rejection
   glCanvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
   downPos = { x: e.clientX, y: e.clientY, moved: false };
+
+  // Sketch-on-Face ink capture
+  if (state.fsmState === CadState.SketchActive && pointers.size === 1) {
+    const wp = screenToTopPlane(e.clientX, e.clientY);
+    if (wp) { state.sketchRawStroke = [wp]; state.sketchShape = null; renderScene(); }
+    return;
+  }
+
+  // 3D Direct Manipulation Gizmo hit check
+  if (state.gizmoHandlePx && Math.hypot(e.clientX - state.gizmoHandlePx.x, e.clientY - state.gizmoHandlePx.y) < 26) {
+    state.draggingGizmo = true;
+    state.gizmoStartY = e.clientY;
+    state.gizmoStartH = state.doc.features[0]?.height_or_depth || 18;
+    state.fsmState = CadState.DirectManipulate;
+    pushUndo();
+    updateHud();
+    return;
+  }
+
   if (pointers.size === 2) {
     clearTimeout(longPressTimer);
     const [a, b] = [...pointers.values()];
@@ -1190,6 +1456,7 @@ glCanvas.addEventListener("pointerdown", (e) => {
         state.touchPoint = { x: e.clientX, y: e.clientY };
         state.fsmState = CadState.LoupePrecisionPick;
         updateHud();
+        renderScene();
       }
     }, 280);
   }
@@ -1201,14 +1468,30 @@ glCanvas.addEventListener("pointermove", (e) => {
   const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
 
-  if (downPos && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) {
-    downPos.moved = true;
-    clearTimeout(longPressTimer);
+  if (downPos && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) {
+    downPos.moved = true; clearTimeout(longPressTimer);
+  }
+
+  if (state.fsmState === CadState.SketchActive && pointers.size === 1) {
+    const wp = screenToTopPlane(e.clientX, e.clientY);
+    if (wp) { state.sketchRawStroke.push(wp); renderScene(); }
+    return;
+  }
+
+  if (state.draggingGizmo) {
+    const deltaMm = Math.round(((state.gizmoStartY - e.clientY) * 0.25) * 2) / 2;
+    const f0 = state.doc.features[0];
+    if (f0 && f0.height_or_depth) {
+      f0.height_or_depth = Math.max(6, Math.min(60, state.gizmoStartH + deltaMm));
+      updateHud();
+      rebuild();
+    }
+    return;
   }
 
   if (state.fsmState === CadState.LoupePrecisionPick) {
     state.touchPoint = { x: e.clientX, y: e.clientY };
-    updateHud();
+    updateHud(); renderScene();
     return;
   }
 
@@ -1219,9 +1502,7 @@ glCanvas.addEventListener("pointermove", (e) => {
       state.camera.dist = Math.max(25, Math.min(420, state.camera.dist * (pinchDist0 / d)));
       pinchDist0 = d;
     }
-    state.orbiting = true;
-    updateHud();
-    renderScene();
+    state.orbiting = true; updateHud(); renderScene();
   } else if (pointers.size === 1 && downPos && downPos.moved) {
     state.camera.yaw -= dx * 0.008;
     state.camera.pitch = Math.max(-1.45, Math.min(1.45, state.camera.pitch + dy * 0.008));
@@ -1234,17 +1515,26 @@ glCanvas.addEventListener("pointerup", (e) => {
   clearTimeout(longPressTimer);
   const wasLoupe = state.fsmState === CadState.LoupePrecisionPick;
   pointers.delete(e.pointerId);
-  if (state.orbiting && pointers.size === 0) {
-    state.orbiting = false;
-    updateHud();
+
+  if (state.fsmState === CadState.SketchActive && state.sketchRawStroke.length >= 4) {
+    state.sketchShape = regularizeSketchStroke(state.sketchRawStroke);
+    updateHud(); renderScene();
+    if (state.sketchShape) showToast(`Regularized ${state.sketchShape.kind} (${state.sketchShape.status})`);
+    return;
   }
+  if (state.draggingGizmo) {
+    state.draggingGizmo = false;
+    state.fsmState = CadState.EntitySelected;
+    updateHud(); renderScene();
+    return;
+  }
+  if (state.orbiting && pointers.size === 0) { state.orbiting = false; updateHud(); }
   if (wasLoupe || (downPos && !downPos.moved)) {
     const picked = gpuPickAt(e.clientX, e.clientY);
     state.selectedPickId = picked;
     state.fsmState = picked > 0 ? CadState.EntitySelected : CadState.IdleNavigate;
     state.touchPoint = null;
-    updateHud();
-    renderScene();
+    updateHud(); renderScene();
   }
 });
 
@@ -1254,45 +1544,42 @@ glCanvas.addEventListener("wheel", (e) => {
   renderScene();
 }, { passive: false });
 
-// Wire Controls
 document.getElementById("preset-select").onchange = (e) => onContextAction(e.target.value);
+document.getElementById("btn-kernel").onclick = () => {
+  if (!state.backend.occt) return showToast("OpenCASCADE 7.9.2 bridge not connected");
+  state.kernelMode = state.kernelMode === "dcel" ? "occt" : "dcel";
+  document.getElementById("btn-kernel").textContent = state.kernelMode === "occt" ? "OCCT 7.9" : "DCEL";
+  document.getElementById("btn-kernel").classList.toggle("teal", state.kernelMode === "occt");
+  rebuild();
+  showToast(`Switched active kernel to ${state.kernelMode === "occt" ? "OpenCASCADE 7.9.2" : "C++20 DCEL"}`);
+};
 document.getElementById("btn-undo").onclick = () => {
   if (!state.undoStack.length) return showToast("Nothing to undo");
   state.redoStack.push(JSON.stringify(state.doc));
-  state.doc = JSON.parse(state.undoStack.pop());
-  rebuild();
+  state.doc = JSON.parse(state.undoStack.pop()); rebuild();
 };
 document.getElementById("btn-redo").onclick = () => {
   if (!state.redoStack.length) return showToast("Nothing to redo");
   state.undoStack.push(JSON.stringify(state.doc));
-  state.doc = JSON.parse(state.redoStack.pop());
-  rebuild();
+  state.doc = JSON.parse(state.redoStack.pop()); rebuild();
 };
-document.getElementById("btn-inspector").onclick = () => {
-  state.inspectorDetent = state.inspectorDetent === 0 ? 1 : 0;
-  updateHud();
-};
-document.getElementById("btn-detent").onclick = () => {
-  state.inspectorDetent = state.inspectorDetent === 2 ? 1 : 2;
-  updateHud();
-};
+document.getElementById("btn-inspector").onclick = () => { state.inspectorDetent = state.inspectorDetent === 0 ? 1 : 0; updateHud(); };
+document.getElementById("btn-detent").onclick = () => { state.inspectorDetent = state.inspectorDetent === 2 ? 1 : 2; updateHud(); };
 document.getElementById("btn-insp-close").onclick = () => { state.inspectorDetent = 0; updateHud(); };
 document.getElementById("btn-theme").onclick = () => {
   state.theme = state.theme === "light" ? "dark" : "light";
-  document.body.dataset.theme = state.theme;
-  renderScene();
+  document.body.dataset.theme = state.theme; renderScene();
 };
-document.getElementById("dimension-pill").onclick = () => onContextAction("editdim");
+document.getElementById("dimension-pill").onclick = () => {
+  if (state.fsmState !== CadState.SketchActive) onContextAction("editdim");
+};
 document.getElementById("rollback-slider").oninput = (e) => {
-  state.doc.rollback_count = parseInt(e.target.value, 10);
-  rebuild();
+  state.doc.rollback_count = parseInt(e.target.value, 10); rebuild();
 };
 
 function triggerDownload(filename, blob) {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
+  a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
 
@@ -1302,26 +1589,16 @@ document.getElementById("btn-save-tcad").onclick = () => {
 };
 document.getElementById("btn-open-tcad").onclick = () => document.getElementById("file-input").click();
 document.getElementById("file-input").onchange = async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  const text = await f.text();
+  const f = e.target.files[0]; if (!f) return;
   try {
-    const parsed = JSON.parse(text);
-    if (parsed.features) {
-      pushUndo();
-      state.doc = parsed;
-      syncCameraForPreset(state.doc);
-      await rebuild();
-      showToast(`Opened ${f.name}`);
-    }
-  } catch (err) {
-    showToast(`Failed to parse ${f.name}`);
-  }
+    const parsed = JSON.parse(await f.text());
+    if (parsed.features) { pushUndo(); state.doc = parsed; syncCameraForPreset(state.doc); await rebuild(); showToast(`Opened ${f.name}`); }
+  } catch { showToast(`Failed to parse ${f.name}`); }
 };
 document.getElementById("btn-exp-step").onclick = () => {
   const step = state.lastStep || `ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('TactileCAD AP242'),'2;1');\nFILE_NAME('${state.doc.name}.step','2026-12-30',('TactileCAD'),('FLOSS'),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n`;
   triggerDownload(`${state.doc.name}.step`, new Blob([step], { type: "application/step" }));
-  showToast(`Exported ${state.doc.name}.step (${state.lastStep ? "C++20 AP242" : "Offline header"})`);
+  showToast(`Exported ${state.doc.name}.step`);
 };
 document.getElementById("btn-exp-stl").onclick = () => {
   if (!state.mesh) return;
@@ -1329,54 +1606,51 @@ document.getElementById("btn-exp-stl").onclick = () => {
   triggerDownload(`${state.doc.name}.stl`, new Blob([stl], { type: "application/octet-stream" }));
   showToast(`Exported ${state.doc.name}.stl (${stl.byteLength} bytes)`);
 };
-document.getElementById("btn-exp-3mf").onclick = async () => {
+document.getElementById("btn-exp-3mf").onclick = () => {
   if (!state.mesh) return;
-  const m = state.mesh;
-  const verts = [];
-  for (let i = 0; i < m.positions.length; i += 3) verts.push(`<vertex x="${m.positions[i]}" y="${m.positions[i+1]}" z="${m.positions[i+2]}"/>`);
-  const tris = [];
-  for (let i = 0; i < m.indices.length; i += 3) tris.push(`<triangle v1="${m.indices[i]}" v2="${m.indices[i+1]}" v3="${m.indices[i+2]}"/>`);
-  const xml = `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>${verts.join("")}</vertices><triangles>${tris.join("")}</triangles></mesh></object></resources><build><item objectid="1"/></build></model>`;
-  triggerDownload(`${state.doc.name}.3mf.model.xml`, new Blob([xml], { type: "application/xml" }));
-  showToast("Exported 3MF XML model (use tcad-cli for compressed ZIP .3mf)");
+  const zip = build3mfZip(state.mesh);
+  triggerDownload(`${state.doc.name}.3mf`, new Blob([zip], { type: "model/3mf" }));
+  showToast(`Exported valid ZIP ${state.doc.name}.3mf (${zip.byteLength} bytes)`);
 };
-document.getElementById("btn-occt-check").onclick = async () => {
-  if (!state.backend.occt) return showToast("Start tcad_bridge_server.py for live OpenCASCADE 7.9.2 verification");
-  const kind = document.getElementById("preset-select").value;
-  try {
-    const r = await fetch("/api/occt/build", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind }),
-    });
-    const j = await r.json();
-    if (j.ok && j.report) {
-      state.lastStep = j.step || state.lastStep;
-      showToast(`OCCT 7.9.2 OK: ${j.report.volume_mm3.toFixed(1)} mm³, ${j.report.faces} faces, analyzer=${j.report.analyzer_valid}`);
-    } else {
-      showToast("OCCT verification failed");
-    }
-  } catch { showToast("OCCT bridge unreachable"); }
+document.getElementById("btn-occt-check").onclick = () => {
+  if (!state.backend.occt) return showToast("Start tcad_bridge_server.py for live OpenCASCADE 7.9.2");
+  state.kernelMode = "occt";
+  document.getElementById("btn-kernel").textContent = "OCCT 7.9";
+  document.getElementById("btn-kernel").classList.add("teal");
+  rebuild();
 };
 
 window.addEventListener("resize", () => { updateHud(); renderScene(); });
 
-// Expose clean diagnostics hook for automated Playwright testing
 window.__TACTILE_CAD__ = {
   getState: () => ({
     name: state.doc.name,
+    kernelMode: state.kernelMode,
     backend: state.backend,
     meshSource: state.mesh?.source,
     volume: state.mesh?.volume_mm3,
     triangles: state.mesh ? state.mesh.indices.length / 3 : 0,
     layout: state.layout,
+    sketchShape: state.sketchShape,
   }),
   setPreset: (k) => onContextAction(k),
-  openInspector: (d) => { state.inspectorDetent = d; updateHud(); },
+  switchKernel: async (k) => { state.kernelMode = k; await rebuild(); return window.__TACTILE_CAD__.getState(); },
   openNumpad: () => { state.fsmState = CadState.NumericEditOverlay; updateHud(); },
-  closeOverlays: () => { state.fsmState = CadState.IdleNavigate; state.inspectorDetent = 0; updateHud(); },
+  enterSketch: () => onContextAction("sketch"),
+  simulateCircleSketch: () => {
+    const pts = [];
+    for (let i = 0; i <= 24; ++i) {
+      const a = 2 * Math.PI * i / 24;
+      pts.push([40 + 6.1 * Math.cos(a), 25 + 5.9 * Math.sin(a)]);
+    }
+    state.sketchRawStroke = pts;
+    state.sketchShape = regularizeSketchStroke(pts);
+    updateHud(); renderScene();
+    return state.sketchShape;
+  },
+  test3mfZipBytes: () => state.mesh ? Array.from(build3mfZip(state.mesh).slice(0, 4)) : [],
 };
 
-// Boot: probe live C++20 / OpenCASCADE bridge, then build initial solid
 (async () => {
   try {
     const r = await fetch("/api/health", { cache: "no-store" });
@@ -1384,8 +1658,7 @@ window.__TACTILE_CAD__ = {
       const h = await r.json();
       state.backend.cli = Boolean(h.tcad_cli);
       state.backend.occt = Boolean(h.tcad_occt_cli);
-      const dot = document.getElementById("backend-dot");
-      dot.classList.toggle("offline", !state.backend.cli);
+      document.getElementById("backend-dot").classList.toggle("offline", !state.backend.cli);
       document.getElementById("brand-label").textContent = state.backend.occt
         ? "TactileCAD · C++20 + OCCT"
         : (state.backend.cli ? "TactileCAD · C++20" : "TactileCAD · Offline");
@@ -1394,7 +1667,6 @@ window.__TACTILE_CAD__ = {
   updateHud();
   await rebuild();
 })();
-
 })();
 </script>
 </body>

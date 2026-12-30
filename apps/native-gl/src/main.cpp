@@ -290,6 +290,148 @@ int run_smoke_test() {
     return 0;
 }
 
+int run_gpu_test() {
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        std::cerr << "[GPU FAIL] SDL_Init: " << SDL_GetError() << "\n";
+        return 10;
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_Window* win = SDL_CreateWindow("TactileCAD GPU Test", 0, 0, 320, 240, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (!win) {
+        std::cerr << "[GPU FAIL] SDL_CreateWindow: " << SDL_GetError() << "\n";
+        SDL_Quit();
+        return 11;
+    }
+    SDL_GLContext ctx = SDL_GL_CreateContext(win);
+    if (!ctx) {
+        std::cerr << "[GPU FAIL] SDL_GL_CreateContext: " << SDL_GetError() << "\n";
+        SDL_DestroyWindow(win); SDL_Quit();
+        return 12;
+    }
+    glewExperimental = GL_TRUE;
+    if (glewInit() != GLEW_OK) {
+        std::cerr << "[GPU FAIL] glewInit failed\n";
+        SDL_GL_DeleteContext(ctx); SDL_DestroyWindow(win); SDL_Quit();
+        return 13;
+    }
+    while (glGetError() != GL_NO_ERROR) {}
+
+    // 1. Compile and link all 4 GLSL 330 Core shaders on the live GPU
+    GLuint prog_pbr  = link_program(kPbrVert, kPbrFrag);
+    GLuint prog_edge = link_program(kEdgeVert, kEdgeFrag);
+    GLuint prog_pick = link_program(kPickVert, kPickFrag);
+    GLuint prog_hud  = link_program(kHudVert, kHudFrag);
+
+    // 2. Build real SensorHousing_MVP B-Rep and upload VAO/VBO/EBO
+    auto doc = make_preset(0);
+    auto built = build_project(doc, 0.02);
+    GLuint vao = 0, vbo = 0, ebo = 0;
+    glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); glGenBuffers(1, &ebo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(built.mesh.vertices.size() * sizeof(GpuVertex)), built.mesh.vertices.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(built.mesh.triangle_indices.size() * sizeof(uint32_t)), built.mesh.triangle_indices.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GpuVertex), reinterpret_cast<void*>(offsetof(GpuVertex, position)));
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(GpuVertex), reinterpret_cast<void*>(offsetof(GpuVertex, normal)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(GpuVertex), reinterpret_cast<void*>(offsetof(GpuVertex, pick_id)));
+    glEnableVertexAttribArray(2);
+
+    // 3. Offscreen GL_R32UI Pick-ID FBO render + glReadPixels + tcad_resolve_pick_patch
+    const int W = 320, H = 240;
+    GLuint fbo = 0, ptex = 0, rbo = 0;
+    glGenFramebuffers(1, &fbo); glGenTextures(1, &ptex); glGenRenderbuffers(1, &rbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glBindTexture(GL_TEXTURE_2D, ptex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, W, H, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ptex, 0);
+    glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, W, H);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rbo);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        std::cerr << "[GPU FAIL] Pick FBO incomplete\n";
+        return 14;
+    }
+
+    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glViewport(0, 0, W, H);
+    const GLuint zero = 0;
+    glClearBufferuiv(GL_COLOR, 0, &zero);
+    glClearDepth(1.0);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    Vec3 target{40.0, 25.0, 9.0};
+    Vec3 eye{40.0 + 110.0 * std::cos(0.52) * std::cos(0.72),
+             25.0 + 110.0 * std::cos(0.52) * std::sin(0.72),
+             9.0 + 110.0 * std::sin(0.52)};
+    Mat4f vp = mat4_mul(perspective_gl(0.75f, static_cast<float>(W) / H, 0.5f, 1500.f),
+                        look_at_gl(eye, target, Vec3{0.0, 0.0, 1.0}));
+    glUseProgram(prog_pick);
+    glUniformMatrix4fv(glGetUniformLocation(prog_pick, "uViewProj"), 1, GL_FALSE, vp.m);
+    glBindVertexArray(vao);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(built.mesh.triangle_indices.size()), GL_UNSIGNED_INT, nullptr);
+    glFinish();
+
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    std::vector<uint32_t> full(W * H, 0);
+    glReadPixels(0, 0, W, H, GL_RED_INTEGER, GL_UNSIGNED_INT, full.data());
+    int min_x = W, max_x = -1, min_y = H, max_y = -1;
+    uint32_t full_nz = 0;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            if (full[y * W + x] != 0) {
+                ++full_nz;
+                min_x = std::min(min_x, x); max_x = std::max(max_x, x);
+                min_y = std::min(min_y, y); max_y = std::max(max_y, y);
+            }
+        }
+    }
+    constexpr int kPatch = 25;
+    const int cx = (full_nz > 0) ? (min_x + max_x) / 2 : W / 2;
+    const int cy = (full_nz > 0) ? (min_y + max_y) / 2 : H / 2;
+    std::vector<uint32_t> patch(kPatch * kPatch, 0);
+    glReadPixels(std::clamp(cx - kPatch / 2, 0, W - kPatch),
+                 std::clamp(cy - kPatch / 2, 0, H - kPatch),
+                 kPatch, kPatch, GL_RED_INTEGER, GL_UNSIGNED_INT, patch.data());
+    const uint32_t resolved = tcad_resolve_pick_patch(patch.data(), kPatch, kPatch, 12.0f);
+    std::cout << "[GPU FBO] nonzero_pixels=" << full_nz
+              << " bbox=(" << min_x << "," << min_y << ")..(" << max_x << "," << max_y << ")"
+              << " center_px=(" << cx << "," << cy << ")\n";
+
+    // 4. Verify PBR shader draw executes cleanly with zero GL errors
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glUseProgram(prog_pbr);
+    glUniformMatrix4fv(glGetUniformLocation(prog_pbr, "uViewProj"), 1, GL_FALSE, vp.m);
+    glUniform3f(glGetUniformLocation(prog_pbr, "uEyePos"), static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z));
+    glUniform1ui(glGetUniformLocation(prog_pbr, "uSelectedPickId"), resolved);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(built.mesh.triangle_indices.size()), GL_UNSIGNED_INT, nullptr);
+
+    const GLenum err = glGetError();
+    const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    glDeleteProgram(prog_pbr); glDeleteProgram(prog_edge); glDeleteProgram(prog_pick); glDeleteProgram(prog_hud);
+    glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &ptex); glDeleteRenderbuffers(1, &rbo);
+    glDeleteVertexArrays(1, &vao); glDeleteBuffers(1, &vbo); glDeleteBuffers(1, &ebo);
+    SDL_GL_DeleteContext(ctx); SDL_DestroyWindow(win); SDL_Quit();
+
+    if (err != GL_NO_ERROR || resolved == 0) {
+        std::cerr << "[GPU FAIL] glGetError=" << err << " resolved_pick_id=" << resolved << "\n";
+        return 15;
+    }
+    std::cout << "[GPU PASS] OpenGL 3.3 Core (" << (renderer ? renderer : "unknown")
+              << "): 4 GLSL shaders linked, GL_R32UI Pick-ID readback=0x"
+              << std::hex << resolved << std::dec << " (kind=" << (resolved >> 28)
+              << ", id=" << (resolved & 0x0FFFFFFFu) << "), glGetError=0\n";
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -297,6 +439,7 @@ int main(int argc, char** argv) {
         std::string load_path;
         for (int i = 1; i < argc; ++i) {
             if (std::string(argv[i]) == "--smoke-test") return run_smoke_test();
+            if (std::string(argv[i]) == "--gpu-test") return run_gpu_test();
             load_path = argv[i];
         }
 

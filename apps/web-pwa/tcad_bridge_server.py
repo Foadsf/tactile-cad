@@ -137,7 +137,8 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send_json(400, {"ok": False, "error": "kind must be housing|shell|flange"})
             with tempfile.TemporaryDirectory() as td:
                 step_f = pathlib.Path(td) / f"{kind}.step"
-                cmd = [str(occt), kind, "--step", str(step_f)]
+                mesh_f = pathlib.Path(td) / f"{kind}.mesh.json"
+                cmd = [str(occt), kind, "--step", str(step_f), "--mesh-json", str(mesh_f)]
                 for k in ("w", "d", "h", "fillet", "pocket", "hole", "wall", "rim-fillet"):
                     if k in body:
                         cmd += [f"--{k}", str(body[k])]
@@ -150,6 +151,7 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send_json(200, {
                     "ok": True,
                     "report": json.loads(json_line),
+                    "mesh": json.loads(mesh_f.read_text(encoding="utf-8")),
                     "step": step_f.read_text(encoding="utf-8"),
                 })
 

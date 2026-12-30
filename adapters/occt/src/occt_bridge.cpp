@@ -14,8 +14,10 @@
 
 #include "tcad_occt.h"
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <GCPnts_UniformDeflection.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -67,6 +69,7 @@ struct RawMesh {
     std::vector<float> normals;
     std::vector<uint32_t> face_ids;
     std::vector<uint32_t> indices;
+    std::vector<float> edge_positions;
 };
 
 RawMesh tessellate_exact_normals(const TopoDS_Shape& shape, double deflection_mm) {
@@ -119,6 +122,28 @@ RawMesh tessellate_exact_normals(const TopoDS_Shape& shape, double deflection_mm
             out.indices.push_back(base + static_cast<uint32_t>(n3 - 1));
         }
     }
+
+    // Extract analytical B-Rep topological edges for crisp silhouette/crease rendering
+    TopTools_IndexedMapOfShape edge_map;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edge_map);
+    for (int i = 1; i <= edge_map.Extent(); ++i) {
+        const TopoDS_Edge edge = TopoDS::Edge(edge_map(i));
+        if (BRep_Tool::Degenerated(edge)) continue;
+        BRepAdaptor_Curve curve(edge);
+        GCPnts_UniformDeflection sampler(curve, tol);
+        if (sampler.IsDone() && sampler.NbPoints() >= 2) {
+            for (int k = 1; k < sampler.NbPoints(); ++k) {
+                const gp_Pnt a = sampler.Value(k);
+                const gp_Pnt b = sampler.Value(k + 1);
+                out.edge_positions.push_back(static_cast<float>(a.X()));
+                out.edge_positions.push_back(static_cast<float>(a.Y()));
+                out.edge_positions.push_back(static_cast<float>(a.Z()));
+                out.edge_positions.push_back(static_cast<float>(b.X()));
+                out.edge_positions.push_back(static_cast<float>(b.Y()));
+                out.edge_positions.push_back(static_cast<float>(b.Z()));
+            }
+        }
+    }
     return out;
 }
 
@@ -127,8 +152,10 @@ void fill_c_mesh(const RawMesh& src, tcad_occt_mesh_t* dst) {
     std::memset(dst, 0, sizeof(*dst));
     const uint32_t nv = static_cast<uint32_t>(src.positions.size() / 3);
     const uint32_t nt = static_cast<uint32_t>(src.indices.size() / 3);
+    const uint32_t ne = static_cast<uint32_t>(src.edge_positions.size() / 6);
     dst->vertex_count = nv;
     dst->triangle_count = nt;
+    dst->edge_segment_count = ne;
     if (nv > 0) {
         dst->positions = static_cast<float*>(std::malloc(src.positions.size() * sizeof(float)));
         dst->normals = static_cast<float*>(std::malloc(src.normals.size() * sizeof(float)));
@@ -140,6 +167,10 @@ void fill_c_mesh(const RawMesh& src, tcad_occt_mesh_t* dst) {
     if (nt > 0) {
         dst->indices = static_cast<uint32_t*>(std::malloc(src.indices.size() * sizeof(uint32_t)));
         std::memcpy(dst->indices, src.indices.data(), src.indices.size() * sizeof(uint32_t));
+    }
+    if (ne > 0) {
+        dst->edge_positions = static_cast<float*>(std::malloc(src.edge_positions.size() * sizeof(float)));
+        std::memcpy(dst->edge_positions, src.edge_positions.data(), src.edge_positions.size() * sizeof(float));
     }
 }
 
@@ -212,6 +243,7 @@ void tcad_occt_mesh_free(tcad_occt_mesh_t* mesh) {
     std::free(mesh->normals);
     std::free(mesh->face_ids);
     std::free(mesh->indices);
+    std::free(mesh->edge_positions);
     std::memset(mesh, 0, sizeof(*mesh));
 }
 

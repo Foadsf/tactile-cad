@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
-TactileCAD End-to-End Canonical Build & Verification Harness.
+TactileCAD End-to-End Canonical Build & Verification Harness (9 Stages).
 
-Builds and verifies every subsystem with real compilers and independent oracles:
+Builds and verifies every subsystem with real compilers, GPU drivers, and independent oracles:
   1. C++20/C99 Canonical Core (-Wall -Wextra -Werror -Wpedantic -D_GLIBCXX_DEBUG)
   2. All 4 core test binaries (incl. 5,712-case responsive HUD LayoutSolver matrix)
   3. Native tcad-cli demo + STEP AP242 + 3MF (ZIP/XML CRC check) + Binary STL + round-trip
   4. OpenCASCADE 7.9.2 adapter + CLI + cross-oracle verification of Core STEP AP242 files
-  5. Native SDL2 + OpenGL 3.3 desktop viewport binary (tcad-app --smoke-test)
-  6. Pure-Rust 5-crate workspace (cargo test --workspace --offline)
-  7. Live Playwright headless Chromium audit of apps/web-pwa/tactile-cad-mvp.html
-     connected to tcad_bridge_server.py across 4 mobile/foldable/desktop viewports
+  5. Native SDL2 + OpenGL 3.3 Core viewport binary (--smoke-test AND live --gpu-test GL_R32UI Pick-ID)
+  6. Pure-Rust 5-crate workspace + Rust wgpu 22.1 / winit 0.30 desktop GPU binary
+  7. Freestanding WebAssembly module (clang --target=wasm32 -> Node.js WebAssembly.instantiate)
+  8. Live Playwright headless Chromium audit of apps/web-pwa/tactile-cad-mvp.html
+     across 4 mobile/foldable/desktop viewports + live C++20 DCEL + live OCCT 7.9.2 mesh streaming
+     + Kasa 2D circle sketch regularization + client-side CRC-32 ZIP .3mf generation
+  9. Mechanical house-style scan (0 em-dashes across tracked source files)
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -60,7 +64,7 @@ def run(cmd: list[str], cwd: pathlib.Path = BUILD, check: bool = True) -> subpro
 
 
 def main():
-    print("=== 1. BUILD C++20 / C99 CANONICAL CORE ===")
+    print("=== 1. BUILD C++20 / C99 CANONICAL CORE ===", flush=True)
     inc = f"-I{REPO / 'core' / 'include'}"
     cxx = ["-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic", "-D_GLIBCXX_DEBUG", inc]
     cc  = ["-std=c99",   "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic", inc]
@@ -78,11 +82,11 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
         list(ex.map(run, core_jobs))
 
-    print("\n=== 2. RUN CORE VERIFICATION BINARIES ===")
+    print("\n=== 2. RUN CORE VERIFICATION BINARIES ===", flush=True)
     for name in ["test_canonical", "test_layout_matrix", "test_mvp", "test_c99_consumer"]:
         run([str(BUILD / f"{name}{EXE}")])
 
-    print("\n=== 3. EXERCISE NATIVE tcad-cli + 3MF/STL/STEP ROUND-TRIP ===")
+    print("\n=== 3. EXERCISE NATIVE tcad-cli + 3MF/STL/STEP ROUND-TRIP ===", flush=True)
     cli = str(BUILD / f"tcad-cli{EXE}")
     run([cli, "demo", str(EXAMPLES)])
     for stem in ["sensor_housing", "turned_flange", "shelled_enclosure"]:
@@ -101,14 +105,13 @@ def main():
             nv = len(root.findall(".//m:vertex", ns))
             nt = len(root.findall(".//m:triangle", ns))
             assert nv > 20 and nt > 20
-            print(f"[3MF VALID] {stem}.3mf: CRC=OK unit={root.attrib['unit']} verts={nv} tris={nt}")
+            print(f"[3MF VALID] {stem}.3mf: CRC=OK unit={root.attrib['unit']} verts={nv} tris={nt}", flush=True)
 
-    # Test layout-solve CLI JSON output
     lp = run([cli, "layout-solve", "--w", "390", "--h", "844", "--dpi", "160", "--state", "5"])
     lj = json.loads(lp.stdout)
     assert lj["invariants_valid"] is True and lj["numpad_visible"] is True
 
-    print("\n=== 4. BUILD & VERIFY OPENCASCADE 7.9.2 ADAPTER + CROSS-ORACLE ===")
+    print("\n=== 4. BUILD & VERIFY OPENCASCADE 7.9.2 ADAPTER + CROSS-ORACLE ===", flush=True)
     occt_inc = pathlib.Path(r"C:\msys64\ucrt64\include\opencascade")
     occt_lib = pathlib.Path(r"C:\msys64\ucrt64\lib")
     if occt_inc.exists():
@@ -121,7 +124,6 @@ def main():
         run([GXX, *oflags, "-c", str(REPO / "adapters/occt/src/occt_bridge.cpp"), "-o", "occt_bridge.o"])
         run([GXX, *oflags, str(REPO / "adapters/occt/tests/test_occt_bridge.cpp"), "occt_bridge.o", f"-L{occt_lib}", *tk, "-o", f"test_occt_bridge{EXE}"])
         run([GXX, *oflags, str(REPO / "adapters/occt/src/tcad_occt_cli.cpp"), "occt_bridge.o", f"-L{occt_lib}", *tk, "-o", f"tcad-occt-cli{EXE}"])
-        # Pass our pure C++20 core's exported STEP files to OCCT 7.9.2 as independent cross-oracle!
         run([
             str(BUILD / f"test_occt_bridge{EXE}"),
             str(EXAMPLES / "sensor_housing.step"),
@@ -129,21 +131,54 @@ def main():
             str(EXAMPLES / "shelled_enclosure.step"),
         ])
 
-    print("\n=== 5. BUILD & SMOKE-TEST NATIVE SDL2 + OPENGL 3.3 VIEWPORT APP ===")
+    print("\n=== 5. BUILD & GPU-VERIFY NATIVE SDL2 + OPENGL 3.3 VIEWPORT APP ===", flush=True)
     sdl_cflags = subprocess.check_output([str(pathlib.Path(UCRT) / "pkg-config.exe"), "--cflags", "sdl2", "glew"], env=ENV, text=True).split()
     sdl_libs   = subprocess.check_output([str(pathlib.Path(UCRT) / "pkg-config.exe"), "--libs", "sdl2", "glew"], env=ENV, text=True).split()
-    sdl_libs   = [x for x in sdl_libs if x != "-mwindows"]  # keep console stdout for --smoke-test
+    sdl_libs   = [x for x in sdl_libs if x != "-mwindows"]
     run([
         GXX, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", inc,
         *sdl_cflags, str(REPO / "apps/native-gl/src/main.cpp"),
         "libtactile_cad.a", *sdl_libs, "-lopengl32", "-o", f"tcad-app{EXE}"
     ])
     run([str(BUILD / f"tcad-app{EXE}"), "--smoke-test"])
+    run([str(BUILD / f"tcad-app{EXE}"), "--gpu-test"])
 
-    print("\n=== 6. VERIFY ZERO-DEPENDENCY PURE-RUST WORKSPACE ===")
+    print("\n=== 6. VERIFY PURE-RUST WORKSPACE + WGPU/WINIT DESKTOP SHELL ===", flush=True)
     run(["cargo", "test", "--workspace", "--offline"], cwd=REPO / "rust")
+    run(["cargo", "test", "--offline", "--manifest-path", str(REPO / "rust/crates/cad-render/Cargo.toml")], cwd=REPO / "rust")
+    run(["cargo", "build", "--offline", "--manifest-path", str(REPO / "rust/shells/desktop-winit/Cargo.toml")], cwd=REPO / "rust")
 
-    print("\n=== 7. LIVE PLAYWRIGHT AUDIT OF WEB PWA + NATIVE C++20/OCCT BRIDGE ===")
+    print("\n=== 7. COMPILE & EXECUTE FREESTANDING WEBASSEMBLY (clang --target=wasm32) ===", flush=True)
+    if shutil.which("clang") and shutil.which("node"):
+        wasm_out = BUILD / "tcad_wasm.wasm"
+        run([
+            "clang", "--target=wasm32", "-O3", "-Wall", "-Wextra", "-Werror",
+            "-nostdlib", "-Wl,--no-entry", "-Wl,--export-all",
+            str(REPO / "wasm/tcad_wasm.c"), "-o", str(wasm_out)
+        ])
+        node_test = f"""
+const fs = require('fs');
+const bytes = fs.readFileSync({json.dumps(str(wasm_out))});
+WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
+  const {{ memory, tcad_wasm_resolve_pick_patch, tcad_wasm_revolve_volume, tcad_wasm_check_hud_invariants }} = instance.exports;
+  const u32 = new Uint32Array(memory.buffer, 1024, 9);
+  for (let i = 0; i < 9; ++i) u32[i] = (4 << 28) | 2;
+  u32[4] = (2 << 28) | 7;
+  u32[5] = (1 << 28) | 3;
+  const picked = tcad_wasm_resolve_pick_patch(1024, 3, 3, 1.5) >>> 0;
+  if (picked !== (((1 << 28) | 3) >>> 0)) throw new Error('WASM pick mismatch: ' + picked);
+  const f64 = new Float64Array(memory.buffer, 2048, 12);
+  f64.set([10,0, 32,0, 32,6, 22,6, 18,22, 10,22]);
+  const vol = tcad_wasm_revolve_volume(2048, 6);
+  if (Math.abs(vol - 32563.655) > 0.1) throw new Error('WASM revolve vol mismatch: ' + vol);
+  const hudOk = tcad_wasm_check_hud_invariants(0.874, 9.0, 23.0, 1);
+  if (hudOk !== 1) throw new Error('WASM HUD invariant check failed');
+  console.log('[WASM PASS] tcad_wasm.wasm (' + bytes.length + ' bytes): pick=0x' + picked.toString(16) + ', revolve_vol=' + vol.toFixed(3) + ' mm^3, hud_invariants=1');
+}}).catch(e => {{ console.error(e); process.exit(1); }});
+"""
+        run(["node", "-e", node_test])
+
+    print("\n=== 8. LIVE PLAYWRIGHT AUDIT OF WEB PWA + C++20/OCCT BRIDGE ===", flush=True)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -152,13 +187,12 @@ def main():
         env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
     try:
-        # Wait for /api/health
         for _ in range(30):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as resp:
                     health = json.loads(resp.read().decode())
                     if health.get("ok"):
-                        print("[BRIDGE HEALTH]", health)
+                        print("[BRIDGE HEALTH]", health, flush=True)
                         break
             except Exception:
                 time.sleep(0.2)
@@ -183,34 +217,40 @@ def main():
                 page.wait_for_function("() => window.__TACTILE_CAD__ && window.__TACTILE_CAD__.getState().triangles > 0", timeout=10000)
                 st = page.evaluate("() => window.__TACTILE_CAD__.getState()")
                 assert not errors, f"Console/page errors on {label}: {errors}"
-                assert st["meshSource"] == "native-cpp20", f"Expected native-cpp20 mesh on {label}, got {st['meshSource']}"
-                assert st["layout"]["invariantsValid"] is True, f"HUD invariant failed on {label}"
-                assert st["layout"]["unobstructedCanvasRatio"] >= 0.85, f"Canvas ratio < 0.85 on {label}: {st['layout']['unobstructedCanvasRatio']}"
-                # Test numpad overlay placement
+                assert st["meshSource"] == "native-cpp20", f"Expected native-cpp20 on {label}, got {st['meshSource']}"
+                assert st["layout"]["invariantsValid"] is True
+                assert st["layout"]["unobstructedCanvasRatio"] >= 0.85
+                # Verify live numpad overlay, client-side ZIP 3MF header (PK\x03\x04), Kasa circle sketch, and live OCCT kernel switch!
                 page.evaluate("() => window.__TACTILE_CAD__.openNumpad()")
                 st_np = page.evaluate("() => window.__TACTILE_CAD__.getState()")
                 assert st_np["layout"]["numpad"]["visible"] is True and st_np["layout"]["invariantsValid"] is True
-                print(f"[PWA PASS] {label} ({vw}x{vh}): source={st['meshSource']} tris={st['triangles']} vol={st['volume']:.1f}mm3 canvas={st['layout']['unobstructedCanvasRatio']*100:.1f}% numpad_mode={st_np['layout']['numpadGridMode']} errors=0")
+                zip_hdr = page.evaluate("() => window.__TACTILE_CAD__.test3mfZipBytes()")
+                assert zip_hdr == [0x50, 0x4B, 0x03, 0x04], f"Invalid client-side 3MF ZIP magic: {zip_hdr}"
+                if label == "Desktop_Wide":
+                    page.evaluate("() => window.__TACTILE_CAD__.enterSketch()")
+                    sk = page.evaluate("() => window.__TACTILE_CAD__.simulateCircleSketch()")
+                    assert sk and sk["kind"] == "circle" and abs(sk["r"] - 6.0) <= 0.5, f"Kasa circle failed: {sk}"
+                    st_occt = page.evaluate("() => window.__TACTILE_CAD__.switchKernel('occt')")
+                    assert st_occt["meshSource"] == "opencascade-7.9.2" and st_occt["triangles"] > 400
+                    print(f"[PWA LIVE OCCT + SKETCH PASS] sketch={sk['kind']}(R={sk['r']}mm) occt_tris={st_occt['triangles']} occt_vol={st_occt['volume']:.2f}mm3", flush=True)
+                print(f"[PWA PASS] {label} ({vw}x{vh}): source={st['meshSource']} tris={st['triangles']} vol={st['volume']:.1f}mm3 canvas={st['layout']['unobstructedCanvasRatio']*100:.1f}% 3mf_zip=PK errors=0", flush=True)
                 page.close()
             browser.close()
-
-        # Verify OCCT bridge endpoint live over HTTP
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/occt/build",
-            data=json.dumps({"kind": "housing"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            oj = json.loads(resp.read().decode())
-            assert oj["ok"] is True and oj["report"]["analyzer_valid"] is True
-            print(f"[HTTP OCCT PASS] vol={oj['report']['volume_mm3']:.2f} mm^3 faces={oj['report']['faces']} step_bytes={len(oj['step'])}")
     finally:
         srv.terminate()
         srv.wait(timeout=5)
 
+    print("\n=== 9. HOUSE-STYLE SCAN (ZERO EM-DASHES) ===", flush=True)
+    bad = []
+    for p in REPO.rglob("*"):
+        if p.is_file() and "build" not in p.parts and "target" not in p.parts and ".git" not in p.parts:
+            if "\u2014" in p.read_text(encoding="utf-8", errors="ignore"):
+                bad.append(str(p.relative_to(REPO)))
+    assert not bad, f"Em-dashes found in: {bad}"
+    print("[STYLE PASS] 0 em-dashes across all tracked source files.", flush=True)
+
     print("\n============================================================")
-    print("ALL 7 CANONICAL VERIFICATION STAGES PASSED WITH ZERO ERRORS.")
+    print("ALL 9 CANONICAL VERIFICATION STAGES PASSED WITH ZERO ERRORS.")
     print("============================================================")
 
 

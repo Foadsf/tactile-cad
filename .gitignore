@@ -1,8 +1,10 @@
 build/
-rust/target/
+target/
+Cargo.lock
 *.o
 *.a
 *.exe
+*.wasm
 *.step
 *.3mf
 *.stl

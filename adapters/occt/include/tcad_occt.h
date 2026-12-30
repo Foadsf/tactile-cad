@@ -36,8 +36,10 @@ typedef struct {
     float* normals;       /* 3 * vertex_count floats (exact BRepGProp_Face::Normal) */
     uint32_t* face_ids;   /* vertex_count uint32s */
     uint32_t* indices;    /* 3 * triangle_count uint32s */
+    float* edge_positions;/* 6 * edge_segment_count floats (pairs of XYZ endpoints) */
     uint32_t vertex_count;
     uint32_t triangle_count;
+    uint32_t edge_segment_count;
 } tcad_occt_mesh_t;
 
 void tcad_occt_mesh_free(tcad_occt_mesh_t* mesh);

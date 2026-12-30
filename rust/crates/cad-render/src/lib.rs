@@ -496,7 +496,6 @@ impl CadRenderer {
                 label: Some("main-studio-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target_view,
-                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         // Warm studio off-white (#F4F1EA)
@@ -562,7 +561,6 @@ impl CadRenderer {
                 label: Some("r32uint-pick-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.pick_view,
-                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
