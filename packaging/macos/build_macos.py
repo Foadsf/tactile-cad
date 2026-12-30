@@ -151,12 +151,10 @@ def main() -> None:
 
     env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(BUILD / "zig-cache"), ZIG_LOCAL_CACHE_DIR=str(BUILD / "zig-cache"))
     gui_thin: dict[str, Path] = {}
-    cli_thin: dict[str, Path] = {}
 
     for arch in ("arm64", "x86_64"):
         target = f"{ZIG_TARGET[arch]}-macos.{min_macos}"
         gui_out = BUILD / "thin" / arch / app_name
-        cli_out = BUILD / "thin" / arch / "tcad-cli"
         gui_out.parent.mkdir(parents=True, exist_ok=True)
 
         log(f"compile {app_name} GUI ({arch}) with zig c++ -target {target}")
@@ -170,27 +168,14 @@ def main() -> None:
         ], env=env)
         gui_thin[arch] = gui_out
 
-        log(f"compile tcad-cli ({arch}) with zig c++ -target {target}")
-        run([
-            tools["zig"], "c++", "-target", target, "-std=c++20", "-O2",
-            "-Wl,-headerpad_max_install_names", "-s",
-            f"-I{ROOT / 'core' / 'include'}",
-            str(ROOT / "core" / "src" / "tcad_cli.cpp"),
-            str(ROOT / "core" / "src" / "c_api.cpp"),
-            "-o", str(cli_out),
-        ], env=env)
-        cli_thin[arch] = cli_out
-
-    log("merge Universal 2 (arm64 + x86_64) Mach-O binaries")
+    log("merge Universal 2 (arm64 + x86_64) Mach-O GUI binary")
     gui_uni = BUILD / "universal" / app_name
-    cli_uni = BUILD / "universal" / "tcad-cli"
     gui_uni.parent.mkdir(parents=True, exist_ok=True)
     macho.lipo(list(gui_thin.values()), gui_uni)
-    macho.lipo(list(cli_thin.values()), cli_uni)
 
     log("audit Mach-O slices and dynamic library dependencies (monolithic check)")
     allowed_dylibs = ("/usr/lib/libSystem.B.dylib", "/usr/lib/libc++.1.dylib")
-    for p in [*gui_thin.values(), gui_uni, *cli_thin.values(), cli_uni]:
+    for p in [*gui_thin.values(), gui_uni]:
         probs = macho.audit(p, allowed=allowed_dylibs)
         print(f"    {p.name}: " + macho.describe(p).replace("\n", " | "))
         if probs:
@@ -231,17 +216,12 @@ def main() -> None:
     run([tools["rcodesign"], "sign", str(app_dir)], stdout=subprocess.DEVNULL)
 
     stem = f"TactileCAD-v{version}-macos"
-    # Standalone monolithic executables
+    # Standalone monolithic GUI executables (ZERO CLIs!)
     for label, src in [("universal", gui_uni), ("arm64", gui_thin["arm64"]), ("x86_64", gui_thin["x86_64"])]:
         out = dist / f"{stem}-{label}"
         shutil.copyfile(src, out)
         out.chmod(0o755)
         run([tools["rcodesign"], "sign", "--binary-identifier", bundle_id, str(out)], stdout=subprocess.DEVNULL)
-
-    cli_out_dist = dist / f"tcad-cli-v{version}-macos-universal"
-    shutil.copyfile(cli_uni, cli_out_dist)
-    cli_out_dist.chmod(0o755)
-    run([tools["rcodesign"], "sign", "--binary-identifier", f"{bundle_id}.cli", str(cli_out_dist)], stdout=subprocess.DEVNULL)
 
     # Native macOS .pkg installer
     log("package native macOS .pkg installer")

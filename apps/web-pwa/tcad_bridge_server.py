@@ -72,20 +72,30 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                 "tcad_occt_cli": str(occt) if occt else None,
                 "tcad_wasm": str(wasm_f) if wasm_f.exists() else None,
             })
-        if parsed.path == "/tcad_wasm.wasm":
-            wasm_f = BUILD_DIR / "tcad_wasm.wasm"
-            if not wasm_f.exists():
-                wasm_f = WEB_DIR / "tcad_wasm.wasm"
-            if wasm_f.exists():
-                data = wasm_f.read_bytes()
+        if parsed.path in ("/tcad_wasm.wasm", "/tcad_core.wasm", "/tcad_core.js"):
+            fname = parsed.path.lstrip("/")
+            cand = BUILD_DIR / fname
+            if not cand.exists():
+                cand = WEB_DIR / fname
+            if cand.exists():
+                data = cand.read_bytes()
+                ctype = "application/javascript; charset=utf-8" if fname.endswith(".js") else "application/wasm"
                 self.send_response(200)
-                self.send_header("Content-Type", "application/wasm")
+                self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            return self._send_json(404, {"ok": False, "error": "tcad_wasm.wasm not built"})
+            if fname == "tcad_core.js":
+                stub = b"/* optional client-side Emscripten core not built on this host */\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(stub)))
+                self.end_headers()
+                self.wfile.write(stub)
+                return
+            return self._send_json(404, {"ok": False, "error": f"{fname} not built"})
         if parsed.path == "/":
             self.path = "/tactile-cad-mvp.html"
         return super().do_GET()

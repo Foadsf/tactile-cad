@@ -21,15 +21,15 @@ TactileCAD implements the formal SysML v2 specification in [`specs/ideal_touch_c
 | `wasm/` | Freestanding C99 -> `wasm32` | MIT OR Apache-2.0 | Zero-dependency freestanding WebAssembly module (`tcad_wasm.c`) compiled with `clang --target=wasm32 -nostdlib` (GPU pick hierarchy, Pappus-Guldinus revolve volume, Kasa circle fit, critically-damped spring step, HUD invariant checks) |
 | `shaders/` | WGSL | MIT OR Apache-2.0 | Portable WebGPU shaders (`studio_pbr.wgsl` with screen-space cavity AO & section clipping, `analytical_edges.wgsl`, `infinite_grid.wgsl`, `pick_id.wgsl`) |
 
-## Portable Monolithic Releases
+## Portable Monolithic GUI Releases
 
-Download prebuilt, hardware- and vendor-agnostic binaries from [GitHub Releases](https://github.com/Foadsf/tactile-cad/releases):
+Download prebuilt, hardware- and vendor-agnostic GUI applications from [GitHub Releases](https://github.com/Foadsf/tactile-cad/releases):
 
-- **Android (API 24+ / Android 7.0 through Android 15+)**: Universal APK + per-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) + standalone Android NDK CLI binaries.
-- **macOS (11.0+, Apple Silicon `arm64` + Intel `x86_64` Universal 2)**: `.dmg`, `.pkg`, monolithic Universal 2 / `arm64` / `x86_64` executables, and `tcad-cli` (built on Linux runners with zero macOS runner dependency).
-- **Linux (`x86_64` & `aarch64`)**: Single-file `.AppImage`, portable `.tar.gz`, fully static musl `tcad-cli` (`x86_64` and `aarch64`), and Rust `wgpu` desktop binary.
-- **Windows (`x86_64` & `aarch64`)**: Zero-install portable `.zip` (Qt6 + OpenCASCADE Studio + DLLs), static monolithic `tcad-cli` (`x86_64` and `aarch64`), and Rust `wgpu` desktop binary.
-- **Web / iPadOS / ChromeOS**: Standalone offline WebGL2 + WASM PWA `.zip`.
+- **Android (API 24+ / Android 7.0 through Android 15+)**: Universal APK + per-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) with native C++20 NDK JNI engine, offline WebGL2+WASM viewport, stylus input, LRA haptics, foldable hinge detection, and SAF export.
+- **macOS (11.0+, Apple Silicon `arm64` + Intel `x86_64` Universal 2)**: `.dmg`, `.pkg`, and monolithic Universal 2 / `arm64` / `x86_64` GUI executables (built on Linux runners via Zig + AppKit/WebKit runtime + `rcodesign` + `macpack` + `libdmg-hfsplus`).
+- **Linux (`x86_64`)**: Single-file `.AppImage`, portable `.tar.gz`, and monolithic Rust `wgpu` GUI executable.
+- **Windows (`x86_64`)**: Zero-install portable `.zip` (Qt6 + OpenCASCADE Studio + DLL closure) and monolithic Rust `wgpu` GUI executable.
+- **Web / iPadOS / iOS / ChromeOS**: Standalone offline WebGL2 + full C++20 Emscripten `tcad_core.wasm` PWA `.zip`.
 
 ## Build & Verify
 

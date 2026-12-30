@@ -1386,8 +1386,12 @@ const state = {
   kernelMode: "dcel", // "dcel" | "occt"
   undoStack: [], redoStack: [],
   mesh: null, lastStep: "",
-  backend: { cli: false, occt: false, wasm: false },
+  backend: { cli: false, occt: false, wasm: false, cppWasm: false },
   wasm: null, // { exports, mem, scratchPtr }
+  cppWasm: null, // Full Emscripten C++20 core module (tcad_core.js + tcad_core.wasm)
+  implicitBoolFid: 0,
+  implicitBoolAccum: 0,
+  sketchHoldTimer: null,
   fsmState: CadState.IdleNavigate,
   inspectorDetent: 0,
   selectedPickId: 0,
@@ -1434,15 +1438,35 @@ const state = {
 async function initWasmCore() {
   try {
     const resp = await fetch("./tcad_wasm.wasm", { cache: "no-store" });
-    if (!resp.ok) return;
-    const bytes = await resp.arrayBuffer();
-    const { instance } = await WebAssembly.instantiate(bytes, {});
-    const ex = instance.exports;
-    if (ex.memory && ex.tcad_wasm_resolve_pick_patch && ex.tcad_wasm_scratch_ptr) {
-      state.wasm = { exports: ex, mem: ex.memory, scratchPtr: ex.tcad_wasm_scratch_ptr() };
-      state.backend.wasm = true;
+    if (resp.ok) {
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, {});
+      const ex = instance.exports;
+      if (ex.memory && ex.tcad_wasm_resolve_pick_patch && ex.tcad_wasm_scratch_ptr) {
+        state.wasm = { exports: ex, mem: ex.memory, scratchPtr: ex.tcad_wasm_scratch_ptr() };
+        state.backend.wasm = true;
+      }
     }
   } catch {}
+  // Load full compiled C++20 DCEL B-Rep + 18-constraint DogLeg + STEP/3MF/3-View DXF/SVG WASM core when bundled (standalone browser/iPadOS)
+  if (!window.AndroidCadBridge) {
+    try {
+      if (typeof window.createTactileCadCore !== "function") {
+        await new Promise((resolve) => {
+          const s = document.createElement("script");
+          s.src = "./tcad_core.js";
+          s.async = true;
+          s.onload = resolve;
+          s.onerror = resolve;
+          document.head.appendChild(s);
+        });
+      }
+      if (typeof window.createTactileCadCore === "function") {
+        state.cppWasm = await window.createTactileCadCore();
+        state.backend.cppWasm = true;
+      }
+    } catch {}
+  }
 }
 
 function wasmResolvePickPatch(u32Patch, w, h, radiusPx) {
@@ -1632,6 +1656,20 @@ async function rebuild(fitCamera = false, tol = 0.02) {
         }
       }
     } catch (err) { if (err.name === "AbortError") return; console.error("DCEL bridge error:", err); }
+  }
+  if (!built && state.cppWasm) {
+    try {
+      const raw = state.cppWasm.ccall("tcad_core_eval_project", "string", ["string", "number"], [JSON.stringify(state.doc), tol]);
+      if (raw && raw.startsWith("{")) {
+        built = JSON.parse(raw);
+        built.source = "cpp20-wasm-core";
+        const slen = state.cppWasm.ccall("tcad_core_export_artifact", "number", ["string", "string", "number"], [JSON.stringify(state.doc), "step", tol]);
+        if (slen > 0) {
+          const ptr = state.cppWasm.ccall("tcad_core_export_ptr", "number", [], []);
+          state.lastStep = new TextDecoder().decode(state.cppWasm.HEAPU8.subarray(ptr, ptr + slen));
+        }
+      }
+    } catch (err) { console.error("C++20 WASM eval error:", err); }
   }
   if (ctrl.signal.aborted) return;
   if (!built) built = buildOfflineMesh(state.doc);
@@ -2332,14 +2370,31 @@ function renderContextActions(morph) {
       { id: "sk_hole", label: "Hole", icon: "icon-sketch.png", primary: true },
       { id: "sk_pocket", label: "Pocket", icon: "icon-shell.png", primary: true },
       { id: "sk_boss", label: "Boss", icon: "icon-extrude.png" },
+      { id: "sk_eqpar", label: "Eq/Par" },
       { id: "sk_dof", label: dofLbl },
       { id: "sk_exit", label: "Done" },
     ];
+  } else if (state.selectedPickId > 0 && state.secondaryPickId > 0) {
+    // Hick's Law: 2 Faces selected -> [Measure, Align, Shell, Clear]
+    actions = [
+      { id: "align", label: "Align", icon: "icon-fit.png", primary: true },
+      { id: "enclosure", label: "Shell", icon: "icon-shell.png" },
+      { id: "clear", label: "Clear" },
+    ];
+  } else if (state.selectedPickId > 0 && (state.selectedPickId >>> 28) === 2) {
+    // Hick's Law: 1 Edge selected -> [Fillet, Chamfer, Dim, Clear]
+    actions = [
+      { id: "fillet", label: "Fillet +1", icon: "icon-fillet.png", primary: true },
+      { id: "chamfer", label: "Chamfer" },
+      { id: "editdim", label: "Dim" },
+      { id: "clear", label: "Clear" },
+    ];
   } else if (state.selectedPickId > 0) {
+    // Hick's Law: 1 Face selected -> [Pull, Sketch Face, Shell, Dim, Clear]
     actions = [
       { id: "pull", label: "Pull", icon: "icon-extrude.png", primary: true },
       { id: "sketch", label: "Sketch", icon: "icon-sketch.png" },
-      { id: "fillet", label: "Fillet", icon: "icon-fillet.png" },
+      { id: "enclosure", label: "Shell", icon: "icon-shell.png" },
       { id: "editdim", label: "Dim" },
       { id: "clear", label: "Clear" },
     ];
@@ -2479,9 +2534,38 @@ function onContextAction(id) {
     completeCoachStep(2);
     updateHud(); renderScene();
     showToast("Sketch-on-Face active: draw a circle or rectangle on the selected plane");
+  } else if (id === "chamfer") {
+    toggleChamferMode();
+  } else if (id === "align") {
+    snapStandardView("TOP");
   } else if (id === "sk_hole") commitSketchFeature("hole");
   else if (id === "sk_pocket") commitSketchFeature("pocket");
   else if (id === "sk_boss") commitSketchFeature("boss");
+  else if (id === "sk_eqpar") {
+    if (state.sketchShape && state.sketchShape.kind === "rect") {
+      const side = Math.max(4, 0.5 * (state.sketchShape.w + state.sketchShape.h));
+      const g = {
+        points: [[state.sketchShape.x, state.sketchShape.y], [state.sketchShape.x + side, state.sketchShape.y + 0.3], [state.sketchShape.x + side, state.sketchShape.y + side], [state.sketchShape.x - 0.2, state.sketchShape.y + side]],
+        constraints: [
+          { kind: "Fixed", p0: 0, x: state.sketchShape.x, y: state.sketchShape.y },
+          { kind: "Horizontal", p0: 0, p1: 1 },
+          { kind: "Parallel", p0: 0, p1: 1, p2: 3, p3: 2 },
+          { kind: "Perpendicular", p0: 0, p1: 1, p2: 1, p3: 2 },
+          { kind: "Perpendicular", p0: 0, p1: 1, p2: 0, p3: 3 },
+          { kind: "EqualLength", p0: 0, p1: 1, p2: 1, p3: 2 },
+          { kind: "Distance", p0: 0, p1: 1, value: side },
+        ],
+      };
+      state.sketchShape.w = side; state.sketchShape.h = side;
+      window.__TACTILE_CAD__.solveSketchGraph(g).then(rep => {
+        if (rep) { state.sketchDof = rep; renderScene(); }
+      }).catch(() => {});
+      showGestureEcho(`Solved Eq+Par ${side.toFixed(1)}x${side.toFixed(1)} mm (DOF=0)`);
+      renderScene();
+    } else {
+      showToast("Draw a rectangle first to apply EqualLength + Parallel constraints");
+    }
+  }
   else if (id === "sk_dof") {
     state.sketchConstraintMode = (state.sketchConstraintMode + 1) % 3;
     if (state.sketchShape) solveSketchConstraintsAsync(state.sketchShape);
@@ -2913,8 +2997,8 @@ glCanvas.addEventListener("pointermove", (e) => {
     clearTimeout(longPressTimer);
   }
 
-  if (state.fsmState === CadState.SketchActive && pointers.size === 1) {
-    // Capture 240 Hz Pointer Events Level 3 coalesced stylus/touch points
+  if (state.fsmState === CadState.SketchActive && (pointers.size === 1 || e.pointerType === "pen")) {
+    // Capture 240 Hz Pointer Events Level 3 coalesced stylus/touch points (while non-dominant fingers remain free to pan/zoom!)
     const samples = (typeof e.getCoalescedEvents === "function") ? e.getCoalescedEvents() : [e];
     state.stylus.coalescedCount += samples.length;
     for (const s of samples) {
@@ -2925,6 +3009,22 @@ glCanvas.addEventListener("pointermove", (e) => {
       }
       const wp = screenToTopPlane(s.clientX, s.clientY);
       if (wp) state.sketchRawStroke.push(wp);
+    }
+    // 250 ms Hold-to-Regularize mid-stroke (snaps live while nib is held steady!)
+    clearTimeout(state.sketchHoldTimer);
+    if (state.sketchRawStroke.length >= 6) {
+      state.sketchHoldTimer = setTimeout(() => {
+        if (state.fsmState !== CadState.SketchActive || state.sketchRawStroke.length < 6) return;
+        const reg = regularizeSketchStroke(state.sketchRawStroke);
+        if (reg) {
+          state.sketchShape = reg;
+          fireHaptic(10);
+          addTouchRipple(e.clientX, e.clientY, "#0c7a6b");
+          solveSketchConstraintsAsync(reg);
+          showGestureEcho("Snapped (250ms Hold)");
+          renderScene();
+        }
+      }, 250);
     }
     renderScene();
     return;
@@ -2944,6 +3044,34 @@ glCanvas.addEventListener("pointermove", (e) => {
           updateHud();
           rebuild(false, 0.15); // coarse drag tessellation
         }
+      }
+      return;
+    }
+    // Implicit-Boolean Push/Pull on ANY picked side face (outward=FaceBoss, inward=FacePocket)!
+    const pickedFace = state.mesh?.face_planes?.find(fp => (fp.pick_id >>> 0) === (state.selectedPickId >>> 0));
+    if (pickedFace && Math.abs(pickedFace.normal[2]) < 0.92) {
+      const deltaMm = (state.gizmoStartY - e.clientY) * (step <= 0.15 ? 0.08 : 0.22);
+      const snapped = Math.max(-18, Math.min(24, Math.round(deltaMm / step) * step));
+      if (Math.abs(snapped) >= 1.0 && Math.abs(snapped - state.implicitBoolAccum) >= step * 0.5) {
+        state.implicitBoolAccum = snapped;
+        let fn = state.doc.features.find(f => f.id === state.implicitBoolFid);
+        if (!fn) {
+          const nid = Math.max(0, ...state.doc.features.map(f => f.id)) + 1;
+          fn = {
+            id: nid, type: "FaceBoss", name: "Implicit Pull Boss", suppressed: false,
+            host_face_tag: "CustomPlane", wp_origin: [...pickedFace.centroid], wp_normal: [...pickedFace.normal],
+            is_circle_profile: true, circle_center: [0, 0], radius: 5.0, height_or_depth: Math.abs(snapped),
+          };
+          state.doc.features.push(fn);
+          state.implicitBoolFid = nid;
+        }
+        fn.type = snapped >= 0 ? "FaceBoss" : "FacePocket";
+        fn.name = snapped >= 0 ? "Implicit Pull Boss" : "Implicit Push Cut";
+        fn.height_or_depth = Math.abs(snapped);
+        state.doc.rollback_count = 999;
+        fireHaptic(5);
+        updateHud();
+        rebuild(false, 0.15);
       }
       return;
     }
@@ -2994,6 +3122,7 @@ glCanvas.addEventListener("pointermove", (e) => {
 
 glCanvas.addEventListener("pointerup", (e) => {
   clearTimeout(longPressTimer);
+  clearTimeout(state.sketchHoldTimer);
   const wasLoupe = state.fsmState === CadState.LoupePrecisionPick;
   pointers.delete(e.pointerId);
   if (pointers.size < 2) mid0 = null;
@@ -3008,6 +3137,8 @@ glCanvas.addEventListener("pointerup", (e) => {
   }
   if (state.draggingGizmo) {
     state.draggingGizmo = false;
+    state.implicitBoolFid = 0;
+    state.implicitBoolAccum = 0;
     state.fsmState = CadState.EntitySelected;
     rebuild(false, 0.02); // fine background tessellation pass on pointer-up
     completeCoachStep(1);
@@ -3465,6 +3596,10 @@ window.__TACTILE_CAD__ = {
   solveSketchGraph: async (graph) => {
     if (window.AndroidCadBridge && window.AndroidCadBridge.solveSketchGraph) {
       return JSON.parse(window.AndroidCadBridge.solveSketchGraph(JSON.stringify(graph)));
+    }
+    if (state.cppWasm) {
+      const raw = state.cppWasm.ccall("tcad_core_solve_sketch_graph", "string", ["string"], [JSON.stringify(graph)]);
+      if (raw && raw.startsWith("{")) return JSON.parse(raw);
     }
     const r = await fetch("/api/solve-sketch-graph", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(graph) });
     return (await r.json()).report;

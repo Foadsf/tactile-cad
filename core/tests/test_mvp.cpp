@@ -181,12 +181,18 @@ static void test_dxf_svg_2d_vector_export() {
     const auto svg = export_svg_2d(built.mesh, doc.name);
     REQUIRE(dxf.find("AC1009") != std::string::npos);
     REQUIRE(dxf.find("ENTITIES") != std::string::npos);
-    REQUIRE(dxf.find("\nLINE\n") != std::string::npos);
+    REQUIRE(dxf.find("OUTLINE_FRONT") != std::string::npos);
+    REQUIRE(dxf.find("OUTLINE_TOP") != std::string::npos);
+    REQUIRE(dxf.find("OUTLINE_RIGHT") != std::string::npos);
+    REQUIRE(dxf.find("DIMENSIONS") != std::string::npos);
     REQUIRE(dxf.find("EOF") != std::string::npos);
     REQUIRE(svg.find("<svg ") != std::string::npos);
+    REQUIRE(svg.find("TOP VIEW") != std::string::npos);
+    REQUIRE(svg.find("FRONT VIEW") != std::string::npos);
+    REQUIRE(svg.find("RIGHT VIEW") != std::string::npos);
     REQUIRE(svg.find("<line ") != std::string::npos);
     REQUIRE(svg.find("</svg>") != std::string::npos);
-    std::cout << "[PASS] 2D Vector DXF (" << dxf.size() << " B) & SVG (" << svg.size() << " B) Exporters\n";
+    std::cout << "[PASS] 3-View Dimensioned Blueprint DXF (" << dxf.size() << " B) & SVG (" << svg.size() << " B) Exporters\n";
 }
 
 static void test_tcad_zip_container_and_wave3_schema() {

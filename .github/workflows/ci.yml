@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Build & verify C++20 / C99 core with UBSan + 5,712 layout matrix + ZIP .tcad + DogLeg
+      - name: Build & verify C++20 / C99 core with UBSan + 5,712 layout matrix + 3-View DXF/SVG + ZIP .tcad + DogLeg
         run: |
           set -euo pipefail
           mkdir -p build
@@ -24,22 +24,10 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -fsanitize=undefined -fno-omit-frame-pointer -Icore/include core/tests/test_canonical.cpp -lm -o build/test_canonical
           g++ -std=c++20 -O2 -Wall -Wextra -fsanitize=undefined -fno-omit-frame-pointer -Icore/include core/tests/test_layout_matrix.cpp -lm -o build/test_layout_matrix
           g++ -std=c++20 -O2 -Wall -Wextra -fsanitize=undefined -fno-omit-frame-pointer -Icore/include core/tests/test_mvp.cpp -lm -o build/test_mvp
-          g++ -std=c++20 -O2 -Wall -Wextra -fsanitize=undefined -fno-omit-frame-pointer -Icore/include core/src/tcad_cli.cpp build/libtactile_cad.a -lm -o build/tcad-cli
           ./build/test_canonical
           ./build/test_layout_matrix
           ./build/test_mvp
           ./build/test_c99_consumer
-          mkdir -p build/examples
-          ./build/tcad-cli demo build/examples
-          ./build/tcad-cli build build/examples/sensor_housing.tcad \
-            --step build/examples/sensor_housing.step \
-            --3mf build/examples/sensor_housing.3mf \
-            --stl build/examples/sensor_housing.stl \
-            --dxf build/examples/sensor_housing.dxf \
-            --svg build/examples/sensor_housing.svg \
-            --tcad-zip build/examples/sensor_housing_cached.tcad
-          ./build/tcad-cli build build/examples/sensor_housing_cached.tcad --step build/examples/from_zip.step
-          ./build/tcad-cli import-step build/examples/sensor_housing.step --3mf build/examples/sensor_housing_rt.3mf
 
   occt-linux:
     runs-on: ubuntu-24.04
@@ -50,7 +38,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev libocct-data-exchange-dev
-      - name: Build & verify OpenCASCADE general feature-graph evaluator (Wave 3 Suite)
+      - name: Build & verify OpenCASCADE general feature-graph evaluator (Wave 3/4 Suite)
         run: |
           set -euo pipefail
           mkdir -p build
@@ -68,32 +56,82 @@ jobs:
         run: |
           cd rust
           cargo test --workspace
+          cargo test --manifest-path crates/cad-render/Cargo.toml
 
-  wasm32-freestanding:
+  wasm-and-pwa-playwright:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install clang & lld
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: Install clang/lld & Playwright Chromium
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends clang lld
-      - name: Compile freestanding wasm32 and run Node.js verification
+          python3 -m pip install --quiet playwright
+          python3 -m playwright install chromium --with-deps >/dev/null
+
+      - name: Build freestanding tcad_wasm.wasm AND full C++20 Emscripten tcad_core.wasm
         run: |
           set -euo pipefail
           mkdir -p build
           clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined \
             wasm/tcad_wasm.c -o build/tcad_wasm.wasm
-          ls -la build/tcad_wasm.wasm
+          bash wasm/build_core_wasm.sh build
           node -e '
-            const fs = require("fs");
-            const bytes = fs.readFileSync("build/tcad_wasm.wasm");
-            WebAssembly.instantiate(bytes).then(({instance}) => {
-              const { memory, tcad_wasm_revolve_volume, tcad_wasm_check_hud_invariants } = instance.exports;
-              const f64 = new Float64Array(memory.buffer, 2048, 12);
-              f64.set([10,0, 32,0, 32,6, 22,6, 18,22, 10,22]);
-              const vol = tcad_wasm_revolve_volume(2048, 6);
-              if (!(Math.abs(vol - 32563.655) < 0.2)) process.exit(1);
-              if (tcad_wasm_check_hud_invariants(0.874, 9.0, 23.0, 1) !== 1) process.exit(1);
-              console.log("[PASS] wasm32 freestanding verified, bytes=" + bytes.length + ", revolve_vol=" + vol.toFixed(3));
+            const createCore = require("./build/tcad_core.js");
+            createCore().then((M) => {
+              const proj = JSON.stringify({name:"WasmCI",features:[{id:1,type:"BaseExtrude",profile_pts:[[0,0],[40,0],[40,30],[0,30]],height_or_depth:12}]});
+              const out = JSON.parse(M.ccall("tcad_core_eval_project","string",["string","number"],[proj,0.04]));
+              if (!out.manifold_valid || !(out.volume_mm3 > 14000)) process.exit(1);
+              const slen = M.ccall("tcad_core_export_artifact","number",["string","string","number"],[proj,"svg",0.04]);
+              if (!(slen > 500)) process.exit(1);
+              console.log("[PASS] Full C++20 WASM Core verified: vol=" + out.volume_mm3 + " mm^3, 3-view SVG=" + slen + " B");
             });
           '
+
+      - name: Live Headless Chromium WebGL2 PWA Test (Offline C++20 WASM Core across 4 Morphologies)
+        run: |
+          python3 - <<'PY'
+          import http.server, pathlib, shutil, socketserver, threading
+          from playwright.sync_api import sync_playwright
+
+          web = pathlib.Path("apps/web-pwa")
+          shutil.copyfile("build/tcad_wasm.wasm", web / "tcad_wasm.wasm")
+          shutil.copyfile("build/tcad_core.js", web / "tcad_core.js")
+          shutil.copyfile("build/tcad_core.wasm", web / "tcad_core.wasm")
+
+          class QuietHandler(http.server.SimpleHTTPRequestHandler):
+              def __init__(self, *a, **kw):
+                  super().__init__(*a, directory=str(web), **kw)
+              def log_message(self, *a): pass
+
+          httpd = socketserver.TCPServer(("127.0.0.1", 0), QuietHandler)
+          port = httpd.server_address[1]
+          threading.Thread(target=httpd.serve_forever, daemon=True).start()
+          try:
+              with sync_playwright() as p:
+                  browser = p.chromium.launch(headless=True, args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+                  for name, w, h, morph in [
+                      ("PhonePortrait", 390, 844, "phone-portrait"),
+                      ("PhoneLandscape", 844, 390, "phone-landscape"),
+                      ("Foldable", 717, 768, "foldable-square"),
+                      ("Desktop", 1440, 900, "desktop-wide"),
+                  ]:
+                      ctx = browser.new_context(viewport={"width": w, "height": h})
+                      page = ctx.new_page()
+                      errs = []
+                      page.on("pageerror", lambda e: errs.append(str(e)))
+                      page.goto(f"http://127.0.0.1:{port}/tactile-cad-mvp.html", wait_until="domcontentloaded")
+                      page.wait_for_function("() => window.__TACTILE_CAD__ && window.__TACTILE_CAD__.getState().meshSource === 'cpp20-wasm-core'", timeout=15000)
+                      st = page.evaluate("() => window.__TACTILE_CAD__.getState()")
+                      assert not errs, f"JS errors on {name}: {errs}"
+                      assert st["morphology"] == morph, f"Expected {morph}, got {st['morphology']}"
+                      assert st["meshSource"] == "cpp20-wasm-core"
+                      assert st["volume"] > 60000
+                      print(f"[CI PLAYWRIGHT PASS] {name} ({w}x{h}): source={st['meshSource']} vol={st['volume']:.1f}mm3 morph={st['morphology']}")
+                      ctx.close()
+                  browser.close()
+          finally:
+              httpd.shutdown()
+          PY

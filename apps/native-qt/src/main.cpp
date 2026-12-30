@@ -984,6 +984,18 @@ public:
             if (!dragging_ || moved_ || sketch_mode || dragging_gizmo) return;
             activate_loupe_at(press_pos_);
         });
+
+        // 250 ms Hold-to-Regularize mid-stroke timer (snaps Line/Arc/Circle/Rect live before lift!)
+        sketch_hold_timer_.setSingleShot(true);
+        connect(&sketch_hold_timer_, &QTimer::timeout, this, [this]() {
+            if (!sketch_mode || !drawing_sketch_ || sketch_raw_stroke.size() < 6) return;
+            sketch_shape = regularize_stroke_2d(sketch_raw_stroke, sketch_constraint_mode, sketch_entities);
+            if (sketch_shape.valid) {
+                add_ripple(last_pos_, QColor("#0c7a6b"));
+                if (on_sketch_updated) on_sketch_updated(sketch_shape);
+                if (overlay_) overlay_->update();
+            }
+        });
     }
 
     void add_ripple(QPointF pt, QColor col = QColor("#0c7a6b")) {
@@ -1035,6 +1047,23 @@ public:
         }
         if (cnt == 0) return std::nullopt;
         return Vec3{acc.x / cnt, acc.y / cnt, acc.z / cnt};
+    }
+
+    bool get_face_plane(uint32_t pick_id, Vec3& out_origin, Vec3& out_normal) const {
+        if ((pick_id >> 28) != 4u) return false;
+        Vec3 c{0, 0, 0}, n{0, 0, 0};
+        int cnt = 0;
+        for (const auto& v : mesh_.vertices) {
+            if (v.pick_id == pick_id) {
+                c.x += v.position[0]; c.y += v.position[1]; c.z += v.position[2];
+                n.x += v.normal[0];   n.y += v.normal[1];   n.z += v.normal[2];
+                ++cnt;
+            }
+        }
+        if (cnt < 3) return false;
+        out_origin = {c.x / cnt, c.y / cnt, c.z / cnt};
+        out_normal = n.norm();
+        return out_normal.len() > 0.5;
     }
 
     bool align_sketch_to_picked_face(uint32_t pick_id) {
@@ -1264,6 +1293,8 @@ protected:
                     if (sketch_raw_stroke.empty() || std::hypot(pt->x - sketch_raw_stroke.back().x, pt->y - sketch_raw_stroke.back().y) > 0.45) {
                         sketch_raw_stroke.push_back(*pt);
                         sketch_stroke_pressures.push_back(std::max(0.2, stylus_pressure));
+                        last_pos_ = e->position().toPoint();
+                        sketch_hold_timer_.start(250);
                         if (overlay_) overlay_->update();
                     }
                 }
@@ -1271,6 +1302,7 @@ protected:
                 return;
             } else if (e->type() == QEvent::TabletRelease && drawing_sketch_) {
                 drawing_sketch_ = false;
+                sketch_hold_timer_.stop();
                 sketch_shape = regularize_stroke_2d(sketch_raw_stroke, sketch_constraint_mode);
                 if (on_sketch_updated) on_sketch_updated(sketch_shape);
                 if (overlay_) overlay_->update();
@@ -1858,6 +1890,7 @@ private:
     CadOverlayWidget* overlay_ = nullptr;
     QElapsedTimer clock_;
     QTimer long_press_timer_;
+    QTimer sketch_hold_timer_;
     bool gl_ready_ = false, mesh_dirty_ = false, dragging_ = false, moved_ = false, drawing_sketch_ = false, panning_mouse_ = false;
     QPoint press_pos_, last_pos_, last_tap_pos_;
     qint64 last_tap_ms_ = 0, last_hover_ms_ = 0;
@@ -1968,6 +2001,58 @@ public:
                 return;
             }
             if (doc_.features[0].type != FeatureType::BaseExtrude) return;
+            // True Implicit-Boolean Push/Pull on ANY picked non-CapTop face (outward=FaceBoss, inward=FacePocket)!
+            Vec3 p_orig{}, p_nrm{};
+            const bool picked_side_face = (viewport_->selected_pick_id != 0) &&
+                ((viewport_->selected_pick_id >> 28) == 4u) &&
+                viewport_->get_face_plane(viewport_->selected_pick_id, p_orig, p_nrm) &&
+                (std::fabs(p_nrm.z) < 0.92);
+            if (picked_side_face) {
+                if (!gizmo_undo_pushed_ && std::fabs(delta) > 0.01) {
+                    push_undo();
+                    gizmo_undo_pushed_ = true;
+                    implicit_bool_accum_ = 0.0;
+                    implicit_bool_fid_ = 0;
+                }
+                if (std::fabs(delta) > 0.01) {
+                    const double scale = (snap_step_mm_ <= 0.15) ? 0.35 : 0.85;
+                    implicit_bool_accum_ = std::clamp(implicit_bool_accum_ + delta * scale, -18.0, 24.0);
+                    const double snapped = std::round(implicit_bool_accum_ / snap_step_mm_) * snap_step_mm_;
+                    if (std::fabs(snapped) >= 1.0) {
+                        FeatureNode* fn = implicit_bool_fid_ ? doc_.find_feature(implicit_bool_fid_) : nullptr;
+                        if (!fn) {
+                            std::uint32_t nid = 1;
+                            for (const auto& f : doc_.features) nid = std::max(nid, f.id + 1);
+                            FeatureNode nf;
+                            nf.id = nid;
+                            nf.host_face_tag = "CustomPlane";
+                            nf.wp_origin = p_orig;
+                            nf.wp_normal = p_nrm;
+                            nf.is_circle_profile = true;
+                            nf.circle_center = {0.0, 0.0};
+                            nf.radius = 5.0;
+                            doc_.features.push_back(nf);
+                            implicit_bool_fid_ = nid;
+                            fn = doc_.find_feature(nid);
+                        }
+                        if (fn) {
+                            fn->type = (snapped >= 0.0) ? FeatureType::FaceBoss : FeatureType::FacePocket;
+                            fn->name = (snapped >= 0.0) ? "Implicit Pull Boss" : "Implicit Push Cut";
+                            fn->height_or_depth = std::fabs(snapped);
+                            viewport_->active_dim_mm = std::fabs(snapped);
+                            doc_.rollback_count = 999;
+                            schedule_async_rebuild(0.15, false);
+                        }
+                    }
+                }
+                if (finished) {
+                    gizmo_undo_pushed_ = false;
+                    implicit_bool_fid_ = 0;
+                    schedule_async_rebuild(0.02, false);
+                    complete_coach_step(1);
+                }
+                return;
+            }
             if (!gizmo_undo_pushed_ && std::fabs(delta) > 0.01) {
                 push_undo();
                 gizmo_undo_pushed_ = true;
@@ -2622,41 +2707,12 @@ private:
         }
         radial_frame_->setVisible(false);
 
-        // 5. Metamorphosing Tool Rail / Thumb Dock (flips vertically on wide/tablet/landscape, horizontal on portrait/foldable!)
+        // 5. Metamorphosing Selection-Signature Context Rail (Hick's Law: <= 7 valid ops for current topology!)
         context_bar_ = new QFrame(viewport_);
         context_bar_->setObjectName("hudCard");
         ctx_layout_ = new QBoxLayout(QBoxLayout::TopToBottom, context_bar_);
         ctx_layout_->setContentsMargins(5, 6, 5, 6); ctx_layout_->setSpacing(4);
-        auto add_ctx = [&](const QString& label, const QString& icon_name, const char* prop, auto fn) {
-            auto* b = new QPushButton(label, context_bar_);
-            if (!icon_name.isEmpty()) {
-                b->setIcon(load_cad_icon(icon_name, prop != nullptr));
-                b->setIconSize(QSize(18, 18));
-            }
-            b->setToolTip(label);
-            if (prop) b->setProperty(prop, true);
-            connect(b, &QPushButton::clicked, this, fn);
-            ctx_layout_->addWidget(b);
-            ctx_buttons_.push_back({b, label});
-            return b;
-        };
-        add_ctx("Sketch", "icon_sketch.png", "primary", [this]() { enter_sketch_mode(); });
-        add_ctx("Pull", "icon_extrude.png", "accent", [this]() {
-            if (!doc_.features.empty() && doc_.features[0].height_or_depth > 0) {
-                push_undo(); doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0);
-                rebuild_model(false); complete_coach_step(1);
-            }
-        });
-        add_ctx("Fillet", "icon_fillet.png", nullptr, [this]() {
-            for (auto& f : doc_.features) if (f.type == FeatureType::CornerFillet) {
-                push_undo(); for (auto& [idx, r] : f.corner_radii) r = std::min(14.0, r + 1.0);
-                rebuild_model(false); break;
-            }
-        });
-        add_ctx("Tree", "icon_tree.png", nullptr, [this]() {
-            inspector_detent_ = inspector_detent_ == 0 ? 1 : 0; update_hud_layout();
-        });
-        add_ctx("Fit", "icon_fit.png", nullptr, [this]() { snap_standard_view("ISO"); });
+        update_context_bar(true);
 
         // 5b. Floating 2D Sketch-on-Face Action Bar
         sketch_bar_ = new QFrame(viewport_);
@@ -3103,6 +3159,7 @@ private:
     void update_hud_layout() {
         const int w = std::max(320, viewport_->width());
         const int h = std::max(240, viewport_->height());
+        update_context_bar(false);
         const Morphology morph = classify_morphology(w, h);
         const int m = (w < 500) ? 10 : 16;
 
@@ -3411,7 +3468,80 @@ private:
         return QMainWindow::eventFilter(obj, ev);
     }
 
+    void update_context_bar(bool force) {
+        const int sig = (viewport_->secondary_pick_id != 0) ? 3
+                      : ((viewport_->selected_pick_id >> 28) == 2u) ? 2
+                      : ((viewport_->selected_pick_id >> 28) == 4u) ? 1 : 0;
+        if (!force && sig == last_ctx_sig_) return;
+        last_ctx_sig_ = sig;
+        for (const auto& cb : ctx_buttons_) {
+            ctx_layout_->removeWidget(cb.btn);
+            cb.btn->deleteLater();
+        }
+        ctx_buttons_.clear();
+        auto add_ctx = [&](const QString& label, const QString& icon_name, const char* prop, std::function<void()> fn) {
+            auto* b = new QPushButton(label, context_bar_);
+            if (!icon_name.isEmpty()) {
+                b->setIcon(load_cad_icon(icon_name, prop != nullptr));
+                b->setIconSize(QSize(18, 18));
+            }
+            b->setToolTip(label);
+            if (prop) b->setProperty(prop, true);
+            connect(b, &QPushButton::clicked, this, std::move(fn));
+            ctx_layout_->addWidget(b);
+            ctx_buttons_.push_back({b, label});
+        };
+        if (sig == 3) {
+            // 2 Faces selected -> [Measure, Align, Shell, Clear]
+            add_ctx("Measure", "", "accent", [this]() { show_echo("3D Face-to-Face Distance Active"); viewport_->update(); });
+            add_ctx("Align", "icon_fit.png", "primary", [this]() { snap_standard_view("TOP"); });
+            add_ctx("Shell", "icon_shell.png", nullptr, [this]() { preset_combo_->setCurrentIndex(2); });
+            add_ctx("Clear", "", nullptr, [this]() { viewport_->selected_pick_id = 0; viewport_->secondary_pick_id = 0; fsm_state_ = 0; update_hud_layout(); viewport_->update(); });
+        } else if (sig == 2) {
+            // 1 Edge selected -> [Fillet +1, Chamfer, Rim R2, Numpad, Clear]
+            add_ctx("Fillet +1", "icon_fillet.png", "accent", [this]() {
+                for (auto& f : doc_.features) if (f.type == FeatureType::CornerFillet) {
+                    push_undo(); for (auto& [idx, r] : f.corner_radii) r = std::min(14.0, r + 1.0);
+                    rebuild_model(false); break;
+                }
+            });
+            add_ctx("Chamfer", "", "primary", [this]() { toggle_chamfer(); });
+            add_ctx("Rim R2", "icon_fillet.png", nullptr, [this]() { add_wave3_feature("TopRimFillet"); });
+            add_ctx("Dim", "", nullptr, [this]() { open_numpad(); });
+            add_ctx("Clear", "", nullptr, [this]() { viewport_->selected_pick_id = 0; fsm_state_ = 0; update_hud_layout(); viewport_->update(); });
+        } else if (sig == 1) {
+            // 1 Face selected -> [Pull +2, Sketch Face, Shell, Dim, Clear]
+            add_ctx("Pull", "icon_extrude.png", "accent", [this]() {
+                if (!doc_.features.empty() && doc_.features[0].height_or_depth > 0) {
+                    push_undo(); doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0);
+                    rebuild_model(false); complete_coach_step(1);
+                }
+            });
+            add_ctx("Sketch", "icon_sketch.png", "primary", [this]() { enter_sketch_mode(); });
+            add_ctx("Shell", "icon_shell.png", nullptr, [this]() { preset_combo_->setCurrentIndex(2); });
+            add_ctx("Dim", "", nullptr, [this]() { open_numpad(); });
+            add_ctx("Clear", "", nullptr, [this]() { viewport_->selected_pick_id = 0; fsm_state_ = 0; update_hud_layout(); viewport_->update(); });
+        } else {
+            // 0 Entities selected -> [Sketch, +Cyl, Section, Tree, Fit]
+            add_ctx("Sketch", "icon_sketch.png", "primary", [this]() { enter_sketch_mode(); });
+            add_ctx("+Cyl", "icon_extrude.png", "accent", [this]() { add_primitive_boolean("Cylinder", "Fuse"); });
+            add_ctx("Section", "", nullptr, [this]() {
+                viewport_->section_enabled = !viewport_->section_enabled;
+                viewport_->section_z = 0.55 * (current_mesh_.bbox_zmin + current_mesh_.bbox_zmax);
+                viewport_->update();
+                show_echo(viewport_->section_enabled ? "Section View Active" : "Section View Off");
+            });
+            add_ctx("Tree", "icon_tree.png", nullptr, [this]() {
+                inspector_detent_ = inspector_detent_ == 0 ? 1 : 0; update_hud_layout();
+            });
+            add_ctx("Fit", "icon_fit.png", nullptr, [this]() { snap_standard_view("ISO"); });
+        }
+    }
+
     struct CtxBtn { QPushButton* btn; QString label; };
+    int last_ctx_sig_ = -1;
+    double implicit_bool_accum_ = 0.0;
+    std::uint32_t implicit_bool_fid_ = 0;
     QWidget* inspector_drag_handle_ = nullptr;
     bool sheet_dragging_ = false;
     double sheet_drag_y0_ = 0.0;
