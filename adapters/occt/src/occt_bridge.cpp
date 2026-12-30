@@ -581,22 +581,23 @@ public:
 TopoDS_Shape make_poly_prism(
     const std::vector<std::pair<double, double>>& pts,
     const gp_Pnt& origin,
-    const gp_Dir& normal,
+    const gp_Dir& plane_normal,
+    const gp_Dir& extrude_dir,
     double depth,
     bool offset_back = false
 ) {
-    gp_Ax2 ax(origin, normal);
+    gp_Ax2 ax(origin, plane_normal);
     const gp_Dir ux = ax.XDirection();
     const gp_Dir uy = ax.YDirection();
     const double back = offset_back ? 0.5 : 0.0;
     BRepBuilderAPI_MakePolygon poly;
     for (const auto& [x, y] : pts) {
-        gp_Pnt p = origin.Translated(gp_Vec(ux) * x + gp_Vec(uy) * y - gp_Vec(normal) * back);
+        gp_Pnt p = origin.Translated(gp_Vec(ux) * x + gp_Vec(uy) * y - gp_Vec(extrude_dir) * back);
         poly.Add(p);
     }
     poly.Close();
     TopoDS_Face face = BRepBuilderAPI_MakeFace(poly.Wire(), Standard_True).Face();
-    return BRepPrimAPI_MakePrism(face, gp_Vec(normal) * (depth + back)).Shape();
+    return BRepPrimAPI_MakePrism(face, gp_Vec(extrude_dir) * (depth + back)).Shape();
 }
 
 } // namespace
@@ -661,7 +662,7 @@ int32_t tcad_occt_eval_project(
                     y0 = std::min(y0, y); y1 = std::max(y1, y);
                 }
                 base_min_span = std::max(2.0, std::min(x1 - x0, y1 - y0));
-                body = make_poly_prism(pts, gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0), base_h, false);
+                body = make_poly_prism(pts, gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0), gp_Dir(0.0, 0.0, 1.0), base_h, false);
                 has_body = true;
                 tracked_edges.clear();
                 for (TopExp_Explorer eexp(body, TopAbs_EDGE); eexp.More(); eexp.Next()) {
@@ -851,7 +852,7 @@ int32_t tcad_occt_eval_project(
                     const auto pts = read_pts(fv);
                     if (pts.size() >= 3) {
                         const gp_Pnt p_orig = custom_plane ? host_origin : gp_Pnt(0.0, 0.0, host_z);
-                        tool = make_poly_prism(pts, p_orig, extrude_dir, h_or_d, true);
+                        tool = make_poly_prism(pts, p_orig, host_normal, extrude_dir, h_or_d, true);
                     }
                 }
                 if (!tool.IsNull()) {

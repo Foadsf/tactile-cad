@@ -107,8 +107,29 @@ int main(int argc, char** argv) {
         tcad_occt_report_t orep{};
         REQUIRE(tcad_occt_eval_project(over_tcad, 0.08, nullptr, &orep, nullptr) == 0);
         REQUIRE(orep.valid == 1 && orep.fillet_clamped == 1 && orep.applied_fillet_mm < 20.0);
+
+        // Regression check for FacePocket on CapTop (host_normal=(0,0,1), extrude_dir=(0,0,-1)):
+        // Ensures make_poly_prism does NOT flip Y-axis when extruding downward into the plate!
+        const char* pocket_tcad = R"JSON({
+          "name": "FacePocketYAxisRegression",
+          "features": [
+            {"id": 1, "type": "BaseExtrude", "profile_pts": [[0,0],[80,0],[80,50],[0,50]], "height_or_depth": 18.0},
+            {"id": 2, "type": "FacePocket", "host_face_tag": "CapTop",
+             "profile_pts": [[24,12],[56,12],[56,38],[24,38]], "height_or_depth": 8.0},
+            {"id": 3, "type": "FaceBoss", "host_face_tag": "PocketFloor:2", "is_circle_profile": true,
+             "circle_center": [40.0, 25.0], "radius": 3.5, "height_or_depth": 5.0}
+          ]
+        })JSON";
+        tcad_occt_report_t prep{};
+        REQUIRE(tcad_occt_eval_project(pocket_tcad, 0.05, nullptr, &prep, nullptr) == 0);
+        REQUIRE(prep.valid == 1 && prep.shape_valid_analyzer == 1 && prep.solid_count == 1);
+        const double expected_pvol = 80.0 * 50.0 * 18.0 - 32.0 * 26.0 * 8.0 + kPi * 3.5 * 3.5 * 5.0;
+        const double p_rel_err = std::abs(prep.volume_mm3 - expected_pvol) / expected_pvol;
+        REQUIRE(p_rel_err < 1e-5);
         std::cout << "[PASS] OCCT 7.9.2 General .tcad Feature-Graph Evaluator (Chamfer + User Boss + Cone Fuse vol="
-                  << rep.volume_mm3 << " mm^3, over-radius clamped to R=" << orep.applied_fillet_mm << " mm)\n";
+                  << rep.volume_mm3 << " mm^3, over-radius clamped to R=" << orep.applied_fillet_mm
+                  << " mm, CapTop FacePocket+Pin regression vol=" << prep.volume_mm3
+                  << " mm^3, exact_err=" << p_rel_err << ")\n";
     }
 
     // 4b. Wave 3 Features: Selective Single Horizontal Edge Fillet + Loft + Sweep + CircularPattern + Mirror

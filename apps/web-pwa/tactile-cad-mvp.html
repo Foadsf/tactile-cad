@@ -99,9 +99,9 @@
   }
   .btn:hover { background: var(--hover); }
   .btn:active { transform: scale(0.96); }
+  .btn.pill-soft { background: var(--hover); border-radius: 999px; }
   .btn.active, .btn.primary { background: var(--accent); color: #fff; }
   .btn.teal { background: var(--accent-hi); color: #fff; }
-  .btn.pill-soft { background: var(--hover); border-radius: 999px; }
   .ic { width: 18px; height: 18px; object-fit: contain; display: block; flex-shrink: 0; }
   .btn.primary .ic, .btn.teal .ic, .rad-btn.primary .ic {
     background: rgba(255, 255, 255, 0.92); border-radius: 5px; padding: 1.5px;
@@ -143,7 +143,7 @@
 
   /* Single Clean '...' Studio Settings Popover (absorbs all secondary bloat) */
   #studio-menu {
-    position: fixed; z-index: 34; width: 248px; padding: 10px;
+    position: fixed; z-index: 34; width: 268px; padding: 10px;
     display: flex; flex-direction: column; gap: 6px;
     background: var(--glass-solid);
   }
@@ -396,7 +396,16 @@
   <div class="sm-row"><span>Section Cut</span><button class="sm-chip" id="btn-section">Off</button></div>
   <div class="sm-row"><span>Edge Chamfer</span><button class="sm-chip" id="btn-chamfer">Fillet</button></div>
   <div class="sm-row"><span>Add Primitive</span><div style="display:flex;gap:4px;"><button class="sm-chip" id="btn-prim-cyl">+Cyl</button><button class="sm-chip" id="btn-prim-cone">+Cone</button></div></div>
-  <div class="sm-row"><span>3D Features</span><div style="display:flex;gap:4px;"><button class="sm-chip" id="btn-feat-loft">Loft</button><button class="sm-chip" id="btn-feat-sweep">Sweep</button><button class="sm-chip" id="btn-feat-pat">Pat</button><button class="sm-chip" id="btn-feat-mirror">Mir</button><button class="sm-chip" id="btn-feat-body">+Body</button></div></div>
+  <div class="sm-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+    <span>3D Features</span>
+    <div style="display:flex;flex-wrap:wrap;gap:5px;">
+      <button class="sm-chip" id="btn-feat-loft">Loft</button>
+      <button class="sm-chip" id="btn-feat-sweep">Sweep</button>
+      <button class="sm-chip" id="btn-feat-pat">Pat</button>
+      <button class="sm-chip" id="btn-feat-mirror">Mirror</button>
+      <button class="sm-chip" id="btn-feat-body">+Body</button>
+    </div>
+  </div>
   <div class="sm-row"><span>Cached .tcad</span><button class="sm-chip" id="btn-save-tcad-zip">Save ZIP</button></div>
   <div class="sm-divider"></div>
   <div class="sm-row"><span>Multi-Finger Guide</span><button class="sm-chip" id="btn-menu-guide">Open</button></div>
@@ -2036,11 +2045,12 @@ function drawOverlay(vp, dpr) {
       ovCtx.closePath(); ovCtx.fill(); ovCtx.stroke();
       const lp = project3D(labelPt, vp, window.innerWidth, window.innerHeight);
       if (lp) {
+        const pillY = lp.y - 36;
         ovCtx.fillStyle = dofCol;
-        ovCtx.beginPath(); ovCtx.roundRect(lp.x - 84, lp.y - 13, 168, 26, 10); ovCtx.fill();
+        ovCtx.beginPath(); ovCtx.roundRect(lp.x - 84, pillY - 13, 168, 26, 10); ovCtx.fill();
         ovCtx.fillStyle = "#fff"; ovCtx.font = "bold 11px ui-monospace, Consolas, monospace";
         ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
-        ovCtx.fillText(shapeTxt, lp.x, lp.y + 0.5);
+        ovCtx.fillText(shapeTxt, lp.x, pillY + 0.5);
       }
     }
     // Render multi-entity 2D sketch constraint glyph badges (T, Concentric, Parallel, Perp, Equal, Symmetric)
@@ -3789,6 +3799,7 @@ document.getElementById("btn-occt-check").onclick = () => {
 window.addEventListener("resize", () => { updateHud(); renderScene(); });
 
 window.__TACTILE_CAD__ = {
+  getDoc: () => JSON.parse(JSON.stringify(state.doc)),
   getState: () => ({
     name: state.doc.name,
     kernelMode: state.kernelMode,

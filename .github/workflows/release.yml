@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.8.0)"
+        description: "Release tag (e.g. v0.8.1)"
         required: true
-        default: "v0.8.0"
+        default: "v0.8.1"
 
 permissions:
   contents: write
@@ -93,7 +93,7 @@ jobs:
           set -euo pipefail
           VER="${{ needs.meta.outputs.version }}"
           cd apps/android
-          gradle --no-daemon assembleRelease "-PTCAD_VERSION=$VER" -PTCAD_VERSION_CODE=80
+          gradle --no-daemon assembleRelease "-PTCAD_VERSION=$VER" -PTCAD_VERSION_CODE=81
           cd ../..
           mkdir -p dist/android
           for apk in apps/android/app/build/outputs/apk/release/*.apk; do
@@ -341,7 +341,7 @@ jobs:
 
           QT_CFLAGS="$(pkg-config --cflags Qt6Widgets Qt6OpenGLWidgets Qt6Gui Qt6Core)"
           QT_LIBS="$(pkg-config --libs Qt6Widgets Qt6OpenGLWidgets Qt6Gui Qt6Core)"
-          g++ -std=c++20 -O2 -DTCAD_HAS_OCCT=1 $QT_CFLAGS \
+          g++ -std=c++20 -O2 -mwindows -DTCAD_HAS_OCCT=1 $QT_CFLAGS \
             -Icore/include -Iadapters/occt/include -I/ucrt64/include/opencascade \
             apps/native-qt/src/main.cpp build/libtactile_cad.a build/occt_bridge.o \
             $QT_LIBS $OCCT_LIBS -lglew32 -lopengl32 -o build/TactileCAD.exe

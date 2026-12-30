@@ -2908,22 +2908,30 @@ private:
         ihead->addWidget(ititle); ihead->addStretch(); ihead->addWidget(btn_close);
         il->addWidget(ihead_bar);
 
-        lbl_metrics_ = new QLabel(inspector_);
-        lbl_metrics_->setObjectName("metricBox"); lbl_metrics_->setWordWrap(true);
-        il->addWidget(lbl_metrics_);
+        auto* insp_scroll = new QScrollArea(inspector_);
+        insp_scroll->setWidgetResizable(true);
+        insp_scroll->setFrameShape(QFrame::NoFrame);
+        auto* insp_body = new QWidget(insp_scroll);
+        auto* ibl = new QVBoxLayout(insp_body);
+        ibl->setContentsMargins(0, 0, 2, 0); ibl->setSpacing(6);
 
-        lbl_rollback_ = new QLabel("History Rollback: All", inspector_);
-        il->addWidget(lbl_rollback_);
-        slider_rollback_ = new QSlider(Qt::Horizontal, inspector_);
+        lbl_metrics_ = new QLabel(insp_body);
+        lbl_metrics_->setObjectName("metricBox"); lbl_metrics_->setWordWrap(true);
+        lbl_metrics_->setMinimumHeight(34);
+        ibl->addWidget(lbl_metrics_);
+
+        lbl_rollback_ = new QLabel("History Rollback: All", insp_body);
+        ibl->addWidget(lbl_rollback_);
+        slider_rollback_ = new QSlider(Qt::Horizontal, insp_body);
         slider_rollback_->setRange(1, 6); slider_rollback_->setValue(6);
         connect(slider_rollback_, &QSlider::valueChanged, this, [this](int val) {
             doc_.rollback_count = static_cast<std::size_t>(val); rebuild_model(false);
         });
-        il->addWidget(slider_rollback_);
+        ibl->addWidget(slider_rollback_);
 
-        lbl_height_ = new QLabel("Base Height: 18.0 mm", inspector_);
-        il->addWidget(lbl_height_);
-        slider_height_ = new QSlider(Qt::Horizontal, inspector_);
+        lbl_height_ = new QLabel("Base Height: 18.0 mm", insp_body);
+        ibl->addWidget(lbl_height_);
+        slider_height_ = new QSlider(Qt::Horizontal, insp_body);
         slider_height_->setRange(60, 500); slider_height_->setValue(180);
         connect(slider_height_, &QSlider::valueChanged, this, [this](int val) {
             if (!doc_.features.empty() && doc_.features[0].type == FeatureType::BaseExtrude) {
@@ -2933,11 +2941,11 @@ private:
             }
         });
         connect(slider_height_, &QSlider::sliderReleased, this, [this]() { schedule_async_rebuild(0.02, false); });
-        il->addWidget(slider_height_);
+        ibl->addWidget(slider_height_);
 
-        lbl_section_ = new QLabel("Section Cut Z: Off", inspector_);
-        il->addWidget(lbl_section_);
-        slider_section_ = new QSlider(Qt::Horizontal, inspector_);
+        lbl_section_ = new QLabel("Section Cut Z: Off", insp_body);
+        ibl->addWidget(lbl_section_);
+        slider_section_ = new QSlider(Qt::Horizontal, insp_body);
         slider_section_->setRange(0, 100); slider_section_->setValue(100);
         connect(slider_section_, &QSlider::valueChanged, this, [this](int val) {
             viewport_->section_enabled = (val < 99);
@@ -2950,19 +2958,17 @@ private:
             }
             viewport_->update();
         });
-        il->addWidget(slider_section_);
+        ibl->addWidget(slider_section_);
 
-        auto* scroll = new QScrollArea(inspector_);
-        scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
-        feat_container_ = new QWidget(scroll);
+        feat_container_ = new QWidget(insp_body);
         feat_layout_ = new QVBoxLayout(feat_container_);
         feat_layout_->setContentsMargins(0, 0, 0, 0); feat_layout_->setSpacing(4);
-        scroll->setWidget(feat_container_);
-        il->addWidget(scroll, 1);
+        ibl->addWidget(feat_container_);
 
         auto* exp_grid = new QGridLayout(); exp_grid->setSpacing(5);
         auto add_exp = [&](const QString& label, int r, int c, bool primary, auto fn) {
-            auto* b = new QPushButton(label, inspector_);
+            auto* b = new QPushButton(label, insp_body);
+            b->setMinimumHeight(30);
             if (primary) b->setProperty("primary", true);
             connect(b, &QPushButton::clicked, this, fn);
             exp_grid->addWidget(b, r, c);
@@ -2975,7 +2981,11 @@ private:
         add_exp("Export SVG",  2, 1, false, [this]() { export_svg_dialog(); });
         add_exp("Save .tcad",  3, 0, false, [this]() { save_tcad_dialog(); });
         add_exp("Open .tcad",  3, 1, false, [this]() { open_tcad_dialog(); });
-        il->addLayout(exp_grid);
+        ibl->addLayout(exp_grid);
+        ibl->addStretch(1);
+
+        insp_scroll->setWidget(insp_body);
+        il->addWidget(insp_scroll, 1);
 
         // 11. Floating CAD Expression Numpad (4x5 with +, -, *, /) + Tactile Rotary Scrub Dial
         numpad_ = new QFrame(viewport_);
@@ -3284,7 +3294,7 @@ private:
         if (inspector_detent_ > 0 && !orbiting_) {
             if (is_phone_p || is_fold) {
                 const int iw = std::min(w - 2 * m, 440);
-                const int ih = std::min(h - 140, static_cast<int>(h * 0.38));
+                const int ih = std::min(h - 140, std::max(330, static_cast<int>(h * 0.46)));
                 inspector_->setGeometry((w - iw) / 2, h - m - 64 - ih, iw, ih);
             } else if (is_phone_l) {
                 const int iw = std::min(280, static_cast<int>(w * 0.42));
@@ -3305,7 +3315,16 @@ private:
             const bool icon_only = (is_phone_l || is_fold || morph == Morphology::TabletStudio);
             ctx_layout_->setDirection(vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
             for (auto& pair : ctx_buttons_) {
-                pair.btn->setText(icon_only ? "" : pair.label);
+                const bool has_icon = !pair.btn->icon().isNull();
+                if (icon_only && !has_icon) {
+                    const QString short_lbl = (pair.label == "Clear") ? QString::fromUtf8("\u00D7")
+                        : (pair.label == "Section") ? "Cut"
+                        : (pair.label == "Measure") ? "Dist"
+                        : pair.label.left(3);
+                    pair.btn->setText(short_lbl);
+                } else {
+                    pair.btn->setText(icon_only ? "" : pair.label);
+                }
                 pair.btn->setFixedSize(icon_only ? QSize(40, 40) : (vertical ? QSize(76, 38) : QSize(68, 42)));
             }
             if (is_phone_p) {
@@ -3708,14 +3727,16 @@ int main(int argc, char** argv) {
             const QStringList parts = QString(argv[++i]).split('x');
             if (parts.size() == 2) { win_w = std::max(360, parts[0].toInt()); win_h = std::max(320, parts[1].toInt()); }
         }
+        else if (a == "--w" && i + 1 < argc) win_w = std::max(320, QString(argv[++i]).toInt());
+        else if (a == "--h" && i + 1 < argc) win_h = std::max(320, QString(argv[++i]).toInt());
         else if (a == "--gpu-test") gpu_test = true;
         else if (a == "--sketch-test") sketch_test = true;
-        else if (a == "--tree") open_tree = true;
+        else if (a == "--tree" || a == "--open-tree") open_tree = true;
         else if (a == "--occt") start_occt = true;
-        else if (a == "--numpad") open_num = true;
+        else if (a == "--numpad" || a == "--open-numpad") open_num = true;
         else if (a == "--tour") force_tour = true;
-        else if (a == "--no-tour") hide_tour = true;
-        else if (a == "--radial") show_radial = true;
+        else if (a == "--no-tour" || a == "--hide-tour") hide_tour = true;
+        else if (a == "--radial" || a == "--show-radial") show_radial = true;
         else if (a == "--guide") show_guide = true;
         else if (a == "--loupe") show_loupe = true;
         else if (a == "--section") show_section = true;
