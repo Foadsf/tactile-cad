@@ -29,6 +29,8 @@ typedef struct {
     uint32_t mesh_triangle_count;
     double bbox_min[3];
     double bbox_max[3];
+    int32_t fillet_clamped;
+    double applied_fillet_mm;
 } tcad_occt_report_t;
 
 typedef struct {
@@ -107,6 +109,21 @@ int32_t tcad_occt_build_revolve_flange(
 int32_t tcad_occt_verify_step_file(
     const char* step_in_path,
     double deflection_mm,
+    tcad_occt_report_t* out_report,
+    tcad_occt_mesh_t* out_mesh
+);
+
+/*
+ * General parametric feature-graph evaluator for any TactileCAD .tcad JSON document:
+ * executes BaseExtrude, BaseRevolve, CornerFillet (Fillet & Chamfer with soft-resistance
+ * over-radius clamping), ThroughHole, arbitrary FaceBoss/FacePocket (on CapTop, PocketFloor,
+ * SidePlane, or arbitrary 3D workplane), Shell, and 3D Primitive Booleans (Box/Cylinder/Cone
+ * Fuse/Cut/Common) directly in OpenCASCADE B-Rep.
+ */
+int32_t tcad_occt_eval_project(
+    const char* tcad_json,
+    double deflection_mm,
+    const char* step_out_path,
     tcad_occt_report_t* out_report,
     tcad_occt_mesh_t* out_mesh
 );

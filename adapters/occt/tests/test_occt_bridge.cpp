@@ -76,7 +76,42 @@ int main(int argc, char** argv) {
                   << " mm^3, faces=" << rep.face_count << ")\n";
     }
 
-    // 4. Optional Independent Cross-Oracle: Import external STEP files produced by pure C++20 core!
+    // 4. General OCCT Feature-Graph Evaluator: Arbitrary .tcad with Chamfer + User Boss + Cone Boolean + Over-Radius Clamp
+    {
+        const char* user_tcad = R"JSON({
+          "name": "ArbitraryUserPart",
+          "features": [
+            {"id": 1, "type": "BaseExtrude", "profile_pts": [[0,0],[60,0],[60,40],[0,40]], "height_or_depth": 14.0},
+            {"id": 2, "type": "CornerFillet", "as_chamfer": true, "corner_radii": [[0, 4.0],[1, 4.0],[2, 4.0],[3, 4.0]]},
+            {"id": 3, "type": "ThroughHole", "circle_center": [12.0, 20.0], "radius": 3.5},
+            {"id": 4, "type": "FaceBoss", "host_face_tag": "CapTop", "is_circle_profile": true, "circle_center": [30.0, 20.0], "radius": 6.0, "height_or_depth": 8.0},
+            {"id": 5, "type": "PrimitiveBoolean", "prim_kind": "Cone", "bool_op": "Fuse", "wp_origin": [48.0, 20.0, 14.0], "radius": 5.0, "height_or_depth": 7.0}
+          ]
+        })JSON";
+        tcad_occt_report_t rep{};
+        tcad_occt_mesh_t mesh{};
+        REQUIRE(tcad_occt_eval_project(user_tcad, 0.05, "occt_user_eval.step", &rep, &mesh) == 0);
+        REQUIRE(rep.valid == 1 && rep.shape_valid_analyzer == 1 && rep.solid_count == 1);
+        REQUIRE(rep.volume_mm3 > 32000.0 && rep.volume_mm3 < 36000.0);
+        REQUIRE(mesh.vertex_count > 100 && mesh.triangle_count > 100);
+        tcad_occt_mesh_free(&mesh);
+
+        // Over-radius fillet soft clamping check (requested R=35mm on 40mm wide plate -> clamped safely)
+        const char* over_tcad = R"JSON({
+          "name": "OverRadiusClampTest",
+          "features": [
+            {"id": 1, "type": "BaseExtrude", "profile_pts": [[0,0],[60,0],[60,40],[0,40]], "height_or_depth": 14.0},
+            {"id": 2, "type": "CornerFillet", "as_chamfer": false, "corner_radii": [[0, 35.0]]}
+          ]
+        })JSON";
+        tcad_occt_report_t orep{};
+        REQUIRE(tcad_occt_eval_project(over_tcad, 0.08, nullptr, &orep, nullptr) == 0);
+        REQUIRE(orep.valid == 1 && orep.fillet_clamped == 1 && orep.applied_fillet_mm < 20.0);
+        std::cout << "[PASS] OCCT 7.9.2 General .tcad Feature-Graph Evaluator (Chamfer + User Boss + Cone Fuse vol="
+                  << rep.volume_mm3 << " mm^3, over-radius clamped to R=" << orep.applied_fillet_mm << " mm)\n";
+    }
+
+    // 5. Optional Independent Cross-Oracle: Import external STEP files produced by pure C++20 core!
     for (int i = 1; i < argc; ++i) {
         tcad_occt_report_t ext{};
         REQUIRE(tcad_occt_verify_step_file(argv[i], 0.05, &ext, nullptr) == 0);

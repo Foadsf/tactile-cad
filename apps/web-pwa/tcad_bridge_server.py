@@ -211,6 +211,36 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
             return self._send_json(200, {"ok": True, "layout": json.loads(p.stdout)})
 
+        if parsed.path == "/api/occt/eval":
+            occt = find_exe("tcad-occt-cli")
+            if not occt:
+                return self._send_json(503, {"ok": False, "error": "tcad-occt-cli binary not built"})
+            tcad_json = body.get("tcad_json")
+            if not isinstance(tcad_json, str):
+                tcad_json = json.dumps(body.get("project", body), indent=2)
+            defl = float(body.get("deflection", 0.05))
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                in_f = tdp / "part.tcad"
+                step_f = tdp / "part.step"
+                mesh_f = tdp / "part.mesh.json"
+                in_f.write_text(tcad_json, encoding="utf-8")
+                p = subprocess.run(
+                    [str(occt), "eval", str(in_f), "--step", str(step_f), "--mesh-json", str(mesh_f), "--deflection", str(defl)],
+                    env=make_env(), capture_output=True, text=True, timeout=30
+                )
+                if p.returncode != 0:
+                    return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
+                json_line = next((ln.strip() for ln in reversed(p.stdout.splitlines()) if ln.strip().startswith("{")), "")
+                if not json_line:
+                    return self._send_json(500, {"ok": False, "error": "No JSON report from tcad-occt-cli", "stdout": p.stdout})
+                return self._send_json(200, {
+                    "ok": True,
+                    "report": json.loads(json_line),
+                    "mesh": json.loads(mesh_f.read_text(encoding="utf-8")),
+                    "step": step_f.read_text(encoding="utf-8"),
+                })
+
         if parsed.path == "/api/occt/build":
             occt = find_exe("tcad-occt-cli")
             if not occt:

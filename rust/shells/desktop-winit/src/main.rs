@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use cad_brep::{pack_pick_id, AnalyticRustKernel, OriginTag, ThroughHoleSpec, TopoKey, TopoKind};
 use cad_doc::{CadOp, DocumentEngine};
@@ -7,7 +9,7 @@ use cad_math::Vec2;
 use cad_render::{CadRenderer, OrbitCamera};
 use cad_solver::{Constraint, Sketch2D};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -28,9 +30,15 @@ struct TactileCadApp {
     fsm: CadInteractionFSM,
     selected_pick_id: u32,
     fillet_r: f64,
+    as_chamfer: bool,
     dragging: bool,
     last_cursor: Option<(f64, f64)>,
     cursor_px: (f64, f64),
+    touches: HashMap<u64, (f64, f64)>,
+    touch_peak: usize,
+    touch_moved: bool,
+    touch_start: Option<Instant>,
+    pinch_dist0: Option<f64>,
 }
 
 impl TactileCadApp {
@@ -77,9 +85,15 @@ impl TactileCadApp {
             fsm: CadInteractionFSM::default(),
             selected_pick_id: 0,
             fillet_r: 5.0,
+            as_chamfer: false,
             dragging: false,
             last_cursor: None,
             cursor_px: (0.0, 0.0),
+            touches: HashMap::new(),
+            touch_peak: 0,
+            touch_moved: false,
+            touch_start: None,
+            pinch_dist0: None,
         }
     }
 
@@ -87,6 +101,11 @@ impl TactileCadApp {
         if let Some(gpu) = &mut self.gpu {
             let snap = self.engine.latest_snapshot();
             gpu.renderer.upload_meshes(&gpu.device, &snap.meshes);
+            let mode = if self.as_chamfer { "Chamfer" } else { "Fillet" };
+            gpu.window.set_title(&format!(
+                "TactileCAD (wgpu) | {mode} R={:.1}mm | State={:?} | Touch+Mouse Ready",
+                self.fillet_r, self.fsm.state
+            ));
             gpu.window.request_redraw();
         }
     }
@@ -207,6 +226,72 @@ impl ApplicationHandler for TactileCadApp {
                     gpu.window.request_redraw();
                 }
             }
+            WindowEvent::Touch(t) => {
+                let pos = (t.location.x, t.location.y);
+                match t.phase {
+                    TouchPhase::Started => {
+                        if self.touches.is_empty() {
+                            self.touch_peak = 0;
+                            self.touch_moved = false;
+                            self.touch_start = Some(Instant::now());
+                        }
+                        self.touches.insert(t.id, pos);
+                        self.touch_peak = self.touch_peak.max(self.touches.len());
+                        if self.touches.len() == 2 {
+                            let pts: Vec<(f64, f64)> = self.touches.values().copied().collect();
+                            self.pinch_dist0 = Some((pts[0].0 - pts[1].0).hypot(pts[0].1 - pts[1].1));
+                        }
+                    }
+                    TouchPhase::Moved => {
+                        if let Some(prev) = self.touches.insert(t.id, pos) {
+                            let dx = pos.0 - prev.0;
+                            let dy = pos.1 - prev.1;
+                            if dx.hypot(dy) > 3.0 { self.touch_moved = true; }
+                            if self.touches.len() == 1 {
+                                self.camera.orbit(dx, dy);
+                                if let Some(gpu) = &self.gpu { gpu.window.request_redraw(); }
+                            } else if self.touches.len() == 2 {
+                                let pts: Vec<(f64, f64)> = self.touches.values().copied().collect();
+                                let d = (pts[0].0 - pts[1].0).hypot(pts[0].1 - pts[1].1);
+                                if let Some(d0) = self.pinch_dist0 {
+                                    if d0 > 10.0 && d > 10.0 {
+                                        self.camera.zoom(d0 / d);
+                                        if let Some(gpu) = &self.gpu { gpu.window.request_redraw(); }
+                                    }
+                                }
+                                self.pinch_dist0 = Some(d);
+                            }
+                        }
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        self.touches.remove(&t.id);
+                        if self.touches.len() < 2 { self.pinch_dist0 = None; }
+                        if self.touches.is_empty() {
+                            let quick = self.touch_start.map(|s| s.elapsed().as_millis() < 320).unwrap_or(false);
+                            if !self.touch_moved && quick {
+                                if self.touch_peak == 2 {
+                                    let _ = self.engine.undo(0.04);
+                                    self.sync_gpu_mesh();
+                                } else if self.touch_peak == 3 {
+                                    let _ = self.engine.redo(0.04);
+                                    self.sync_gpu_mesh();
+                                } else if self.touch_peak == 1 {
+                                    if let Some(gpu) = &self.gpu {
+                                        let hit = gpu.renderer.pick_at(
+                                            &gpu.device, &gpu.queue, &self.camera,
+                                            pos.0.max(0.0) as u32, pos.1.max(0.0) as u32, 18,
+                                        );
+                                        self.selected_pick_id = hit.map(|(k, id)| pack_pick_id(k, id)).unwrap_or(0);
+                                        let _ = self.fsm.dispatch(if hit.is_some() { CadEvent::TapHit } else { CadEvent::TapEmptyCanvas });
+                                        gpu.window.request_redraw();
+                                    }
+                                }
+                            }
+                            self.touch_peak = 0;
+                        }
+                    }
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,
@@ -255,6 +340,20 @@ impl ApplicationHandler for TactileCadApp {
                                 feature_id: 1,
                                 corner_radii: vec![(0, r), (1, r), (2, r), (3, r)],
                                 as_chamfer: false,
+                            },
+                            0.04,
+                        );
+                        self.sync_gpu_mesh();
+                    }
+                    PhysicalKey::Code(KeyCode::KeyC) => {
+                        self.as_chamfer = !self.as_chamfer;
+                        let r = self.fillet_r;
+                        let ch = self.as_chamfer;
+                        let _ = self.engine.push_op(
+                            CadOp::FilletCorners {
+                                feature_id: 1,
+                                corner_radii: vec![(0, r), (1, r), (2, r), (3, r)],
+                                as_chamfer: ch,
                             },
                             0.04,
                         );

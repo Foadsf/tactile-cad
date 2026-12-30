@@ -285,7 +285,13 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                     assert dof and dof["status"] == "FullyConstrained" and dof["dof"] == 0, f"DogLeg DOF failed: {sk_res}"
                     st_occt = page.evaluate("() => window.__TACTILE_CAD__.switchKernel('occt')")
                     assert st_occt["meshSource"] == "opencascade-7.9.2" and st_occt["triangles"] > 400
-                    print(f"[PWA LIVE OCCT + WASM + DOGLEG + SECTION + EDGE PASS] wasm={wpick['hitHex']} edge=0x{ep:x} dof={dof['status']}({dof['dof']}) dial=OK sketch={sk['kind']}(R={sk['r']}mm) occt_tris={st_occt['triangles']} occt_vol={st_occt['volume']:.2f}mm3", flush=True)
+                    meas_d = page.evaluate("() => window.__TACTILE_CAD__.setMeasureDemo()")
+                    assert meas_d > 1.0, f"Measure distance demo failed: {meas_d}"
+                    ch_res = page.evaluate("() => window.__TACTILE_CAD__.toggleChamfer()")
+                    assert ch_res["chamfer"] is True and ch_res["state"]["volume"] < st_occt["volume"], f"OCCT Chamfer volume check failed: {ch_res}"
+                    st_prim = page.evaluate("() => window.__TACTILE_CAD__.addPrimitive('Cone', 'Fuse')")
+                    assert st_prim["meshSource"] == "opencascade-7.9.2" and st_prim["volume"] > ch_res["state"]["volume"], f"OCCT Cone Fuse failed: {st_prim}"
+                    print(f"[PWA LIVE OCCT-EVAL + WASM + DOGLEG + SECTION + EDGE + MEASURE + CHAMFER + CONE PASS] wasm={wpick['hitHex']} edge=0x{ep:x} meas={meas_d:.2f}mm dof={dof['status']}({dof['dof']}) dial=OK occt_fillet={st_occt['volume']:.1f} -> chamfer={ch_res['state']['volume']:.1f} -> +cone={st_prim['volume']:.1f}mm3", flush=True)
                 print(f"[PWA PASS] {label} ({vw}x{vh}, morph={st['morphology']}): source={st['meshSource']} tris={st['triangles']} vol={st['volume']:.1f}mm3 canvas={st['layout']['unobstructedCanvasRatio']*100:.1f}% 3mf_zip=PK errors=0", flush=True)
                 page.close()
             browser.close()

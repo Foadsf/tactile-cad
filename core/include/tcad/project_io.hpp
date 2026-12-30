@@ -131,6 +131,7 @@ enum class FeatureType {
     FacePocket,
     Shell,
     PlaneClip3D,
+    PrimitiveBoolean,
 };
 
 struct FeatureNode {
@@ -158,6 +159,10 @@ struct FeatureNode {
 
     // Target host face selector (for FaceBoss / FacePocket: "CapTop", "CapBottom", "SidePlane:0", "PocketFloor:N", "BossCap:N")
     std::string host_face_tag{"CapTop"};
+
+    // Primitive boolean parameters ("Box" | "Cylinder" | "Cone", "Fuse" | "Cut" | "Intersect")
+    std::string prim_kind{"Cylinder"};
+    std::string bool_op{"Fuse"};
 
     // 3D half-space plane clip parameters
     Vec3 clip_origin{0.0, 0.0, 0.0};
@@ -295,6 +300,15 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
             apply_face_boss_or_pocket(solid, op->id, host_idx, prof, op->height_or_depth, op->type == FeatureType::FacePocket, chord_tol_mm);
         } else if (op->type == FeatureType::PlaneClip3D) {
             solid = clip_polyhedral_solid_by_halfspace(solid, op->id, op->clip_origin, op->clip_normal);
+        } else if (op->type == FeatureType::PrimitiveBoolean) {
+            // Evaluate Box/Cylinder/Cone primitive Fuse/Cut on CapTop in pure DCEL
+            const std::size_t host_idx = resolve_host_face_index(solid, "CapTop");
+            const bool is_cut = (op->bool_op == "Cut");
+            const double r = std::max(1.0, op->radius);
+            std::vector<ProfileSegment2D> prof = (op->prim_kind == "Box")
+                ? make_rect_profile_2d(op->wp_origin.x - r, op->wp_origin.y - r, 2.0 * r, 2.0 * r, 0.0)
+                : make_circle_profile_2d({op->wp_origin.x, op->wp_origin.y}, r);
+            apply_face_boss_or_pocket(solid, op->id, host_idx, prof, op->height_or_depth, is_cut, chord_tol_mm);
         }
     }
 
@@ -318,6 +332,7 @@ inline std::string feature_type_to_str(FeatureType t) {
         case FeatureType::FacePocket: return "FacePocket";
         case FeatureType::Shell: return "Shell";
         case FeatureType::PlaneClip3D: return "PlaneClip3D";
+        case FeatureType::PrimitiveBoolean: return "PrimitiveBoolean";
     }
     return "BaseExtrude";
 }
@@ -331,6 +346,7 @@ inline FeatureType str_to_feature_type(const std::string& s) {
     if (s == "FacePocket") return FeatureType::FacePocket;
     if (s == "Shell") return FeatureType::Shell;
     if (s == "PlaneClip3D") return FeatureType::PlaneClip3D;
+    if (s == "PrimitiveBoolean") return FeatureType::PrimitiveBoolean;
     throw std::runtime_error("Unknown feature type: " + s);
 }
 
@@ -360,6 +376,8 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
           << "      \"corner_radius\": " << f.corner_radius << ",\n"
           << "      \"as_chamfer\": " << (f.as_chamfer ? "true" : "false") << ",\n"
           << "      \"host_face_tag\": \"" << f.host_face_tag << "\",\n"
+          << "      \"prim_kind\": \"" << f.prim_kind << "\",\n"
+          << "      \"bool_op\": \"" << f.bool_op << "\",\n"
           << "      \"clip_origin\": [" << f.clip_origin.x << ", " << f.clip_origin.y << ", " << f.clip_origin.z << "],\n"
           << "      \"clip_normal\": [" << f.clip_normal.x << ", " << f.clip_normal.y << ", " << f.clip_normal.z << "],\n"
           << "      \"profile_pts\": [";
@@ -410,6 +428,8 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
         if (fv.has("corner_radius")) f.corner_radius = fv.at("corner_radius").as_num();
         if (fv.has("as_chamfer")) f.as_chamfer = fv.at("as_chamfer").as_bool();
         if (fv.has("host_face_tag")) f.host_face_tag = fv.at("host_face_tag").as_str();
+        if (fv.has("prim_kind")) f.prim_kind = fv.at("prim_kind").as_str();
+        if (fv.has("bool_op")) f.bool_op = fv.at("bool_op").as_str();
         if (fv.has("clip_origin")) f.clip_origin = read_v3(fv.at("clip_origin"));
         if (fv.has("clip_normal")) f.clip_normal = read_v3(fv.at("clip_normal"));
         if (fv.has("profile_pts")) {
