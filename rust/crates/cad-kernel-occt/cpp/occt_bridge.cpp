@@ -3,6 +3,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepGProp_Face.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -15,6 +16,7 @@
 #include <TopoDS_Shape.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pnt2d.hxx>
 #include <gp_Vec.hxx>
 #include <sstream>
 
@@ -59,18 +61,30 @@ OcctMeshOut tessellate_part(const OcctPartHandle& handle, double deflection_mm) 
         Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
         if (tri.IsNull()) continue;
 
+        BRepGProp_Face prop(face);
         const uint32_t base = static_cast<uint32_t>(out.positions.size() / 3);
         const gp_Trsf trsf = loc.Transformation();
         const bool reversed = (face.Orientation() == TopAbs_REVERSED);
 
         for (int i = 1; i <= tri->NbNodes(); ++i) {
-            gp_Pnt p = tri->Node(i).Transformed(trsf);
+            const gp_Pnt p = tri->Node(i).Transformed(trsf);
+            gp_Vec n_vec(0.0, 0.0, 1.0);
+            if (tri->HasUVNodes()) {
+                const gp_Pnt2d uv = tri->UVNode(i);
+                gp_Pnt surf_p;
+                prop.Normal(uv.X(), uv.Y(), surf_p, n_vec);
+                if (n_vec.SquareMagnitude() > 1e-18) {
+                    n_vec.Normalize();
+                    n_vec.Transform(trsf);
+                    if (n_vec.SquareMagnitude() > 1e-18) n_vec.Normalize();
+                }
+            }
             out.positions.push_back(static_cast<float>(p.X()));
             out.positions.push_back(static_cast<float>(p.Y()));
             out.positions.push_back(static_cast<float>(p.Z()));
-            out.normals.push_back(0.0f);
-            out.normals.push_back(0.0f);
-            out.normals.push_back(1.0f);
+            out.normals.push_back(static_cast<float>(n_vec.X()));
+            out.normals.push_back(static_cast<float>(n_vec.Y()));
+            out.normals.push_back(static_cast<float>(n_vec.Z()));
             out.face_ids.push_back(face_id);
         }
         for (int t = 1; t <= tri->NbTriangles(); ++t) {

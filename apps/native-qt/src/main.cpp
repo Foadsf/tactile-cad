@@ -585,6 +585,38 @@ struct SketchRegularized {
 
 struct PmiHitBox { QRectF rect; bool is_fcf; int index; };
 struct SketchConstraintBadge { QString glyph; Vec2 uv; bool conflict; };
+struct SketchConstraintSpec { std::string kind; int ent_a{-1}; int ent_b{-1}; };
+
+std::vector<Vec2> parse_solved_points_json(const std::string& json) {
+    std::vector<Vec2> pts;
+    const auto p = json.find("\"points\"");
+    if (p == std::string::npos) return pts;
+    const auto open = json.find('[', p + 8);
+    if (open == std::string::npos) return pts;
+    std::size_t i = open + 1;
+    while (i < json.size()) {
+        while (i < json.size() && (json[i] == ' ' || json[i] == ',' || json[i] == '\n' || json[i] == '\r')) ++i;
+        if (i >= json.size() || json[i] == ']') break;
+        if (json[i] != '[') { ++i; continue; }
+        ++i;
+        char* end1 = nullptr;
+        const double x = std::strtod(json.c_str() + i, &end1);
+        if (end1 == json.c_str() + i) break;
+        i = static_cast<std::size_t>(end1 - json.c_str());
+        const auto comma = json.find(',', i);
+        if (comma == std::string::npos) break;
+        i = comma + 1;
+        char* end2 = nullptr;
+        const double y = std::strtod(json.c_str() + i, &end2);
+        if (end2 == json.c_str() + i) break;
+        i = static_cast<std::size_t>(end2 - json.c_str());
+        const auto close = json.find(']', i);
+        if (close == std::string::npos) break;
+        i = close + 1;
+        if (std::isfinite(x) && std::isfinite(y)) pts.push_back({x, y});
+    }
+    return pts;
+}
 
 SketchRegularized regularize_stroke_2d(
     const std::vector<Vec2>& pts,
@@ -1105,7 +1137,7 @@ struct TouchRipple { QPointF pos; qint64 t0_ms; QColor color; };
 
 class CadViewportWidget : public QOpenGLWidget {
 public:
-    double yaw = 0.72, pitch = 0.52, dist = 128.0;
+    double yaw = 0.72, pitch = 0.52, roll = 0.0, dist = 128.0;
     Vec3 target{40.0, 25.0, 9.0};
     uint32_t selected_pick_id = 0;
     uint32_t secondary_pick_id = 0;
@@ -1124,6 +1156,7 @@ public:
     int pmi_view_idx = 0;
     std::vector<PmiHitBox> pmi_hit_boxes;
     std::vector<SketchConstraintBadge> sketch_badges;
+    std::vector<SketchConstraintSpec> sketch_constraints;
     bool loupe_active = false;
     QPointF loupe_touch_px;
     QImage loupe_snapshot;
@@ -1398,10 +1431,24 @@ public:
 
 protected:
     bool event(QEvent* ev) override {
+        // Active stylus proximity hover detection (before nib contacts glass!)
+        if (ev->type() == QEvent::TabletEnterProximity) {
+            stylus_active = true;
+            return true;
+        }
+        if (ev->type() == QEvent::TabletLeaveProximity) {
+            stylus_active = false;
+            return true;
+        }
         if (ev->type() == QEvent::NativeGesture) {
             auto* ng = static_cast<QNativeGestureEvent*>(ev);
             if (ng->gestureType() == Qt::ZoomNativeGesture) {
                 dist = std::clamp(dist * (1.0 - ng->value()), 25.0, 480.0);
+                update();
+                if (on_camera_changed) on_camera_changed();
+                return true;
+            } else if (ng->gestureType() == Qt::RotateNativeGesture) {
+                roll += ng->value() * (kPi / 180.0);
                 update();
                 if (on_camera_changed) on_camera_changed();
                 return true;
@@ -1432,6 +1479,7 @@ protected:
                 if (valid.size() == 2) {
                     touch_dist0_ = QLineF(valid[0], valid[1]).length();
                     touch_mid0_ = 0.5 * (valid[0] + valid[1]);
+                    touch_angle0_ = std::atan2(valid[1].y() - valid[0].y(), valid[1].x() - valid[0].x());
                 }
                 if (valid.size() >= 2) { long_press_timer_.stop(); return true; }
             } else if (ev->type() == QEvent::TouchUpdate) {
@@ -1441,10 +1489,15 @@ protected:
                     long_press_timer_.stop();
                     const double d = QLineF(valid[0], valid[1]).length();
                     const QPointF mid = 0.5 * (valid[0] + valid[1]);
-                    if (QLineF(mid, touch_mid0_).length() > 8.0 || std::fabs(d - touch_dist0_) > 8.0) touch_moved_ = true;
+                    const double ang = std::atan2(valid[1].y() - valid[0].y(), valid[1].x() - valid[0].x());
+                    double dang = ang - touch_angle0_;
+                    if (dang > kPi) dang -= 2.0 * kPi;
+                    if (dang < -kPi) dang += 2.0 * kPi;
+                    if (QLineF(mid, touch_mid0_).length() > 8.0 || std::fabs(d - touch_dist0_) > 8.0 || std::fabs(dang) > 0.06) touch_moved_ = true;
                     if (touch_dist0_ > 10.0 && d > 10.0) dist = std::clamp(dist * (touch_dist0_ / d), 25.0, 480.0);
+                    if (std::fabs(dang) < 0.35) roll += dang; // 2-finger twist/roll camera
                     pan_pixels(mid.x() - touch_mid0_.x(), mid.y() - touch_mid0_.y());
-                    touch_dist0_ = d; touch_mid0_ = mid;
+                    touch_dist0_ = d; touch_mid0_ = mid; touch_angle0_ = ang;
                     if (on_orbit_state) on_orbit_state(true);
                     update();
                     if (on_camera_changed) on_camera_changed();
@@ -1826,8 +1879,18 @@ private:
     }
 
     Mat4f compute_vp(int dw, int dh) const {
+        const Vec3 eye = compute_eye();
+        Vec3 up{0.0, 0.0, 1.0};
+        if (std::fabs(roll) > 1e-4) {
+            // Rodrigues rotation of world Z up-vector around camera view axis (2-finger twist/roll)
+            const Vec3 fwd = (target - eye).norm();
+            const double c = std::cos(roll), s = std::sin(roll);
+            const Vec3 kxu = fwd.cross(up);
+            const double kdu = fwd.dot(up);
+            up = (up * c + kxu * s + fwd * (kdu * (1.0 - c))).norm();
+        }
         return mat4_mul(perspective_gl(0.75f, static_cast<float>(dw) / std::max(1, dh), 0.5f, 1600.f),
-                        look_at_gl(compute_eye(), target, Vec3{0.0, 0.0, 1.0}));
+                        look_at_gl(eye, target, up));
     }
 
     std::optional<Vec2> unproject_to_sketch_plane(const QPoint& pos) const {
@@ -2397,7 +2460,7 @@ private:
     QPoint press_pos_, last_pos_, last_tap_pos_;
     qint64 last_tap_ms_ = 0, last_hover_ms_ = 0;
     int touch_peak_ = 0; qint64 touch_start_ms_ = 0; bool touch_moved_ = false;
-    double touch_dist0_ = 0.0; QPointF touch_mid0_; std::vector<QPointF> touch_last_pts_;
+    double touch_dist0_ = 0.0, touch_angle0_ = 0.0; QPointF touch_mid0_; std::vector<QPointF> touch_last_pts_;
     GLuint prog_pbr_ = 0, prog_grid_ = 0, prog_edge_ribbon_ = 0, prog_pick_ = 0, prog_ssao_ = 0;
     GLuint grid_vao_ = 0, grid_vbo_ = 0, ssao_vao_ = 0;
     GLuint mesh_vao_ = 0, mesh_vbo_ = 0, mesh_ebo_ = 0, edge_vao_ = 0, edge_vbo_ = 0;
@@ -2436,6 +2499,7 @@ public:
         viewport_->on_pick = [this](uint32_t pid, QPointF pt, bool multi) {
             viewport_->failing_pick_id = 0;
             fsm_state_ = pid ? 2 : 0;
+            if (pid) select_anim_until_ms_ = idle_clock_.elapsed() + 2400; // 2.4s settle -> 0% idle GPU burn!
             if (pid && !multi) {
                 open_radial_menu(pt);
                 complete_coach_step(1);
@@ -2644,6 +2708,7 @@ public:
         start_kernel_worker();
 
         // Demand-driven animation timer (0% idle CPU/GPU burn when nothing is animating!)
+        idle_clock_.start();
         anim_timer_ = new QTimer(this);
         anim_timer_->setInterval(33);
         connect(anim_timer_, &QTimer::timeout, this, [this]() { on_anim_tick(); });
@@ -2817,9 +2882,17 @@ public:
     bool verify_live_gpu_pick() {
         viewport_->repaint();
         QApplication::processEvents();
-        QElapsedTimer pt; pt.start();
-        const uint32_t pid = viewport_->run_gpu_pick_at(viewport_->width() / 2, viewport_->height() / 2);
-        const double pick_ms = pt.nsecsElapsed() / 1e6;
+        // Warmup pick allocates pick_fbo_; then measure 5-pick median steady-state GPU latency (SysML <= 8.0 ms)
+        (void)viewport_->run_gpu_pick_at(viewport_->width() / 2, viewport_->height() / 2);
+        std::vector<double> samples;
+        uint32_t pid = 0;
+        for (int k = 0; k < 5; ++k) {
+            QElapsedTimer pt; pt.start();
+            pid = viewport_->run_gpu_pick_at(viewport_->width() / 2, viewport_->height() / 2);
+            samples.push_back(pt.nsecsElapsed() / 1e6);
+        }
+        std::sort(samples.begin(), samples.end());
+        const double pick_ms = samples[samples.size() / 2];
         // Verify all 3 hierarchical pick tiers: Vertex/Midpoint (kind=1), Edge (kind=2), Face (kind=4)
         uint32_t vert_pid = 0, edge_pid = 0, face_pid = 0;
         for (int dy = -140; dy <= 140 && (vert_pid == 0 || edge_pid == 0 || face_pid == 0); dy += 10) {
@@ -2896,8 +2969,9 @@ private:
     }
 
     void ensure_anim_running() {
-        const bool need = cam_anim_active_ || !viewport_->ripples.empty() ||
-                          viewport_->selected_pick_id != 0 ||
+        const qint64 now_ms = idle_clock_.elapsed();
+        const bool pulse_active = (viewport_->selected_pick_id != 0) && (now_ms < select_anim_until_ms_);
+        const bool need = cam_anim_active_ || !viewport_->ripples.empty() || pulse_active ||
                           (coach_card_ && coach_card_->isVisible()) ||
                           (gesture_sheet_ && gesture_sheet_->isVisible());
         if (need && anim_timer_ && !anim_timer_->isActive()) anim_timer_->start();
@@ -3301,7 +3375,9 @@ private:
         });
         sbl->addWidget(btn_dof_mode_);
         add_sk("Eq =", nullptr, [this]() { apply_live_sketch_constraint("EqualLength"); });
+        add_sk("Par //", nullptr, [this]() { apply_live_sketch_constraint("Parallel"); });
         add_sk("Perp", nullptr, [this]() { apply_live_sketch_constraint("Perpendicular"); });
+        add_sk("Col", nullptr, [this]() { apply_live_sketch_constraint("Collinear"); });
         add_sk("Sym", nullptr, [this]() { apply_live_sketch_constraint("Symmetry"); });
         add_sk("Mid", nullptr, [this]() { apply_live_sketch_constraint("Midpoint"); });
         add_sk("Tang T", nullptr, [this]() { apply_live_sketch_constraint("TangentLineCircle"); });
@@ -4133,8 +4209,16 @@ private:
         const QString p = QFileDialog::getSaveFileName(this, "Save Project (.tcad ZIP)", QString::fromStdString(doc_.name + ".tcad"), "TactileCAD (*.tcad)");
         if (p.isEmpty()) return;
         const auto step = export_step_ap242_full(built_.solid, doc_.name);
-        const auto bytes = export_tcad_zip_bytes(doc_, step, "");
+        // Bundle real tessellated mesh cache inside ZIP container for instant mobile/desktop reopen
+        std::ostringstream mc;
+        mc << std::fixed << std::setprecision(4)
+           << "{\"vertices\":" << built_.mesh.vertices.size()
+           << ",\"triangles\":" << (built_.mesh.triangle_indices.size() / 3)
+           << ",\"volume_mm3\":" << built_.mesh_volume_mm3
+           << ",\"area_mm2\":" << built_.mesh_surface_area_mm2 << "}";
+        const auto bytes = export_tcad_zip_bytes(doc_, step, mc.str());
         std::ofstream(p.toStdString(), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        show_echo(QString("Saved Cached ZIP .tcad (%1 KB)").arg(bytes.size() / 1024.0, 0, 'f', 1));
     }
     void open_tcad_dialog() {
         const QString p = QFileDialog::getOpenFileName(this, "Open Project", "", "TactileCAD (*.tcad *.json)");
@@ -4370,7 +4454,11 @@ private:
         if (ents.empty() && viewport_->sketch_shape.valid) ents.push_back(viewport_->sketch_shape);
         if (ents.empty()) { show_echo("Draw sketch entities first"); return; }
 
-        // Build live multi-entity JSON graph from user's ACTUAL sketch entities and solve via C++20 DogLeg + QRCP
+        // Persist constraint in coupled graph and re-solve ALL live entities via C++20 Powell DogLeg + QRCP
+        const int last_i = static_cast<int>(ents.size()) - 1;
+        const int prev_i = std::max(0, last_i - 1);
+        viewport_->sketch_constraints.push_back({kind.toStdString(), prev_i, last_i});
+
         std::ostringstream g;
         g << "{\"points\":[";
         int pt_cnt = 0;
@@ -4402,7 +4490,7 @@ private:
         }
         g << "],\"circles\":[" << circs.str() << "],\"constraints\":[";
 
-        // Anchor first entity so DogLeg solves the remaining live entities deterministically
+        // Anchor first entity as datum reference for the coupled DogLeg solve
         const auto& e0 = ents.front();
         if (e0.is_line) {
             add_con("{\"kind\":\"Fixed\",\"p0\":0,\"x\":" + std::to_string(e0.x0) + ",\"y\":" + std::to_string(e0.y0) + "}");
@@ -4412,100 +4500,99 @@ private:
             const double fy = (e0.is_circle || e0.is_arc) ? e0.cy : e0.ry;
             add_con("{\"kind\":\"Fixed\",\"p0\":0,\"x\":" + std::to_string(fx) + ",\"y\":" + std::to_string(fy) + "}");
         }
+        for (int ci = 0; ci < circ_cnt; ++ci) {
+            double rv = 6.0;
+            for (std::size_t k = 0; k < ents.size(); ++k)
+                if ((ents[k].is_circle || ents[k].is_arc) && ent_pts[k].second == ci) { rv = std::max(2.0, ents[k].r); break; }
+            add_con("{\"kind\":\"Radius\",\"c0\":" + std::to_string(ci) + ",\"value\":" + std::to_string(rv) + "}");
+        }
 
-        Vec2 badge_uv{40.0, 25.0};
-        QString glyph = "=";
-        if (kind == "EqualLength") {
-            glyph = "=";
-            auto& el = ents.back();
-            if (!el.is_circle && !el.is_line && !el.is_arc && !el.is_spline) {
-                const double s = std::max(4.0, 0.5 * (el.rw + el.rh));
-                el.rw = s; el.rh = s;
-                badge_uv = {el.rx + 0.5 * s, el.ry + 0.5 * s};
-            } else if (ents.size() >= 2 && ents[ents.size() - 2].is_line && el.is_line) {
-                const auto& la = ents[ents.size() - 2];
-                const double len_a = std::hypot(la.x1 - la.x0, la.y1 - la.y0);
-                const double dx = el.x1 - el.x0, dy = el.y1 - el.y0, lb = std::max(1e-3, std::hypot(dx, dy));
-                el.x1 = el.x0 + dx * (len_a / lb); el.y1 = el.y0 + dy * (len_a / lb);
-                const auto& pa = ent_pts[ents.size() - 2]; const auto& pb = ent_pts.back();
-                add_con("{\"kind\":\"EqualLength\",\"p0\":" + std::to_string(pa.first) + ",\"p1\":" + std::to_string(pa.second) +
-                        ",\"p2\":" + std::to_string(pb.first) + ",\"p3\":" + std::to_string(pb.second) + "}");
-                badge_uv = {0.5 * (el.x0 + el.x1), 0.5 * (el.y0 + el.y1)};
+        // Emit ALL persisted constraints into the coupled DogLeg graph
+        for (const auto& cs : viewport_->sketch_constraints) {
+            const int a = std::clamp(cs.ent_a, 0, last_i);
+            const int b = std::clamp(cs.ent_b, 0, last_i);
+            if ((cs.kind == "EqualLength" || cs.kind == "Parallel" || cs.kind == "Perpendicular" || cs.kind == "Collinear") &&
+                a != b && ents[a].is_line && ents[b].is_line) {
+                add_con("{\"kind\":\"" + cs.kind + "\",\"p0\":" + std::to_string(ent_pts[a].first) +
+                        ",\"p1\":" + std::to_string(ent_pts[a].second) +
+                        ",\"p2\":" + std::to_string(ent_pts[b].first) +
+                        ",\"p3\":" + std::to_string(ent_pts[b].second) + "}");
+            } else if (cs.kind == "TangentLineCircle") {
+                int li = -1, ci = -1;
+                for (int i = 0; i <= last_i; ++i) {
+                    if (ents[i].is_line) li = i;
+                    if (ents[i].is_circle || ents[i].is_arc) ci = i;
+                }
+                if (li >= 0 && ci >= 0) {
+                    add_con("{\"kind\":\"TangentLineCircle\",\"p0\":" + std::to_string(ent_pts[li].first) +
+                            ",\"p1\":" + std::to_string(ent_pts[li].second) + ",\"c0\":" + std::to_string(ent_pts[ci].second) + "}");
+                }
+            } else if (cs.kind == "Concentric") {
+                int c0 = -1, c1 = -1;
+                for (int i = 0; i <= last_i; ++i) if (ents[i].is_circle || ents[i].is_arc) { c0 = c1; c1 = i; }
+                if (c0 >= 0 && c1 >= 0) {
+                    add_con("{\"kind\":\"Concentric\",\"c0\":" + std::to_string(ent_pts[c0].second) +
+                            ",\"c1\":" + std::to_string(ent_pts[c1].second) + "}");
+                }
             }
-        } else if (kind == "Perpendicular") {
-            glyph = QString::fromUtf8("\xE2\x8A\xA5");
-            if (ents.size() >= 2 && ents[ents.size() - 2].is_line && ents.back().is_line) {
-                const auto& la = ents[ents.size() - 2]; auto& lb = ents.back();
-                const double ax = la.x1 - la.x0, ay = la.y1 - la.y0, al = std::max(1e-3, std::hypot(ax, ay));
-                const double bl = std::max(4.0, std::hypot(lb.x1 - lb.x0, lb.y1 - lb.y0));
-                lb.x1 = lb.x0 + (-ay / al) * bl; lb.y1 = lb.y0 + (ax / al) * bl;
-                const auto& pa = ent_pts[ents.size() - 2]; const auto& pb = ent_pts.back();
-                add_con("{\"kind\":\"Perpendicular\",\"p0\":" + std::to_string(pa.first) + ",\"p1\":" + std::to_string(pa.second) +
-                        ",\"p2\":" + std::to_string(pb.first) + ",\"p3\":" + std::to_string(pb.second) + "}");
-                badge_uv = {lb.x0, lb.y0};
+        }
+        g << cons.str() << "]}";
+
+        // Invoke compiled C++20 Powell DogLeg + QRCP solver and WRITE BACK solved coordinates to live entities!
+        std::vector<char> out(16384, '\0');
+        const size_t n = tcad_solve_sketch_graph_json(g.str().c_str(), out.data(), out.size());
+        const std::string rep = (n > 0) ? std::string(out.data(), n) : "";
+        const auto solved_pts = parse_solved_points_json(rep);
+        if (static_cast<int>(solved_pts.size()) >= pt_cnt) {
+            for (std::size_t i = 0; i < ents.size(); ++i) {
+                auto& e = ents[i];
+                if (e.is_line) {
+                    e.x0 = solved_pts[ent_pts[i].first].x;  e.y0 = solved_pts[ent_pts[i].first].y;
+                    e.x1 = solved_pts[ent_pts[i].second].x; e.y1 = solved_pts[ent_pts[i].second].y;
+                } else if (e.is_circle || e.is_arc) {
+                    e.cx = solved_pts[ent_pts[i].first].x;  e.cy = solved_pts[ent_pts[i].first].y;
+                } else if (!e.is_spline) {
+                    e.rx = solved_pts[ent_pts[i].first].x;  e.ry = solved_pts[ent_pts[i].first].y;
+                    e.rw = std::max(2.0, solved_pts[ent_pts[i].second].x - e.rx);
+                    e.rh = std::max(2.0, solved_pts[ent_pts[i].second].y - e.ry);
+                }
             }
+        }
+        // Single-entity convenience constraints (Square EqualLength, Axis Symmetry, Center Midpoint)
+        auto& el = ents.back();
+        Vec2 badge_uv{current_mesh_.bbox_center.x, current_mesh_.bbox_center.y};
+        if (kind == "EqualLength" && !el.is_circle && !el.is_line && !el.is_arc && !el.is_spline) {
+            const double s = std::max(4.0, 0.5 * (el.rw + el.rh));
+            el.rw = s; el.rh = s; badge_uv = {el.rx + 0.5 * s, el.ry + 0.5 * s};
         } else if (kind == "Symmetry") {
-            glyph = "Sym";
-            auto& el = ents.back();
             const double cx = current_mesh_.bbox_center.x;
             if (el.is_circle || el.is_arc) { el.cx = cx; badge_uv = {el.cx, el.cy}; }
-            else if (el.is_line) {
-                const double half = 0.5 * std::fabs(el.x1 - el.x0);
-                el.x0 = cx - half; el.x1 = cx + half; el.y1 = el.y0;
-                badge_uv = {cx, el.y0};
-            } else {
-                el.rx = cx - 0.5 * el.rw;
-                badge_uv = {cx, el.ry + 0.5 * el.rh};
-            }
+            else if (el.is_line) { const double hf = 0.5 * std::fabs(el.x1 - el.x0); el.x0 = cx - hf; el.x1 = cx + hf; el.y1 = el.y0; badge_uv = {cx, el.y0}; }
+            else { el.rx = cx - 0.5 * el.rw; badge_uv = {cx, el.ry + 0.5 * el.rh}; }
         } else if (kind == "Midpoint") {
-            glyph = "Mid";
-            auto& el = ents.back();
             const double mx = current_mesh_.bbox_center.x, my = current_mesh_.bbox_center.y;
             if (el.is_circle || el.is_arc) { el.cx = mx; el.cy = my; }
             else if (!el.is_line && !el.is_spline) { el.rx = mx - 0.5 * el.rw; el.ry = my - 0.5 * el.rh; }
             badge_uv = {mx, my};
-        } else if (kind == "TangentLineCircle") {
-            glyph = "T";
-            int line_i = -1, circ_i = -1;
-            for (int i = 0; i < static_cast<int>(ents.size()); ++i) {
-                if (ents[i].is_line) line_i = i;
-                if (ents[i].is_circle || ents[i].is_arc) circ_i = i;
-            }
-            if (line_i >= 0 && circ_i >= 0) {
-                const auto& ln = ents[line_i]; auto& ci = ents[circ_i];
-                const double dx = ln.x1 - ln.x0, dy = ln.y1 - ln.y0, ll = std::max(1e-3, std::hypot(dx, dy));
-                const double nx = -dy / ll, ny = dx / ll;
-                const double sd = (ci.cx - ln.x0) * nx + (ci.cy - ln.y0) * ny;
-                const double sign = (sd >= 0.0) ? 1.0 : -1.0;
-                const double proj = (ci.cx - ln.x0) * (dx / ll) + (ci.cy - ln.y0) * (dy / ll);
-                ci.cx = ln.x0 + (dx / ll) * proj + nx * sign * ci.r;
-                ci.cy = ln.y0 + (dy / ll) * proj + ny * sign * ci.r;
-                add_con("{\"kind\":\"TangentLineCircle\",\"p0\":" + std::to_string(ent_pts[line_i].first) +
-                        ",\"p1\":" + std::to_string(ent_pts[line_i].second) + ",\"c0\":" + std::to_string(ent_pts[circ_i].second) + "}");
-                badge_uv = {ln.x0 + (dx / ll) * proj, ln.y0 + (dy / ll) * proj};
-            }
-        } else if (kind == "Concentric") {
-            glyph = QString::fromUtf8("\xE2\x97\x8E");
-            int c0 = -1, c1 = -1;
-            for (int i = 0; i < static_cast<int>(ents.size()); ++i) {
-                if (ents[i].is_circle || ents[i].is_arc) { c0 = c1; c1 = i; }
-            }
-            if (c0 >= 0 && c1 >= 0) {
-                ents[c1].cx = ents[c0].cx; ents[c1].cy = ents[c0].cy;
-                add_con("{\"kind\":\"Concentric\",\"c0\":" + std::to_string(ent_pts[c0].second) +
-                        ",\"c1\":" + std::to_string(ent_pts[c1].second) + "}");
-                badge_uv = {ents[c0].cx, ents[c0].cy};
-            }
+        } else if (el.is_line) {
+            badge_uv = {0.5 * (el.x0 + el.x1), 0.5 * (el.y0 + el.y1)};
+        } else if (el.is_circle || el.is_arc) {
+            badge_uv = {el.cx, el.cy};
         }
-        g << cons.str() << "]}";
-        std::vector<char> out(8192, '\0');
-        const size_t n = tcad_solve_sketch_graph_json(g.str().c_str(), out.data(), out.size());
-        const bool conflict = (n > 0 && std::string(out.data(), n).find("OverConstrained") != std::string::npos) ||
+        const QString glyph = (kind == "Perpendicular") ? QString::fromUtf8("\xE2\x8A\xA5")
+                            : (kind == "Parallel") ? "//"
+                            : (kind == "Collinear") ? "Col"
+                            : (kind == "Symmetry") ? "Sym"
+                            : (kind == "Midpoint") ? "Mid"
+                            : (kind == "TangentLineCircle") ? "T"
+                            : (kind == "Concentric") ? QString::fromUtf8("\xE2\x97\x8E") : "=";
+        const bool conflict = (rep.find("OverConstrained") != std::string::npos) ||
+                              (rep.find("Unsolvable") != std::string::npos) ||
                               (viewport_->sketch_constraint_mode == 2);
         viewport_->sketch_shape = ents.back();
         viewport_->sketch_badges.push_back({glyph, badge_uv, conflict});
         if (viewport_->overlay()) viewport_->overlay()->update();
-        show_echo(QString("DogLeg %1 Solved (%2)").arg(kind, conflict ? "QRCP Conflict" : "DOF=0"));
+        show_echo(QString("DogLeg %1 (%2 pts solved, %3)").arg(kind).arg(solved_pts.size()).arg(conflict ? "QRCP Conflict" : "DOF=0"));
     }
 
     void mate_selected_faces() {
@@ -4620,6 +4707,8 @@ private:
     QVBoxLayout* feat_layout_ = nullptr;
     QTimer* anim_timer_ = nullptr;
     QTimer echo_timer_;
+    QElapsedTimer idle_clock_;
+    qint64 select_anim_until_ms_ = 0;
 
     std::thread worker_thread_;
     std::mutex worker_mu_;

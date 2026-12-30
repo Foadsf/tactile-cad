@@ -1,3 +1,5 @@
+use std::path::Path;
+
 fn main() {
     let occt_inc = std::env::var("OCCT_INCLUDE_DIR")
         .unwrap_or_else(|_| "/usr/include/opencascade".to_string());
@@ -12,10 +14,28 @@ fn main() {
         .compile("cad_kernel_occt_bridge");
 
     println!("cargo:rustc-link-search=native={occt_lib}");
+
+    let lib_dir = Path::new(&occt_lib);
+    let has_tkdestep = lib_dir.join("libTKDESTEP.so").exists()
+        || lib_dir.join("libTKDESTEP.a").exists()
+        || lib_dir.join("libTKDESTEP.dll.a").exists()
+        || lib_dir.join("libTKDESTEP.dylib").exists();
+
+    if has_tkdestep {
+        for lib in ["TKDESTEP", "TKDE"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    } else {
+        for lib in ["TKSTEP", "TKSTEPAttr", "TKSTEPBase", "TKSTEP209"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
+
+    // Reverse dependency order for GNU ld on Linux
     for lib in [
-        "TKernel", "TKMath", "TKG2d", "TKG3d", "TKGeomBase", "TKBRep",
-        "TKGeomAlgo", "TKTopAlgo", "TKPrim", "TKBO", "TKFillet",
-        "TKMesh", "TKXDE", "TKSTEP", "TKXSBase",
+        "TKXSBase", "TKFillet", "TKBO", "TKBool", "TKPrim", "TKMesh",
+        "TKTopAlgo", "TKGeomAlgo", "TKBRep", "TKGeomBase", "TKG3d", "TKG2d",
+        "TKMath", "TKernel",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

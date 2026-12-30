@@ -511,11 +511,24 @@
       <button class="btn pill-soft" id="btn-exp-stl" style="min-height:30px;">STL</button>
       <button class="btn pill-soft" id="btn-exp-dxf" style="min-height:30px;">DXF</button>
       <button class="btn pill-soft" id="btn-exp-svg" style="min-height:30px;">SVG</button>
+      <button class="btn primary" id="btn-2d-sheet" style="min-height:30px;border-radius:999px;">2D Sheet</button>
       <button class="btn pill-soft" id="btn-save-tcad" style="min-height:30px;">Save .tcad</button>
       <button class="btn pill-soft" id="btn-open-tcad" style="min-height:30px;">Open / STEP</button>
       <button class="btn teal" id="btn-occt-check" style="min-height:30px;border-radius:999px;">OCCT 7.9</button>
     </div>
   </div>
+</div>
+
+<div id="drawing-sheet-modal" class="hud-panel hud-hidden" style="position:fixed;inset:5% 6%;z-index:85;display:flex;flex-direction:column;gap:8px;padding:14px;background:var(--glass-solid);border-radius:16px;box-shadow:0 20px 60px rgba(12,26,42,0.28);">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+    <strong id="sheet-modal-title" style="color:var(--accent);font-size:13.5px;">2D Technical Drawing Sheet (ISO 128 / ASME Y14.5)</strong>
+    <div style="display:flex;gap:6px;">
+      <button class="btn primary" id="btn-sheet-svg" style="min-height:28px;padding:0 12px;border-radius:999px;">Export SVG</button>
+      <button class="btn pill-soft" id="btn-sheet-dxf" style="min-height:28px;padding:0 12px;">Export DXF</button>
+      <button class="btn pill-soft" id="btn-sheet-close" style="min-height:28px;padding:0 12px;">Close</button>
+    </div>
+  </div>
+  <div id="sheet-svg-host" style="flex:1;overflow:auto;background:#fcfcfa;border:1px solid var(--glass-border);border-radius:10px;display:flex;align-items:center;justify-content:center;padding:8px;"></div>
 </div>
 
 <div id="numpad" class="hud-panel hud-hidden"></div>
@@ -932,7 +945,9 @@ function buildZipStore(files) {
   const locals = [];
   const centrals = [];
   let offset = 0;
-  for (const { name, content } of files) {
+  for (const item of files) {
+    const name = Array.isArray(item) ? item[0] : item.name;
+    const content = Array.isArray(item) ? item[1] : item.content;
     const nBytes = enc.encode(name);
     const dBytes = typeof content === "string" ? enc.encode(content) : content;
     const crc = crc32(dBytes);
@@ -979,6 +994,26 @@ function buildZipStore(files) {
   for (const b of centrals) { out.set(b, p); p += b.length; }
   out.set(new Uint8Array(eocd), p);
   return out;
+}
+
+function extractZipStoreEntry(bytes, targetName) {
+  if (bytes.length < 30 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dec = new TextDecoder();
+  let off = 0;
+  while (off + 30 <= bytes.length && dv.getUint32(off, true) === 0x04034b50) {
+    const method = dv.getUint16(off + 8, true);
+    const compSize = dv.getUint32(off + 18, true);
+    const nameLen = dv.getUint16(off + 26, true);
+    const extraLen = dv.getUint16(off + 28, true);
+    const name = dec.decode(bytes.subarray(off + 30, off + 30 + nameLen));
+    const dataStart = off + 30 + nameLen + extraLen;
+    if (name === targetName && method === 0 && dataStart + compSize <= bytes.length) {
+      return dec.decode(bytes.subarray(dataStart, dataStart + compSize));
+    }
+    off = dataStart + compSize;
+  }
+  return null;
 }
 
 function build3mfZip(mesh) {
@@ -1820,6 +1855,8 @@ const state = {
   pmiVisible: false,
   pmiViewIdx: 0,
   pmiAudit: null,
+  pmiHitBoxes: [],
+  selectAnimUntilMs: 0,
   pmiFitSpec: "H7/g6",
   pmiFitResult: null,
   sketchConstraintMode: 0, // 0=FullyConstrained (DOF=0), 1=UnderConstrained, 2=OverConstrained
@@ -2308,13 +2345,14 @@ function drawOverlay(vp, dpr) {
     }
 
     // ASME Y14.5 / ISO 1101 Compartmented Feature Control Frames
+    state.pmiHitBoxes = [];
     if (sv.show_fcfs && pmi.fcfs) {
       ovCtx.font = "bold 10.5px ui-monospace, Consolas, monospace";
-      for (const f of pmi.fcfs) {
-        if (sv.visible_fcf_ids && sv.visible_fcf_ids.length && !sv.visible_fcf_ids.includes(f.id)) continue;
+      pmi.fcfs.forEach((f, fi) => {
+        if (sv.visible_fcf_ids && sv.visible_fcf_ids.length && !sv.visible_fcf_ids.includes(f.id)) return;
         const pa = project3D(f.anchor_pt, vp, W, H);
         const pb = project3D(add3(f.anchor_pt, f.text_offset), vp, W, H);
-        if (!pa || !pb) continue;
+        if (!pa || !pb) return;
         ovCtx.strokeStyle = teal; ovCtx.lineWidth = 1.7;
         ovCtx.beginPath(); ovCtx.moveTo(pa.x, pa.y); ovCtx.lineTo(pb.x, pb.y); ovCtx.stroke();
         ovCtx.fillStyle = teal; ovCtx.beginPath(); ovCtx.arc(pa.x, pa.y, 3.8, 0, Math.PI * 2); ovCtx.fill();
@@ -2331,6 +2369,7 @@ function drawOverlay(vp, dpr) {
         const totW = cws.reduce((a, b) => a + b, 0), boxH = 24;
         const bx = Math.max(10, Math.min(W - totW - 10, pb.x - totW * 0.5));
         const by = Math.max(54, Math.min(H - boxH - 10, pb.y - boxH * 0.5));
+        state.pmiHitBoxes.push({ x: bx, y: by, w: totW, h: boxH, isFcf: true, index: fi });
         ovCtx.fillStyle = cardBg; ovCtx.strokeStyle = ink; ovCtx.lineWidth = 1.3;
         ovCtx.beginPath(); ovCtx.roundRect(bx, by, totW, boxH, 5); ovCtx.fill(); ovCtx.stroke();
         let cx = bx;
@@ -2344,16 +2383,16 @@ function drawOverlay(vp, dpr) {
           ovCtx.fillText(c, cx + cws[ci] * 0.5, by + boxH * 0.5 + 0.5);
           cx += cws[ci];
         });
-      }
+      });
     }
 
     // Dimensional PMI & Hole Callouts
     if (sv.show_dimensions && pmi.dimensions) {
       ovCtx.font = "bold 10px ui-monospace, Consolas, monospace";
-      for (const dm of pmi.dimensions) {
+      pmi.dimensions.forEach((dm, di) => {
         const pa = project3D(dm.anchor_pt, vp, W, H);
         const pb = project3D(add3(dm.anchor_pt, dm.text_offset), vp, W, H);
-        if (!pa || !pb) continue;
+        if (!pa || !pb) return;
         ovCtx.save(); ovCtx.setLineDash([4, 3]); ovCtx.strokeStyle = amber; ovCtx.lineWidth = 1.3;
         ovCtx.beginPath(); ovCtx.moveTo(pa.x, pa.y); ovCtx.lineTo(pb.x, pb.y); ovCtx.stroke(); ovCtx.restore();
         ovCtx.fillStyle = amber; ovCtx.beginPath(); ovCtx.arc(pa.x, pa.y, 3, 0, Math.PI * 2); ovCtx.fill();
@@ -2366,12 +2405,13 @@ function drawOverlay(vp, dpr) {
         const tw = Math.ceil(ovCtx.measureText(txt).width) + 14;
         const bx = Math.max(10, Math.min(W - tw - 10, pb.x - tw * 0.5));
         const by = Math.max(54, Math.min(H - 26, pb.y - 11));
+        state.pmiHitBoxes.push({ x: bx, y: by, w: tw, h: 22, isFcf: false, index: di });
         ovCtx.fillStyle = cardBg; ovCtx.strokeStyle = dm.tol_mode === "Basic" ? ink : amber;
         ovCtx.lineWidth = dm.tol_mode === "Basic" ? 1.8 : 1.1;
         ovCtx.beginPath(); ovCtx.roundRect(bx, by, tw, 22, dm.tol_mode === "Basic" ? 2 : 9); ovCtx.fill(); ovCtx.stroke();
         ovCtx.fillStyle = ink; ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
         ovCtx.fillText(txt, bx + tw * 0.5, by + 11.5);
-      }
+      });
     }
 
     // Surface Finish Callouts (ISO 1302)
@@ -2705,7 +2745,9 @@ function startOverlayAnimLoop() {
         state.cameraAnim = null;
       } else keepGoing = true;
     }
-    if (state.ripples.length > 0 || state.fsmState === CadState.EntitySelected) keepGoing = true;
+    // Demand-driven 0% idle battery discipline: pulse settles after 2.4s instead of spinning forever
+    const pulseActive = (state.fsmState === CadState.EntitySelected) && (performance.now() < state.selectAnimUntilMs);
+    if (state.ripples.length > 0 || pulseActive) keepGoing = true;
     renderScene();
     if (keepGoing) overlayAnimRaf = requestAnimationFrame(tick);
   };
@@ -3043,9 +3085,10 @@ function renderContextActions(morph) {
       { id: "sk_exit", label: "Done" },
     ];
   } else if (state.selectedPickId > 0 && state.secondaryPickId > 0) {
-    // Hick's Law: 2 Faces selected -> [Measure, Align, Shell, Clear]
+    // Hick's Law: 2 Faces selected -> [Mate, Align, Shell, Clear]
     actions = [
-      { id: "align", label: "Align", icon: "icon-fit.png", primary: true },
+      { id: "mate", label: "Mate", icon: "icon-extrude.png", primary: true },
+      { id: "align", label: "Align", icon: "icon-fit.png" },
       { id: "enclosure", label: "Shell", icon: "icon-shell.png" },
       { id: "clear", label: "Clear" },
     ];
@@ -3204,6 +3247,8 @@ function onContextAction(id) {
     showToast("Sketch-on-Face active: draw a circle or rectangle on the selected plane");
   } else if (id === "chamfer") {
     toggleChamferMode();
+  } else if (id === "mate") {
+    mateSelectedFaces();
   } else if (id === "align") {
     snapStandardView("TOP");
   } else if (id === "sk_hole") commitSketchFeature("hole");
@@ -3373,6 +3418,7 @@ function renderNumpad(cols, rows) {
           }
         }
         state.fsmState = state.selectedPickId ? CadState.EntitySelected : CadState.IdleNavigate;
+        if (state.fsmState === CadState.EntitySelected) state.selectAnimUntilMs = performance.now() + 2400;
       } else state.numpadExpr += k;
       updateHud();
     };
@@ -3825,6 +3871,32 @@ glCanvas.addEventListener("pointerdown", (e) => {
     if (e.width > 34 || e.height > 34) return; // Palm-ellipse rejection
     if (now - lastPenTime < 400) return;       // Active-stylus palm lock
   }
+  // Tappable 3D PMI FCF / Dimension Tolerance Editor
+  if (state.pmiVisible && state.fsmState !== CadState.SketchActive && state.pmiHitBoxes.length) {
+    const hb = state.pmiHitBoxes.find(b => e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h);
+    if (hb) {
+      const pmi = state.doc.pmi;
+      if (hb.isFcf && pmi?.fcfs?.[hb.index]) {
+        const f = pmi.fcfs[hb.index];
+        const raw = window.prompt(`Edit GD&T FCF '${f.name}' tolerance (mm):`, String(f.tolerance_mm));
+        const nv = parseFloat(raw);
+        if (Number.isFinite(nv) && nv > 0 && nv <= 25) {
+          pushUndo(); f.tolerance_mm = nv; refreshPmiAudit(); renderScene();
+          showGestureEcho(`Updated ${f.name}: ${nv.toFixed(3)} mm`);
+        }
+        return;
+      } else if (!hb.isFcf && pmi?.dimensions?.[hb.index]) {
+        const dm = pmi.dimensions[hb.index];
+        const raw = window.prompt(`Edit PMI Dimension '${dm.name}' +/- tol (mm):`, String(dm.tol_plus_mm));
+        const nv = parseFloat(raw);
+        if (Number.isFinite(nv) && nv > 0 && nv <= 10) {
+          pushUndo(); dm.tol_plus_mm = nv; dm.tol_minus_mm = nv; refreshPmiAudit(); renderScene();
+          showGestureEcho(`Updated ${dm.name}: +/-${nv.toFixed(3)} mm`);
+        }
+        return;
+      }
+    }
+  }
   glCanvas.setPointerCapture(e.pointerId);
   state.cameraAnim = null;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, type: e.pointerType });
@@ -4105,6 +4177,7 @@ glCanvas.addEventListener("pointerup", (e) => {
     state.implicitBoolFid = 0;
     state.implicitBoolAccum = 0;
     state.fsmState = CadState.EntitySelected;
+    state.selectAnimUntilMs = performance.now() + 2400;
     rebuild(false, 0.005); // fine background tessellation pass on pointer-up
     completeCoachStep(1);
     updateHud(); renderScene();
@@ -4148,6 +4221,7 @@ glCanvas.addEventListener("pointerup", (e) => {
       state.secondaryPickId = 0;
     }
     state.fsmState = state.selectedPickId > 0 ? CadState.EntitySelected : CadState.IdleNavigate;
+    if (state.fsmState === CadState.EntitySelected) state.selectAnimUntilMs = performance.now() + 2400;
     state.touchPoint = null;
     if (picked > 0 && !e.shiftKey) {
       openRadialMenu(e.clientX, e.clientY);
@@ -4350,17 +4424,11 @@ document.getElementById("btn-feat-body").onclick = () => {
 };
 document.getElementById("btn-save-tcad-zip").onclick = () => {
   document.getElementById("studio-menu").classList.add("hud-hidden");
-  const files = [["project.json", JSON.stringify(state.doc, null, 2)]];
-  if (state.lastStep) files.push(["cache/model.step", state.lastStep]);
-  if (state.mesh) files.push(["cache/mesh.json", JSON.stringify({ volume_mm3: state.mesh.volume_mm3, surface_area_mm2: state.mesh.surface_area_mm2 })]);
+  const files = [{ name: "project.json", content: JSON.stringify(state.doc, null, 2) }];
+  if (state.lastStep) files.push({ name: "cache/model.step", content: state.lastStep });
+  if (state.mesh) files.push({ name: "cache/mesh.json", content: JSON.stringify({ volume_mm3: state.mesh.volume_mm3, surface_area_mm2: state.mesh.surface_area_mm2 }) });
   const bytes = buildZipStore(files);
-  if (window.AndroidCadBridge && window.AndroidCadBridge.saveBase64File) {
-    let bin = ""; for (let i = 0; i < bytes.length; ++i) bin += String.fromCharCode(bytes[i]);
-    window.AndroidCadBridge.saveBase64File(`${state.doc.name}.tcad`, "application/zip", btoa(bin));
-  } else {
-    const blob = new Blob([bytes], { type: "application/zip" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `${state.doc.name}.tcad`; a.click();
-  }
+  triggerDownload(`${state.doc.name}.tcad`, new Blob([bytes], { type: "application/zip" }));
   showToast(`Saved cached ZIP .tcad (${bytes.length} B)`);
 };
 
@@ -4445,13 +4513,19 @@ function buildOfflineDxfSvg(mesh, name) {
 }
 
 document.getElementById("btn-save-tcad").onclick = () => {
-  triggerDownload(`${state.doc.name}.tcad`, new Blob([JSON.stringify(state.doc, null, 2)], { type: "application/json" }));
-  showToast(`Saved ${state.doc.name}.tcad`);
+  const files = [{ name: "project.json", content: JSON.stringify(state.doc, null, 2) }];
+  if (state.lastStep) files.push({ name: "cache/model.step", content: state.lastStep });
+  if (state.mesh) files.push({ name: "cache/mesh.json", content: JSON.stringify({ volume_mm3: state.mesh.volume_mm3, surface_area_mm2: state.mesh.surface_area_mm2, tris: Math.floor(state.mesh.indices.length / 3) }) });
+  const bytes = buildZipStore(files);
+  triggerDownload(`${state.doc.name}.tcad`, new Blob([bytes], { type: "application/zip" }));
+  showToast(`Saved cached ZIP ${state.doc.name}.tcad (${bytes.length} B)`);
 };
 document.getElementById("btn-open-tcad").onclick = () => document.getElementById("file-input").click();
 document.getElementById("file-input").onchange = async (e) => {
   const f = e.target.files[0]; if (!f) return;
-  const txt = await f.text();
+  const rawBytes = new Uint8Array(await f.arrayBuffer());
+  const zipJson = extractZipStoreEntry(rawBytes, "project.json");
+  const txt = zipJson !== null ? zipJson : new TextDecoder().decode(rawBytes);
   if (/\.(step|stp)$/i.test(f.name) || txt.trim().startsWith("ISO-10303-21")) {
     if (!state.backend.cli) return showToast("Start tcad_bridge_server.py to import STEP AP242");
     try {
@@ -4518,6 +4592,48 @@ document.getElementById("btn-exp-3mf").onclick = () => {
   triggerDownload(`${state.doc.name}.3mf`, new Blob([zip], { type: "model/3mf" }));
   showToast(`Exported valid ZIP ${state.doc.name}.3mf (${zip.byteLength} bytes)`);
 };
+function mateSelectedFaces() {
+  pushUndo();
+  if (!Array.isArray(state.doc.bodies)) state.doc.bodies = [];
+  if (!Array.isArray(state.doc.mates)) state.doc.mates = [];
+  const nextBid = state.doc.bodies.length + 1;
+  const fp = state.mesh?.face_planes?.find(f => (f.pick_id >>> 0) === (state.selectedPickId >>> 0));
+  const orig = fp ? [...fp.centroid] : [state.meshBounds?.center?.[0] ?? 40, state.meshBounds?.center?.[1] ?? 25, state.meshBounds?.maxZ ?? 18];
+  const nrm = fp ? [...fp.normal] : [0, 0, 1];
+  const pos = [orig[0] + nrm[0] * 2, orig[1] + nrm[1] * 2, orig[2] + nrm[2] * 2];
+  state.doc.bodies.push({ id: nextBid, name: `FaceMated_${nextBid}`, prim_kind: "Cylinder", position: pos, size_or_r_h: [8, 8, 6], grounded: false });
+  state.doc.mates.push({ id: state.doc.mates.length + 1, kind: "FaceCoincident", body_a: 0, body_b: nextBid, anchor_a: orig, anchor_b: pos, axis: nrm, offset_mm: 0.0 });
+  state.doc.schema_version = "1.1";
+  rebuild();
+  showGestureEcho(`Mated Body #${nextBid} Normal to Picked Face`);
+  return state.doc.mates.length;
+}
+
+async function open2dDrawingSheet(show = true) {
+  const modal = document.getElementById("drawing-sheet-modal");
+  if (!show) { modal.classList.add("hud-hidden"); return false; }
+  if (!state.mesh) return false;
+  let svg = null;
+  if (state.backend.cli) {
+    try {
+      const r = await fetch("/api/export-2d", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project: state.doc }) });
+      if (r.ok) { const j = await r.json(); if (j.ok && j.svg) svg = j.svg; }
+    } catch {}
+  }
+  if (!svg) svg = buildOfflineDxfSvg(state.mesh, state.doc.name).svg;
+  document.getElementById("sheet-modal-title").textContent = `2D Technical Drawing Sheet (ISO 128 / ASME Y14.5) - ${state.doc.name}`;
+  const host = document.getElementById("sheet-svg-host");
+  host.innerHTML = svg;
+  const svgEl = host.querySelector("svg");
+  if (svgEl) { svgEl.style.width = "100%"; svgEl.style.height = "100%"; svgEl.style.maxHeight = "76vh"; }
+  modal.classList.remove("hud-hidden");
+  return Boolean(svgEl);
+}
+document.getElementById("btn-2d-sheet").onclick = () => open2dDrawingSheet(true);
+document.getElementById("btn-sheet-close").onclick = () => open2dDrawingSheet(false);
+document.getElementById("btn-sheet-svg").onclick = () => document.getElementById("btn-exp-svg").click();
+document.getElementById("btn-sheet-dxf").onclick = () => document.getElementById("btn-exp-dxf").click();
+
 document.getElementById("btn-occt-check").onclick = () => {
   if (!state.backend.occt) return showToast("Start tcad_bridge_server.py for live OpenCASCADE 7.9.2");
   state.kernelMode = "occt";
@@ -4568,6 +4684,7 @@ window.__TACTILE_CAD__ = {
     if (ids && ids.length) {
       state.selectedPickId = ids[0] >>> 0;
       state.fsmState = CadState.EntitySelected;
+      state.selectAnimUntilMs = performance.now() + 2400;
       updateHud(); renderScene();
       return state.selectedPickId;
     }
@@ -4579,6 +4696,7 @@ window.__TACTILE_CAD__ = {
       state.selectedPickId = uniq[0] >>> 0;
       state.secondaryPickId = uniq[uniq.length - 1] >>> 0;
       state.fsmState = CadState.EntitySelected;
+      state.selectAnimUntilMs = performance.now() + 2400;
       updateHud(); renderScene();
       const ca = getEntityCentroid(state.selectedPickId), cb = getEntityCentroid(state.secondaryPickId);
       return ca && cb ? Math.hypot(cb[0]-ca[0], cb[1]-ca[1], cb[2]-ca[2]) : 0;
@@ -4673,6 +4791,7 @@ window.__TACTILE_CAD__ = {
     const picked = gpuPickAt(window.innerWidth * 0.5, window.innerHeight * 0.5);
     state.selectedPickId = picked || 1;
     state.fsmState = CadState.EntitySelected;
+    state.selectAnimUntilMs = performance.now() + 2400;
     openRadialMenu(window.innerWidth * 0.5, window.innerHeight * 0.5);
     updateHud(); renderScene();
     return state.radialOpen;
@@ -4732,6 +4851,23 @@ window.__TACTILE_CAD__ = {
     state.unitInches = !state.unitInches;
     updateHud();
     return state.unitInches ? "in" : "mm";
+  },
+  open2dSheet: (show = true) => open2dDrawingSheet(show),
+  mateSelectedFaces: () => mateSelectedFaces(),
+  editPmiTolerance: (isFcf, idx, nv) => {
+    const pmi = state.doc.pmi;
+    if (isFcf && pmi?.fcfs?.[idx]) { pmi.fcfs[idx].tolerance_mm = nv; refreshPmiAudit(); renderScene(); return pmi.fcfs[idx].tolerance_mm; }
+    if (!isFcf && pmi?.dimensions?.[idx]) { pmi.dimensions[idx].tol_plus_mm = nv; pmi.dimensions[idx].tol_minus_mm = nv; refreshPmiAudit(); renderScene(); return pmi.dimensions[idx].tol_plus_mm; }
+    return -1;
+  },
+  testTcadZipCache: () => {
+    const files = [{ name: "project.json", content: JSON.stringify(state.doc) }];
+    if (state.lastStep) files.push({ name: "cache/model.step", content: state.lastStep });
+    if (state.mesh) files.push({ name: "cache/mesh.json", content: JSON.stringify({ tris: state.mesh.indices.length / 3, vol: state.mesh.volume_mm3 }) });
+    const bytes = buildZipStore(files);
+    const rt = extractZipStoreEntry(bytes, "project.json");
+    const parsed = rt ? JSON.parse(rt) : null;
+    return { magic: Array.from(bytes.slice(0, 4)), byteLength: bytes.length, entries: files.length, roundTripOk: Boolean(parsed && parsed.name === state.doc.name) };
   },
   test3mfZipBytes: () => state.mesh ? Array.from(build3mfZip(state.mesh).slice(0, 4)) : [],
 };

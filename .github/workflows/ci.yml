@@ -33,6 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - name: Install OpenCASCADE development libraries
         run: |
           sudo apt-get update -qq
@@ -46,6 +47,10 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Iadapters/occt/include -I/usr/include/opencascade -c adapters/occt/src/occt_bridge.cpp -o build/occt_bridge.o
           g++ -std=c++20 -O2 -Wall -Wextra -Iadapters/occt/include -I/usr/include/opencascade adapters/occt/tests/test_occt_bridge.cpp build/occt_bridge.o $OCCT_LIBS -o build/test_occt_bridge
           ./build/test_occt_bridge
+      - name: Build & test Rust cxx OpenCASCADE adapter (cad-kernel-occt analytical normals + STEP)
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path rust/crates/cad-kernel-occt/Cargo.toml -- --nocapture
 
   rust-workspace:
     runs-on: ubuntu-24.04

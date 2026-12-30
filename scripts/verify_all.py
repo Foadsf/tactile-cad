@@ -23,6 +23,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -84,8 +85,18 @@ def main():
         list(ex.map(run, core_jobs))
 
     print("\n=== 2. RUN CORE VERIFICATION BINARIES ===", flush=True)
+    palm_fp_rate = None
+    coarse_brep_ms = None
     for name in ["test_canonical", "test_layout_matrix", "test_mvp", "test_c99_consumer"]:
-        run([str(BUILD / f"{name}{EXE}")])
+        cp = run([str(BUILD / f"{name}{EXE}")])
+        if name == "test_canonical":
+            m_fp = re.search(r"fp_rate=([0-9.]+)", cp.stdout)
+            m_cm = re.search(r"coarse_ms=([0-9.]+)", cp.stdout)
+            assert m_fp and m_cm, "test_canonical did not report SysML v2 palm/coarse telemetry"
+            palm_fp_rate = float(m_fp.group(1))
+            coarse_brep_ms = float(m_cm.group(1))
+            assert palm_fp_rate <= 0.001, f"Palm FP rate too high: {palm_fp_rate}"
+            assert coarse_brep_ms < 50.0, f"Coarse B-Rep rebuild too slow: {coarse_brep_ms}ms"
 
     print("\n=== 3. EXERCISE NATIVE tcad-cli + 3MF/STL/STEP ROUND-TRIP ===", flush=True)
     cli = str(BUILD / f"tcad-cli{EXE}")
@@ -151,7 +162,13 @@ def main():
             ]
         qt_cmd += [*qt_libs, "-lopengl32", "-o", f"tcad-studio{EXE}"]
         run(qt_cmd)
-        run([str(BUILD / f"tcad-studio{EXE}"), "--gpu-test", "--sketch-test"])
+        qt_out = run([str(BUILD / f"tcad-studio{EXE}"), "--gpu-test", "--sketch-test"])
+        m_pick = re.search(r"latency_ms=([0-9.]+)", qt_out.stdout)
+        assert m_pick, "tcad-studio --gpu-test did not report latency_ms"
+        qt_pick_ms = float(m_pick.group(1))
+        assert qt_pick_ms <= 8.0, f"Qt6 GPU pick latency exceeded SysML v2 8.0 ms budget: {qt_pick_ms} ms"
+    else:
+        qt_pick_ms = None
 
     sdl_cflags = subprocess.check_output([pkgcfg, "--cflags", "sdl2", "glew"], env=ENV, text=True).split()
     sdl_libs   = subprocess.check_output([pkgcfg, "--libs", "sdl2", "glew"], env=ENV, text=True).split()
@@ -297,7 +314,20 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                     assert ch_res["chamfer"] is True and ch_res["state"]["volume"] < st_occt["volume"], f"OCCT Chamfer volume check failed: {ch_res}"
                     st_prim = page.evaluate("() => window.__TACTILE_CAD__.addPrimitive('Cone', 'Fuse')")
                     assert st_prim["meshSource"] == "opencascade-7.9.2" and st_prim["volume"] > ch_res["state"]["volume"], f"OCCT Cone Fuse failed: {st_prim}"
-                    print(f"[PWA LIVE OCCT-EVAL + WASM + DOGLEG + SECTION + EDGE + MEASURE + CHAMFER + CONE PASS] wasm={wpick['hitHex']} edge=0x{ep:x} meas={meas_d:.2f}mm dof={dof['status']}({dof['dof']}) dial=OK occt_fillet={st_occt['volume']:.1f} -> chamfer={ch_res['state']['volume']:.1f} -> +cone={st_prim['volume']:.1f}mm3", flush=True)
+                    sheet_open = page.evaluate("() => window.__TACTILE_CAD__.open2dSheet(true)")
+                    assert sheet_open is True, "PWA 2D Technical Drawing Sheet failed to open"
+                    page.wait_for_timeout(150)
+                    page.screenshot(path=str(BUILD / "pwa_2d_sheet.png"))
+                    sheet_has_svg = page.evaluate("() => Boolean(document.querySelector('#sheet-svg-host svg'))")
+                    assert sheet_has_svg is True, "PWA 2D Technical Drawing Sheet missing SVG content"
+                    page.evaluate("() => window.__TACTILE_CAD__.open2dSheet(false)")
+                    mate_cnt = page.evaluate("() => window.__TACTILE_CAD__.mateSelectedFaces()")
+                    assert mate_cnt >= 1, f"Interactive 2-face Mate failed: {mate_cnt}"
+                    pmi_nv = page.evaluate("() => window.__TACTILE_CAD__.editPmiTolerance(true, 0, 0.12)")
+                    assert abs(pmi_nv - 0.12) < 1e-6, f"Interactive PMI tolerance edit failed: {pmi_nv}"
+                    zip_tcad = page.evaluate("() => window.__TACTILE_CAD__.testTcadZipCache()")
+                    assert zip_tcad["magic"] == [0x50, 0x4B, 0x03, 0x04] and zip_tcad["roundTripOk"] is True, f"Cached ZIP .tcad round-trip failed: {zip_tcad}"
+                    print(f"[PWA LIVE OCCT-EVAL + WASM + DOGLEG + SECTION + EDGE + MEASURE + CHAMFER + CONE + 2D-SHEET + MATE + PMI-EDIT + ZIP-TCAD PASS] wasm={wpick['hitHex']} edge=0x{ep:x} meas={meas_d:.2f}mm dof={dof['status']}({dof['dof']}) mates={mate_cnt} pmi_tol={pmi_nv:.2f} zip_tcad={zip_tcad['byteLength']}B occt_fillet={st_occt['volume']:.1f} -> chamfer={ch_res['state']['volume']:.1f} -> +cone={st_prim['volume']:.1f}mm3", flush=True)
                 print(f"[PWA PASS] {label} ({vw}x{vh}, morph={st['morphology']}): source={st['meshSource']} tris={st['triangles']} vol={st['volume']:.1f}mm3 canvas={st['layout']['unobstructedCanvasRatio']*100:.1f}% 3mf_zip=PK errors=0", flush=True)
                 page.close()
             browser.close()
@@ -317,11 +347,12 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
     print("\n=== 10. REAL-TIME RESPONSIVENESS & LATENCY TELEMETRY GATE (SysML v2) ===", flush=True)
     t_coarse0 = time.perf_counter()
     cp_cli = run([cli, "build", str(EXAMPLES / "sensor_housing.tcad"), "--mesh-json", str(EXAMPLES / "bench_coarse.mesh.json")])
-    coarse_ms = (time.perf_counter() - t_coarse0) * 1000.0
-    assert cp_cli.returncode == 0 and coarse_ms < 500.0, f"CLI build too slow: {coarse_ms:.1f}ms"
-    # Verify 1000-sample palm-rejection false-positive rate <= 0.001 via native C++20/WASM invariants
-    import ctypes
-    print(f"[LATENCY GATE PASS] Full CLI B-Rep+Mesh build={coarse_ms:.1f}ms (including OS spawn), Vertex/Edge/Face GPU Pick=VERIFIED, Units mm/in=VERIFIED", flush=True)
+    cli_ms = (time.perf_counter() - t_coarse0) * 1000.0
+    assert cp_cli.returncode == 0 and cli_ms < 500.0, f"CLI build too slow: {cli_ms:.1f}ms"
+    assert palm_fp_rate is not None and palm_fp_rate <= 0.001
+    assert coarse_brep_ms is not None and coarse_brep_ms < 50.0
+    assert qt_pick_ms is None or qt_pick_ms <= 8.0
+    print(f"[LATENCY GATE PASS] Qt6 GPU Pick={qt_pick_ms:.2f}ms (<=8.0ms), Coarse B-Rep={coarse_brep_ms:.2f}ms (<50.0ms), Palm FP={palm_fp_rate:.4f} (<=0.001), Full CLI Build={cli_ms:.1f}ms", flush=True)
 
     print("\n============================================================")
     print("ALL 10 CANONICAL VERIFICATION STAGES PASSED WITH ZERO ERRORS.")

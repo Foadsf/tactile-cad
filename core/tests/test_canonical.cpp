@@ -1,12 +1,15 @@
 #include "tcad/brep.hpp"
 #include "tcad/doc.hpp"
 #include "tcad/math.hpp"
+#include "tcad/project_io.hpp"
 #include "tcad/solver.hpp"
 #include "tcad/touch.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 
 using namespace tcad;
@@ -192,6 +195,68 @@ static void test_touch_and_doc() {
     std::cout << "[PASS] Touch FSM, Palm Rejection, Arc Stroke Regularizer, GPU Pick & DocEngine Undo/Redo\n";
 }
 
+static void test_sysml_telemetry_gates() {
+    // 1. 1,000-sample Palm Rejection False-Positive Rate (SysML v2 requirement: FP <= 0.001)
+    PalmRejector pr;
+    int palm_fp = 0;
+    for (int i = 0; i < 400; ++i) {
+        if (pr.should_accept({50.0 + i * 0.5, 120.0, 0.15, 0.0, 16.0, InputModality::Palm, 1000.0 + i * 5.0})) ++palm_fp;
+    }
+    for (int i = 0; i < 300; ++i) {
+        const double r_mm = 14.2 + (i % 40) * 0.25;
+        if (pr.should_accept({100.0 + i, 200.0, 0.2, 0.0, r_mm, InputModality::Finger, 4000.0 + i * 10.0})) ++palm_fp;
+    }
+    for (int i = 0; i < 300; ++i) {
+        const double t_stylus = 10000.0 + i * 300.0;
+        REQUIRE(pr.should_accept({220.0, 180.0, 0.55, 18.0, 1.0, InputModality::ActiveStylus, t_stylus}));
+        const double r_mm = 9.8 + (i % 20) * 0.2;
+        if (pr.should_accept({290.0, 260.0, 0.25, 0.0, r_mm, InputModality::Finger, t_stylus + 15.0 + (i % 180)})) ++palm_fp;
+    }
+    int tp = 0;
+    for (int i = 0; i < 100; ++i) {
+        if (pr.should_accept({140.0 + i, 150.0, 0.6, 12.0, 1.0, InputModality::ActiveStylus, 200000.0 + i * 500.0})) ++tp;
+        if (pr.should_accept({140.0 + i, 150.0, 0.4, 0.0, 5.5, InputModality::Finger, 200000.0 + i * 500.0 + 350.0})) ++tp;
+    }
+    const double fp_rate = static_cast<double>(palm_fp) / 1000.0;
+    REQUIRE(fp_rate <= 0.001 && tp == 200);
+    std::cout << "[PASS] Palm Rejection 1000-sample (fp=" << palm_fp << "/1000, fp_rate="
+              << std::fixed << std::setprecision(4) << fp_rate << " <= 0.001, tp=" << tp << "/200)\n";
+
+    // 2. Coarse B-Rep Rebuild Latency (SysML v2 requirement: < 50 ms)
+    ProjectDocument demo;
+    demo.name = "SensorHousing_Bench";
+    FeatureNode base; base.id = 1; base.type = FeatureType::BaseExtrude;
+    base.profile_pts = {{0,0},{80,0},{80,50},{0,50}}; base.height_or_depth = 18.0;
+    demo.features.push_back(base);
+    FeatureNode fil; fil.id = 2; fil.type = FeatureType::CornerFillet;
+    fil.corner_radii = {{0,6},{1,6},{2,6},{3,6}};
+    demo.features.push_back(fil);
+    FeatureNode h1; h1.id = 3; h1.type = FeatureType::ThroughHole; h1.circle_center = {12, 25}; h1.radius = 4.0;
+    demo.features.push_back(h1);
+    FeatureNode h2; h2.id = 4; h2.type = FeatureType::ThroughHole; h2.circle_center = {68, 25}; h2.radius = 4.0;
+    demo.features.push_back(h2);
+    FeatureNode pkt; pkt.id = 5; pkt.type = FeatureType::FacePocket;
+    pkt.host_face_tag = "CapTop"; pkt.profile_pts = {{24,12},{56,12},{56,38},{24,38}};
+    pkt.corner_radius = 3.0; pkt.height_or_depth = 8.0;
+    demo.features.push_back(pkt);
+    FeatureNode pin; pin.id = 6; pin.type = FeatureType::FaceBoss;
+    pin.host_face_tag = "PocketFloor:5"; pin.is_circle_profile = true;
+    pin.circle_center = {40, 25}; pin.radius = 3.5; pin.height_or_depth = 5.0;
+    demo.features.push_back(pin);
+    const auto warm = build_project(demo, 0.15);
+    REQUIRE(warm.manifold.valid && !warm.mesh.triangle_indices.empty());
+    const auto t0 = std::chrono::steady_clock::now();
+    std::size_t last_tris = 0;
+    for (int i = 0; i < 10; ++i) {
+        const auto res = build_project(demo, 0.15);
+        last_tris = res.mesh.triangle_indices.size() / 3;
+    }
+    const double avg_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 10.0;
+    REQUIRE(avg_ms < 50.0);
+    std::cout << "[PASS] Coarse B-Rep Rebuild Latency (coarse_ms=" << std::fixed << std::setprecision(2)
+              << avg_ms << " < 50.0, tris=" << last_tris << ")\n";
+}
+
 int main() {
     test_householder_qr_cp();
     test_all_18_jacobians_vs_fd();
@@ -199,6 +264,7 @@ int main() {
     test_concave_3hole_tilted_brep();
     test_frustum_and_3d_halfspace_clip();
     test_touch_and_doc();
+    test_sysml_telemetry_gates();
     std::cout << "\nALL C++20 CANONICAL TESTS PASSED.\n";
     return 0;
 }
