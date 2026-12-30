@@ -18,21 +18,95 @@
 namespace tcad {
 
 // ---------------------------------------------------------------------------
-// Complete ISO-10303-21 STEP AP242 Exporter (Full PRODUCT_DEFINITION Tree)
+// ISO 10303-42 Clause 4.4.35 / 4.6.22 B_SPLINE_CURVE_WITH_KNOTS Validator & Emitter
 // ---------------------------------------------------------------------------
-inline std::string export_step_ap242_full(const Solid& solid, const std::string& part_name) {
+inline bool validate_step_bspline_knots(
+    int degree,
+    std::size_t control_point_count,
+    const std::vector<int>& knot_multiplicities,
+    const std::vector<double>& knots)
+{
+    if (degree < 1 || control_point_count < 2) return false;
+    const std::size_t upper_ctrl = control_point_count - 1;
+    if (upper_ctrl < static_cast<std::size_t>(degree)) return false;
+    if (knots.size() < 2 || knot_multiplicities.size() != knots.size()) return false;
+    for (std::size_t i = 1; i < knots.size(); ++i) {
+        if (!(knots[i] > knots[i - 1])) return false;
+    }
+    int sum_m = 0;
+    for (std::size_t i = 0; i < knot_multiplicities.size(); ++i) {
+        const int m = knot_multiplicities[i];
+        const bool is_end = (i == 0 || i + 1 == knot_multiplicities.size());
+        if (m < 1 || m > (is_end ? (degree + 1) : degree)) return false;
+        sum_m += m;
+    }
+    return sum_m == degree + static_cast<int>(upper_ctrl) + 2;
+}
+
+inline std::string emit_step_bspline_curve_with_knots(
+    const std::string& label,
+    int degree,
+    const std::vector<Vec3>& ctrl_pts,
+    std::size_t& next_id)
+{
+    if (ctrl_pts.size() < static_cast<std::size_t>(degree + 1)) {
+        throw std::runtime_error("B_SPLINE_CURVE_WITH_KNOTS requires at least degree+1 control points");
+    }
+    const int n_int = static_cast<int>(ctrl_pts.size()) - degree - 1;
+    std::vector<int> mults;
+    std::vector<double> knots;
+    mults.push_back(degree + 1);
+    knots.push_back(0.0);
+    for (int i = 1; i <= n_int; ++i) {
+        mults.push_back(1);
+        knots.push_back(static_cast<double>(i) / static_cast<double>(n_int + 1));
+    }
+    mults.push_back(degree + 1);
+    knots.push_back(1.0);
+    if (!validate_step_bspline_knots(degree, ctrl_pts.size(), mults, knots)) {
+        throw std::runtime_error("ISO 10303-42 constraints_param_b_spline violated");
+    }
+    std::ostringstream os;
+    os << std::fixed << std::setprecision(6);
+    std::vector<std::size_t> pt_ids;
+    for (const auto& p : ctrl_pts) {
+        const std::size_t pid = next_id++;
+        os << "#" << pid << "=CARTESIAN_POINT('',(" << p.x << "," << p.y << "," << p.z << "));\n";
+        pt_ids.push_back(pid);
+    }
+    const std::size_t cid = next_id++;
+    os << "#" << cid << "=B_SPLINE_CURVE_WITH_KNOTS('" << label << "'," << degree << ",(";
+    for (std::size_t i = 0; i < pt_ids.size(); ++i) os << (i ? "," : "") << "#" << pt_ids[i];
+    os << "),.UNSPECIFIED.,.F.,.F.,(";
+    for (std::size_t i = 0; i < mults.size(); ++i) os << (i ? "," : "") << mults[i];
+    os << "),(";
+    for (std::size_t i = 0; i < knots.size(); ++i) os << (i ? "," : "") << knots[i];
+    os << "),.UNSPECIFIED.);\n";
+    return os.str();
+}
+
+// ---------------------------------------------------------------------------
+// Complete ISO-10303-21 / Part 42 Multi-Body STEP AP242 Exporter
+// Emits one or more exact analytic MANIFOLD_SOLID_BREP items (Clause 6.4.2)
+// plus world AXIS2_PLACEMENT_3D (Clause 4.4.19 WR1-WR4) in ADVANCED_BREP_SHAPE_REPRESENTATION.
+// ---------------------------------------------------------------------------
+inline std::string export_step_ap242_multi(
+    const std::vector<std::pair<std::string, Solid>>& solids,
+    const std::string& part_name)
+{
+    if (solids.empty()) throw std::runtime_error("export_step_ap242_multi requires at least one solid");
     std::ostringstream s;
     s << std::fixed << std::setprecision(6);
     std::size_t next_id = 1;
     auto alloc = [&]() { return next_id++; };
 
     s << "ISO-10303-21;\nHEADER;\n";
-    s << "FILE_DESCRIPTION(('TactileCAD MVP Analytic B-Rep (Full AP242 Product Tree)'),'2;1');\n";
-    s << "FILE_NAME('" << part_name << ".step','2026-12-30T00:00:00',('TactileCAD'),('TactileCAD'),'tcad-brep 0.3','TactileCAD','');\n";
+    s << "FILE_DESCRIPTION(('TactileCAD Analytic B-Rep (ISO 10303-42 AP242 Multi-Body)'),'2;1');\n";
+    s << "FILE_NAME('" << part_name << ".step','2026-12-30T00:00:00',('TactileCAD'),('TactileCAD'),'tcad-brep 0.8','TactileCAD','');\n";
     s << "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));\n";
     s << "ENDSEC;\nDATA;\n";
 
-    // 1. Full AP242 Application & Product Definition Tree (required by NX, SolidWorks, CATIA, FreeCAD)
+    // 1. Full AP242 Application & Product Definition Tree (ISO 10303-41)
     const auto app_ctx = alloc();
     s << "#" << app_ctx << "=APPLICATION_CONTEXT('managed model based 3d engineering');\n";
     const auto app_proto = alloc();
@@ -66,119 +140,138 @@ inline std::string export_step_ap242_full(const Solid& solid, const std::string&
       << "))GLOBAL_UNIT_ASSIGNED_CONTEXT((#" << len_unit << ",#" << ang_unit << ",#" << sol_ang
       << "))REPRESENTATION_CONTEXT('" << part_name << "','3D'));\n";
 
-    // 3. Vertices
-    std::vector<std::pair<std::size_t, std::size_t>> vp_ids;
-    vp_ids.reserve(solid.vertices.size());
-    for (const auto& v : solid.vertices) {
-        const auto cp = alloc();
-        s << "#" << cp << "=CARTESIAN_POINT('',(" << v.pos.x << "," << v.pos.y << "," << v.pos.z << "));\n";
-        const auto vp = alloc();
-        s << "#" << vp << "=VERTEX_POINT('',#" << cp << ");\n";
-        vp_ids.emplace_back(cp, vp);
-    }
+    // World AXIS2_PLACEMENT_3D (ISO 10303-42 Clause 4.4.19 WR1-WR4: orthogonal Z and X)
+    const auto w_orig = alloc(); s << "#" << w_orig << "=CARTESIAN_POINT('',(0.0,0.0,0.0));\n";
+    const auto w_z = alloc(); s << "#" << w_z << "=DIRECTION('',(0.0,0.0,1.0));\n";
+    const auto w_x = alloc(); s << "#" << w_x << "=DIRECTION('',(1.0,0.0,0.0));\n";
+    const auto w_ax = alloc(); s << "#" << w_ax << "=AXIS2_PLACEMENT_3D('',#" << w_orig << ",#" << w_z << ",#" << w_x << ");\n";
 
-    // 4. Edges (LINE and CIRCLE)
-    std::vector<std::size_t> ec_ids;
-    ec_ids.reserve(solid.edges.size());
-    for (const auto& e : solid.edges) {
-        std::size_t cid = 0;
-        if (const auto* ln = std::get_if<Line3D>(&e.curve)) {
-            const Vec3 d = (ln->end - ln->start).norm();
-            const auto dir = alloc(); s << "#" << dir << "=DIRECTION('',(" << d.x << "," << d.y << "," << d.z << "));\n";
-            const auto vec = alloc(); s << "#" << vec << "=VECTOR('',#" << dir << ",1.0);\n";
-            cid = alloc(); s << "#" << cid << "=LINE('',#" << vp_ids[e.v0].first << ",#" << vec << ");\n";
-        } else if (const auto* arc = std::get_if<Arc3D>(&e.curve)) {
-            const Vec3 ax_d = (arc->sweep_angle >= 0.0) ? arc->axis : -arc->axis;
-            const auto cpt = alloc(); s << "#" << cpt << "=CARTESIAN_POINT('',(" << arc->center.x << "," << arc->center.y << "," << arc->center.z << "));\n";
-            const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << ax_d.x << "," << ax_d.y << "," << ax_d.z << "));\n";
-            const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << arc->ref_x.x << "," << arc->ref_x.y << "," << arc->ref_x.z << "));\n";
-            const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << cpt << ",#" << zd << ",#" << xd << ");\n";
-            cid = alloc(); s << "#" << cid << "=CIRCLE('',#" << ax << "," << arc->radius << ");\n";
-        } else {
-            const auto& cir = std::get<Circle3D>(e.curve);
-            const auto cpt = alloc(); s << "#" << cpt << "=CARTESIAN_POINT('',(" << cir.center.x << "," << cir.center.y << "," << cir.center.z << "));\n";
-            const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << cir.axis.x << "," << cir.axis.y << "," << cir.axis.z << "));\n";
-            const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << cir.ref_x.x << "," << cir.ref_x.y << "," << cir.ref_x.z << "));\n";
-            const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << cpt << ",#" << zd << ",#" << xd << ");\n";
-            cid = alloc(); s << "#" << cid << "=CIRCLE('',#" << ax << "," << cir.radius << ");\n";
+    std::vector<std::size_t> rep_items;
+    rep_items.push_back(w_ax);
+
+    for (const auto& [solid_label, solid] : solids) {
+        if (solid.vertices.empty() || solid.faces.empty()) continue;
+
+        // Vertices
+        std::vector<std::pair<std::size_t, std::size_t>> vp_ids;
+        vp_ids.reserve(solid.vertices.size());
+        for (const auto& v : solid.vertices) {
+            const auto cp = alloc();
+            s << "#" << cp << "=CARTESIAN_POINT('',(" << v.pos.x << "," << v.pos.y << "," << v.pos.z << "));\n";
+            const auto vp = alloc();
+            s << "#" << vp << "=VERTEX_POINT('',#" << cp << ");\n";
+            vp_ids.emplace_back(cp, vp);
         }
-        const auto ec = alloc();
-        s << "#" << ec << "=EDGE_CURVE('',#" << vp_ids[e.v0].second << ",#" << vp_ids[e.v1].second << ",#" << cid << ",.T.);\n";
-        ec_ids.push_back(ec);
-    }
 
-    // 5. Faces (PLANE, CYLINDRICAL_SURFACE, CONICAL_SURFACE)
-    std::vector<std::size_t> af_ids;
-    for (const auto& f : solid.faces) {
-        std::vector<std::size_t> bnd_ids;
-        for (std::size_t li : f.loops) {
-            const auto& lp = solid.loops[li];
-            std::vector<std::size_t> oe_ids;
-            for (std::size_t hi : lp.half_edges) {
-                const auto& he = solid.half_edges[hi];
-                const auto oe = alloc();
-                s << "#" << oe << "=ORIENTED_EDGE('',*,*,#" << ec_ids[he.edge] << "," << (he.forward ? ".T." : ".F.") << ");\n";
-                oe_ids.push_back(oe);
+        // Edges (LINE and CIRCLE)
+        std::vector<std::size_t> ec_ids;
+        ec_ids.reserve(solid.edges.size());
+        for (const auto& e : solid.edges) {
+            std::size_t cid = 0;
+            if (const auto* ln = std::get_if<Line3D>(&e.curve)) {
+                const Vec3 d = (ln->end - ln->start).norm();
+                const auto dir = alloc(); s << "#" << dir << "=DIRECTION('',(" << d.x << "," << d.y << "," << d.z << "));\n";
+                const auto vec = alloc(); s << "#" << vec << "=VECTOR('',#" << dir << ",1.0);\n";
+                cid = alloc(); s << "#" << cid << "=LINE('',#" << vp_ids[e.v0].first << ",#" << vec << ");\n";
+            } else if (const auto* arc = std::get_if<Arc3D>(&e.curve)) {
+                const Vec3 ax_d = (arc->sweep_angle >= 0.0) ? arc->axis : -arc->axis;
+                const auto cpt = alloc(); s << "#" << cpt << "=CARTESIAN_POINT('',(" << arc->center.x << "," << arc->center.y << "," << arc->center.z << "));\n";
+                const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << ax_d.x << "," << ax_d.y << "," << ax_d.z << "));\n";
+                const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << arc->ref_x.x << "," << arc->ref_x.y << "," << arc->ref_x.z << "));\n";
+                const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << cpt << ",#" << zd << ",#" << xd << ");\n";
+                cid = alloc(); s << "#" << cid << "=CIRCLE('',#" << ax << "," << arc->radius << ");\n";
+            } else {
+                const auto& cir = std::get<Circle3D>(e.curve);
+                const auto cpt = alloc(); s << "#" << cpt << "=CARTESIAN_POINT('',(" << cir.center.x << "," << cir.center.y << "," << cir.center.z << "));\n";
+                const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << cir.axis.x << "," << cir.axis.y << "," << cir.axis.z << "));\n";
+                const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << cir.ref_x.x << "," << cir.ref_x.y << "," << cir.ref_x.z << "));\n";
+                const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << cpt << ",#" << zd << ",#" << xd << ");\n";
+                cid = alloc(); s << "#" << cid << "=CIRCLE('',#" << ax << "," << cir.radius << ");\n";
             }
-            const auto el = alloc();
-            s << "#" << el << "=EDGE_LOOP('',(";
-            for (std::size_t i = 0; i < oe_ids.size(); ++i) s << (i ? "," : "") << "#" << oe_ids[i];
-            s << "));\n";
-            const auto bnd = alloc();
-            s << "#" << bnd << "=" << (lp.is_outer ? "FACE_OUTER_BOUND" : "FACE_BOUND") << "('',#" << el << ",.T.);\n";
-            bnd_ids.push_back(bnd);
+            const auto ec = alloc();
+            s << "#" << ec << "=EDGE_CURVE('',#" << vp_ids[e.v0].second << ",#" << vp_ids[e.v1].second << ",#" << cid << ",.T.);\n";
+            ec_ids.push_back(ec);
         }
 
-        std::size_t sid = 0;
-        const char* sense = ".T.";
-        if (const auto* pl = std::get_if<Plane3D>(&f.surface)) {
-            auto [u, _v] = orthonormal_basis(pl->normal);
-            const auto op = alloc(); s << "#" << op << "=CARTESIAN_POINT('',(" << pl->origin.x << "," << pl->origin.y << "," << pl->origin.z << "));\n";
-            const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << pl->normal.x << "," << pl->normal.y << "," << pl->normal.z << "));\n";
-            const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << u.x << "," << u.y << "," << u.z << "));\n";
-            const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << op << ",#" << zd << ",#" << xd << ");\n";
-            sid = alloc(); s << "#" << sid << "=PLANE('',#" << ax << ");\n";
-        } else if (const auto* cyl = std::get_if<Cylinder3D>(&f.surface)) {
-            const auto op = alloc(); s << "#" << op << "=CARTESIAN_POINT('',(" << cyl->origin.x << "," << cyl->origin.y << "," << cyl->origin.z << "));\n";
-            const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << cyl->axis.x << "," << cyl->axis.y << "," << cyl->axis.z << "));\n";
-            const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << cyl->ref_x.x << "," << cyl->ref_x.y << "," << cyl->ref_x.z << "));\n";
-            const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << op << ",#" << zd << ",#" << xd << ");\n";
-            sid = alloc(); s << "#" << sid << "=CYLINDRICAL_SURFACE('',#" << ax << "," << cyl->radius << ");\n";
-            sense = cyl->inward ? ".F." : ".T.";
-        } else if (const auto* cone = std::get_if<Cone3D>(&f.surface)) {
-            // ISO-10303-42 strictly requires CONICAL_SURFACE semi_angle > 0, with
-            // AXIS2_PLACEMENT_3D Z pointing in the direction of INCREASING radius.
-            const bool narrowing = (cone->r_top < cone->r_bottom);
-            const Vec3 c_orig = narrowing ? (cone->origin + cone->axis * cone->height) : cone->origin;
-            const Vec3 c_axis = narrowing ? -cone->axis : cone->axis;
-            const double c_r0 = narrowing ? cone->r_top : cone->r_bottom;
-            const double semi = std::atan2(std::abs(cone->r_top - cone->r_bottom), cone->height);
-            const auto op = alloc(); s << "#" << op << "=CARTESIAN_POINT('',(" << c_orig.x << "," << c_orig.y << "," << c_orig.z << "));\n";
-            const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << c_axis.x << "," << c_axis.y << "," << c_axis.z << "));\n";
-            const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << cone->ref_x.x << "," << cone->ref_x.y << "," << cone->ref_x.z << "));\n";
-            const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << op << ",#" << zd << ",#" << xd << ");\n";
-            sid = alloc(); s << "#" << sid << "=CONICAL_SURFACE('',#" << ax << "," << c_r0 << "," << semi << ");\n";
-            sense = cone->inward ? ".F." : ".T.";
+        // Faces (PLANE, CYLINDRICAL_SURFACE, CONICAL_SURFACE)
+        std::vector<std::size_t> af_ids;
+        for (const auto& f : solid.faces) {
+            std::vector<std::size_t> bnd_ids;
+            for (std::size_t li : f.loops) {
+                const auto& lp = solid.loops[li];
+                std::vector<std::size_t> oe_ids;
+                for (std::size_t hi : lp.half_edges) {
+                    const auto& he = solid.half_edges[hi];
+                    const auto oe = alloc();
+                    s << "#" << oe << "=ORIENTED_EDGE('',*,*,#" << ec_ids[he.edge] << "," << (he.forward ? ".T." : ".F.") << ");\n";
+                    oe_ids.push_back(oe);
+                }
+                const auto el = alloc();
+                s << "#" << el << "=EDGE_LOOP('',(";
+                for (std::size_t i = 0; i < oe_ids.size(); ++i) s << (i ? "," : "") << "#" << oe_ids[i];
+                s << "));\n";
+                const auto bnd = alloc();
+                s << "#" << bnd << "=" << (lp.is_outer ? "FACE_OUTER_BOUND" : "FACE_BOUND") << "('',#" << el << ",.T.);\n";
+                bnd_ids.push_back(bnd);
+            }
+
+            std::size_t sid = 0;
+            const char* sense = ".T.";
+            if (const auto* pl = std::get_if<Plane3D>(&f.surface)) {
+                auto [u, _v] = orthonormal_basis(pl->normal);
+                const auto op = alloc(); s << "#" << op << "=CARTESIAN_POINT('',(" << pl->origin.x << "," << pl->origin.y << "," << pl->origin.z << "));\n";
+                const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << pl->normal.x << "," << pl->normal.y << "," << pl->normal.z << "));\n";
+                const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << u.x << "," << u.y << "," << u.z << "));\n";
+                const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << op << ",#" << zd << ",#" << xd << ");\n";
+                sid = alloc(); s << "#" << sid << "=PLANE('',#" << ax << ");\n";
+            } else if (const auto* cyl = std::get_if<Cylinder3D>(&f.surface)) {
+                const auto op = alloc(); s << "#" << op << "=CARTESIAN_POINT('',(" << cyl->origin.x << "," << cyl->origin.y << "," << cyl->origin.z << "));\n";
+                const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << cyl->axis.x << "," << cyl->axis.y << "," << cyl->axis.z << "));\n";
+                const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << cyl->ref_x.x << "," << cyl->ref_x.y << "," << cyl->ref_x.z << "));\n";
+                const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << op << ",#" << zd << ",#" << xd << ");\n";
+                sid = alloc(); s << "#" << sid << "=CYLINDRICAL_SURFACE('',#" << ax << "," << cyl->radius << ");\n";
+                sense = cyl->inward ? ".F." : ".T.";
+            } else if (const auto* cone = std::get_if<Cone3D>(&f.surface)) {
+                const bool narrowing = (cone->r_top < cone->r_bottom);
+                const Vec3 c_orig = narrowing ? (cone->origin + cone->axis * cone->height) : cone->origin;
+                const Vec3 c_axis = narrowing ? -cone->axis : cone->axis;
+                const double c_r0 = narrowing ? cone->r_top : cone->r_bottom;
+                const double semi = std::atan2(std::abs(cone->r_top - cone->r_bottom), cone->height);
+                const auto op = alloc(); s << "#" << op << "=CARTESIAN_POINT('',(" << c_orig.x << "," << c_orig.y << "," << c_orig.z << "));\n";
+                const auto zd = alloc(); s << "#" << zd << "=DIRECTION('',(" << c_axis.x << "," << c_axis.y << "," << c_axis.z << "));\n";
+                const auto xd = alloc(); s << "#" << xd << "=DIRECTION('',(" << cone->ref_x.x << "," << cone->ref_x.y << "," << cone->ref_x.z << "));\n";
+                const auto ax = alloc(); s << "#" << ax << "=AXIS2_PLACEMENT_3D('',#" << op << ",#" << zd << ",#" << xd << ");\n";
+                sid = alloc(); s << "#" << sid << "=CONICAL_SURFACE('',#" << ax << "," << c_r0 << "," << semi << ");\n";
+                sense = cone->inward ? ".F." : ".T.";
+            }
+            const auto af = alloc();
+            s << "#" << af << "=ADVANCED_FACE('',(";
+            for (std::size_t i = 0; i < bnd_ids.size(); ++i) s << (i ? "," : "") << "#" << bnd_ids[i];
+            s << "),#" << sid << "," << sense << ");\n";
+            af_ids.push_back(af);
         }
-        const auto af = alloc();
-        s << "#" << af << "=ADVANCED_FACE('',(";
-        for (std::size_t i = 0; i < bnd_ids.size(); ++i) s << (i ? "," : "") << "#" << bnd_ids[i];
-        s << "),#" << sid << "," << sense << ");\n";
-        af_ids.push_back(af);
+
+        const auto shell = alloc();
+        s << "#" << shell << "=CLOSED_SHELL('',(";
+        for (std::size_t i = 0; i < af_ids.size(); ++i) s << (i ? "," : "") << "#" << af_ids[i];
+        s << "));\n";
+        const auto brep = alloc();
+        s << "#" << brep << "=MANIFOLD_SOLID_BREP('" << solid_label << "',#" << shell << ");\n";
+        rep_items.push_back(brep);
     }
 
-    const auto shell = alloc();
-    s << "#" << shell << "=CLOSED_SHELL('',(";
-    for (std::size_t i = 0; i < af_ids.size(); ++i) s << (i ? "," : "") << "#" << af_ids[i];
-    s << "));\n";
-    const auto brep = alloc();
-    s << "#" << brep << "=MANIFOLD_SOLID_BREP('" << part_name << "',#" << shell << ");\n";
     const auto rep = alloc();
-    s << "#" << rep << "=ADVANCED_BREP_SHAPE_REPRESENTATION('" << part_name << "',(#" << brep << "),#" << geom_ctx << ");\n";
+    s << "#" << rep << "=ADVANCED_BREP_SHAPE_REPRESENTATION('" << part_name << "',(";
+    for (std::size_t i = 0; i < rep_items.size(); ++i) s << (i ? "," : "") << "#" << rep_items[i];
+    s << "),#" << geom_ctx << ");\n";
     const auto sdr = alloc();
     s << "#" << sdr << "=SHAPE_DEFINITION_REPRESENTATION(#" << pds << ",#" << rep << ");\n";
     s << "ENDSEC;\nEND-ISO-10303-21;\n";
     return s.str();
+}
+
+inline std::string export_step_ap242_full(const Solid& solid, const std::string& part_name) {
+    return export_step_ap242_multi({{part_name, solid}}, part_name);
 }
 
 // ---------------------------------------------------------------------------

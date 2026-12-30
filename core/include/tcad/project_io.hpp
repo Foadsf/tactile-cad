@@ -240,6 +240,7 @@ struct ProjectDocument {
 
 struct ProjectBuildResult {
     Solid solid;
+    std::vector<std::pair<std::string, Solid>> extra_solids;
     TessellatedBody mesh;
     ManifoldReport manifold;
     double mesh_volume_mm3{0.0};
@@ -546,10 +547,24 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
         if (op->type == FeatureType::Loft) {
             const double rb = std::max(2.0, op->radius);
             const double rt = std::max(0.8, rb * std::clamp(op->top_scale, 0.15, 2.0));
-            detail::append_frustum_mesh(res.mesh, op->wp_origin, rb, rt, std::max(1.0, op->height_or_depth), f_pick, e_pick);
+            const double hh = std::max(1.0, op->height_or_depth);
+            detail::append_frustum_mesh(res.mesh, op->wp_origin, rb, rt, hh, f_pick, e_pick);
+            try {
+                const Workplane3D lwp = Workplane3D::from_origin_normal(op->wp_origin, {0.0, 0.0, 1.0});
+                const std::vector<Vec2> prof = {{0.2, 0.0}, {rb, 0.0}, {rt, hh}, {0.2, hh}};
+                res.extra_solids.emplace_back(op->name.empty() ? "Loft" : op->name,
+                                              revolve_profile_on_workplane(500u + op->id, lwp, prof, chord_tol_mm));
+            } catch (...) {}
         } else if (op->type == FeatureType::PrimitiveBoolean && op->prim_kind == "Cone") {
             const double rb = std::max(1.5, op->radius);
-            detail::append_frustum_mesh(res.mesh, op->wp_origin, rb, 0.35, std::max(1.0, op->height_or_depth), f_pick, e_pick);
+            const double hh = std::max(1.0, op->height_or_depth);
+            detail::append_frustum_mesh(res.mesh, op->wp_origin, rb, 0.35, hh, f_pick, e_pick);
+            try {
+                const Workplane3D cwp = Workplane3D::from_origin_normal(op->wp_origin, {0.0, 0.0, 1.0});
+                const std::vector<Vec2> prof = {{0.2, 0.0}, {rb, 0.0}, {0.35, hh}, {0.2, hh}};
+                res.extra_solids.emplace_back(op->name.empty() ? "Cone" : op->name,
+                                              revolve_profile_on_workplane(500u + op->id, cwp, prof, chord_tol_mm));
+            } catch (...) {}
         } else if (op->type == FeatureType::Sweep) {
             std::vector<Vec3> path = op->sweep_path_pts;
             if (path.size() < 2) {
@@ -563,7 +578,7 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
         }
     }
 
-    // Evaluate Multi-Body Assembly instances + AssemblyMate offsets directly in core C++20!
+    // Evaluate Multi-Body Assembly instances + AssemblyMate offsets directly in core C++20 (mesh + analytic STEP B-Rep!)
     for (const auto& b : doc.bodies) {
         Vec3 pos = b.position;
         for (const auto& m : doc.mates) {
@@ -578,12 +593,29 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
         }
         const std::uint32_t f_pick = (4u << 28) | (1000u + b.id);
         const std::uint32_t e_pick = (2u << 28) | (1000u + b.id);
+        const std::string bname = b.name.empty() ? ("Body_" + std::to_string(b.id)) : b.name;
         if (b.prim_kind == "Cylinder") {
-            detail::append_frustum_mesh(res.mesh, pos, b.size_or_r_h.x, b.size_or_r_h.x, b.size_or_r_h.z, f_pick, e_pick);
+            const double r = std::max(0.5, b.size_or_r_h.x), h = std::max(0.5, b.size_or_r_h.z);
+            detail::append_frustum_mesh(res.mesh, pos, r, r, h, f_pick, e_pick);
+            try {
+                const Workplane3D bwp = Workplane3D::from_origin_normal(pos, {0.0, 0.0, 1.0});
+                res.extra_solids.emplace_back(bname, extrude_profile_on_workplane(1000u + b.id, bwp, make_circle_profile_2d({0.0, 0.0}, r), {}, h));
+            } catch (...) {}
         } else if (b.prim_kind == "Cone") {
-            detail::append_frustum_mesh(res.mesh, pos, b.size_or_r_h.x, b.size_or_r_h.y, b.size_or_r_h.z, f_pick, e_pick);
+            const double rb = std::max(0.5, b.size_or_r_h.x), rt = std::max(0.25, b.size_or_r_h.y), h = std::max(0.5, b.size_or_r_h.z);
+            detail::append_frustum_mesh(res.mesh, pos, rb, rt, h, f_pick, e_pick);
+            try {
+                const Workplane3D bwp = Workplane3D::from_origin_normal(pos, {0.0, 0.0, 1.0});
+                const std::vector<Vec2> prof = {{0.2, 0.0}, {rb, 0.0}, {rt, h}, {0.2, h}};
+                res.extra_solids.emplace_back(bname, revolve_profile_on_workplane(1000u + b.id, bwp, prof, chord_tol_mm));
+            } catch (...) {}
         } else {
+            const double sx = std::max(0.5, b.size_or_r_h.x), sy = std::max(0.5, b.size_or_r_h.y), sz = std::max(0.5, b.size_or_r_h.z);
             detail::append_box_mesh(res.mesh, pos, b.size_or_r_h, f_pick, e_pick);
+            try {
+                const Workplane3D bwp = Workplane3D::from_origin_normal(pos, {0.0, 0.0, 1.0});
+                res.extra_solids.emplace_back(bname, extrude_profile_on_workplane(1000u + b.id, bwp, make_rect_profile_2d(0.0, 0.0, sx, sy, 0.0), {}, sz));
+            } catch (...) {}
         }
     }
 
@@ -592,6 +624,16 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
     res.active_feature_count = active_cnt;
     res.solid = std::move(solid);
     return res;
+}
+
+/// Exports the primary solid plus all analytic extra_solids (Loft, Cone, Multi-Body instances)
+/// as a single ISO 10303-42 AP242 multi-MANIFOLD_SOLID_BREP STEP file.
+inline std::string export_project_step_ap242(const ProjectBuildResult& built, const std::string& part_name) {
+    std::vector<std::pair<std::string, Solid>> all;
+    all.reserve(1 + built.extra_solids.size());
+    all.emplace_back(part_name, built.solid);
+    for (const auto& es : built.extra_solids) all.push_back(es);
+    return export_step_ap242_multi(all, part_name);
 }
 
 inline std::string feature_type_to_str(FeatureType t) {

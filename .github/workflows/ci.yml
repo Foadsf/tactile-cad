@@ -55,12 +55,16 @@ jobs:
       - name: Install Mesa lavapipe (headless software Vulkan) for wgpu pixel-parity CI
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1
-      - name: Run Rust workspace unit tests + headless wgpu lavapipe render-parity test
+          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-tools
+      - name: Run Rust workspace unit tests + mandatory headless wgpu lavapipe render-parity test
         run: |
+          set -euo pipefail
+          ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n1)"
+          echo "Using Vulkan Software ICD: $ICD"
+          VK_DRIVER_FILES="$ICD" VK_ICD_FILENAMES="$ICD" vulkaninfo --summary || true
           cd rust
           cargo test --workspace
-          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+          TCAD_REQUIRE_GPU_PARITY=1 VK_DRIVER_FILES="$ICD" VK_ICD_FILENAMES="$ICD" \
             cargo test --manifest-path crates/cad-render/Cargo.toml -- --nocapture
 
   wasm-and-pwa-playwright:

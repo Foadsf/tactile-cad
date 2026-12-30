@@ -52,6 +52,7 @@ pub struct HudCapsule {
     pub fill_col: [f32; 4],
     pub bdr_col: [f32; 4],
     pub radius: f32,
+    pub icon_id: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -567,6 +568,7 @@ impl CadRenderer {
                             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 2 },
                             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 3 },
                             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 48, shader_location: 4 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 52, shader_location: 5 },
                         ],
                     },
                 ],
@@ -693,23 +695,24 @@ impl CadRenderer {
         let glass = [0.97, 0.98, 0.99, 0.86];
         let bdr = [0.071, 0.227, 0.388, 0.22];
         let mut out = vec![
-            // Top-left identity pill
-            HudCapsule { rect_px: [16.0, 14.0, 224.0, 40.0], fill_col: glass, bdr_col: bdr, radius: 18.0 },
-            // Active status dot inside identity pill
-            HudCapsule { rect_px: [28.0, 26.0, 16.0, 16.0], fill_col: accent, bdr_col: [1.0, 1.0, 1.0, 0.5], radius: 8.0 },
+            // Top-left identity pill (clickable Reset ISO View)
+            HudCapsule { rect_px: [16.0, 14.0, 56.0, 42.0], fill_col: glass, bdr_col: bdr, radius: 18.0, icon_id: 7 },
+            // Active status dot badge next to identity cube
+            HudCapsule { rect_px: [78.0, 27.0, 16.0, 16.0], fill_col: accent, bdr_col: [1.0, 1.0, 1.0, 0.5], radius: 8.0, icon_id: 0 },
         ];
         // Bottom-center Selection-Signature floating context pill bar
         let bar_w = if selected { 280.0_f32 } else { 228.0_f32 }.min(w - 32.0);
         let bar_x = (w - bar_w) * 0.5;
         let bar_y = (h - 62.0).max(70.0);
-        out.push(HudCapsule { rect_px: [bar_x, bar_y, bar_w, 46.0], fill_col: glass, bdr_col: bdr, radius: 22.0 });
-        let n_btns = if selected { 5 } else { 4 };
+        out.push(HudCapsule { rect_px: [bar_x, bar_y, bar_w, 46.0], fill_col: glass, bdr_col: bdr, radius: 22.0, icon_id: 0 });
+        let icons: &[u32] = if selected { &[1, 2, 3, 4, 6] } else { &[1, 3, 4, 5] };
+        let n_btns = icons.len();
         let gap = 8.0;
         let bw = (bar_w - 16.0 - gap * (n_btns as f32 - 1.0)) / (n_btns as f32);
-        for i in 0..n_btns {
+        for (i, &icon_id) in icons.iter().enumerate() {
             let bx = bar_x + 8.0 + i as f32 * (bw + gap);
-            let fill = if i == 0 { accent } else { [0.89, 0.92, 0.96, 0.90] };
-            out.push(HudCapsule { rect_px: [bx, bar_y + 7.0, bw, 32.0], fill_col: fill, bdr_col: bdr, radius: 14.0 });
+            let fill = if i == 0 { accent } else { [0.89, 0.92, 0.96, 0.92] };
+            out.push(HudCapsule { rect_px: [bx, bar_y + 7.0, bw, 32.0], fill_col: fill, bdr_col: bdr, radius: 14.0, icon_id });
         }
         out
     }
@@ -1125,8 +1128,9 @@ mod tests {
         use cad_brep::{fillet_polygon_corners, AnalyticRustKernel, GeometryKernel, ThroughHoleSpec};
         use cad_math::Vec2;
 
+        let require_parity = std::env::var("TCAD_REQUIRE_GPU_PARITY").map(|v| v == "1").unwrap_or(false);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
+            backends: if require_parity { wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL } else { wgpu::Backends::all() },
             ..Default::default()
         });
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -1142,6 +1146,7 @@ mod tests {
             }))
         });
         let Some(adapter) = adapter else {
+            assert!(!require_parity, "TCAD_REQUIRE_GPU_PARITY=1 set, but no hardware or Mesa lavapipe/WARP wgpu adapter was found!");
             eprintln!("[SKIP] No hardware or software wgpu adapter available");
             return;
         };

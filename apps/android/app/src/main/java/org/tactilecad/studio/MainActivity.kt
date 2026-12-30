@@ -159,6 +159,33 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun solveHudLayout(
+            w: Double, h: Double, dpi: Double,
+            modality: Int, handedness: Int, fsmState: Int, detent: Int,
+            hasHinge: Int, hx: Double, hy: Double, hw: Double, hh: Double,
+            hasTouch: Int, tx: Double, ty: Double
+        ): String {
+            return try {
+                CadNativeBridge.nativeSolveHudLayout(
+                    w, h, dpi, modality, handedness, fsmState, detent,
+                    hasHinge, hx, hy, hw, hh, hasTouch, tx, ty
+                )
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun exportArtifactBase64(tcadJson: String, fmt: String, tol: Double): String {
+            return try {
+                val bytes = CadNativeBridge.nativeExportArtifact(tcadJson, fmt, tol)
+                if (bytes.isEmpty()) "" else Base64.encodeToString(bytes, Base64.NO_WRAP)
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
         fun getFoldHingeJson(): String = foldHingeJson.get()
 
         @JavascriptInterface

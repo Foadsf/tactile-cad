@@ -437,7 +437,7 @@ size_t tcad_export_project_artifact(
         const std::string f(fmt);
         std::vector<uint8_t> bytes;
         if (f == "step") {
-            const std::string s = tcad::export_step_ap242_full(built.solid, doc.name);
+            const std::string s = tcad::export_project_step_ap242(built, doc.name);
             bytes.assign(s.begin(), s.end());
         } else if (f == "dxf") {
             const std::string s = tcad::export_dxf_2d(built.mesh, doc.name);
@@ -450,7 +450,7 @@ size_t tcad_export_project_artifact(
         } else if (f == "stl") {
             bytes = tcad::export_stl_binary(built.mesh, "TactileCAD " + doc.name);
         } else if (f == "tcad-zip") {
-            const std::string step = tcad::export_step_ap242_full(built.solid, doc.name);
+            const std::string step = tcad::export_project_step_ap242(built, doc.name);
             bytes = tcad::export_tcad_zip_bytes(doc, step, "");
         } else {
             return 0;

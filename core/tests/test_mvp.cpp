@@ -273,8 +273,21 @@ static void test_tcad_zip_container_and_wave3_schema() {
     REQUIRE(hlr_svg.find("id=\"hidden-edges\"") != std::string::npos);
     REQUIRE(hlr_svg.find("stroke-dasharray=\"2.0 1.4\"") != std::string::npos);
 
-    std::cout << "[PASS] Cached ZIP .tcad Container (" << zip_bytes.size() << " B) + Wave 6 Core Parity (Loft+Sweep+Mirror+MultiBody vol="
-              << full_res.mesh_volume_mm3 << " mm^3, HLR SVG=" << hlr_svg.size() << " B)\n";
+    // Wave 7 ISO 10303-42 Multi-Body MANIFOLD_SOLID_BREP STEP AP242 + B_SPLINE_CURVE_WITH_KNOTS
+    const std::string multi_step = export_project_step_ap242(full_res, "Wave7MultiBody");
+    REQUIRE(validate_step_ap242(multi_step).valid);
+    std::size_t msb_count = 0, pos = 0;
+    while ((pos = multi_step.find("MANIFOLD_SOLID_BREP(", pos)) != std::string::npos) { ++msb_count; pos += 20; }
+    REQUIRE(msb_count >= 3); // Primary solid + Loft solid + Mated Box solid
+    std::size_t bs_id = 100;
+    const std::string bs_step = emit_step_bspline_curve_with_knots("SketchSpline", 3, {{0,0,0},{10,8,0},{25,12,0},{40,2,0},{50,10,0}}, bs_id);
+    REQUIRE(bs_step.find("B_SPLINE_CURVE_WITH_KNOTS('SketchSpline',3,") != std::string::npos);
+    REQUIRE(validate_step_bspline_knots(3, 5, {4, 1, 4}, {0.0, 0.5, 1.0}));
+    REQUIRE(!validate_step_bspline_knots(3, 5, {4, 1, 4}, {0.0, 0.6, 0.5})); // rejects non-increasing knots
+
+    std::cout << "[PASS] Cached ZIP .tcad (" << zip_bytes.size() << " B) + Wave 6/7 Core Parity (vol="
+              << full_res.mesh_volume_mm3 << " mm^3, HLR SVG=" << hlr_svg.size()
+              << " B, Multi-Body STEP solids=" << msb_count << ", B-Spline ISO 10303-42 OK)\n";
 }
 
 int main() {
