@@ -1,18 +1,17 @@
 #pragma once
+#include <TopoDS_Shape.hxx>
 #include <cstdint>
 #include <memory>
-#include <string>
-#include <vector>
+#include <utility>
 #include "rust/cxx.h"
 
-struct OcctMeshOut {
-    std::vector<float> positions;
-    std::vector<float> normals;
-    std::vector<uint32_t> face_ids;
-    std::vector<uint32_t> indices;
-};
+struct OcctMeshOut;
 
-class OcctPartHandle;
+class OcctPartHandle {
+public:
+    TopoDS_Shape shape;
+    explicit OcctPartHandle(TopoDS_Shape s) : shape(std::move(s)) {}
+};
 
 std::unique_ptr<OcctPartHandle> make_prism_with_holes(
     rust::Slice<const double> poly_xy,

@@ -1,4 +1,4 @@
-#include "occt_bridge.hpp"
+#include "cad-kernel-occt/src/lib.rs.h"
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -18,13 +18,10 @@
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec.hxx>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
-
-class OcctPartHandle {
-public:
-    TopoDS_Shape shape;
-    explicit OcctPartHandle(TopoDS_Shape s) : shape(std::move(s)) {}
-};
+#include <utility>
 
 std::unique_ptr<OcctPartHandle> make_prism_with_holes(
     rust::Slice<const double> poly_xy,
@@ -102,7 +99,14 @@ OcctMeshOut tessellate_part(const OcctPartHandle& handle, double deflection_mm) 
 rust::String export_part_step_ap242(const OcctPartHandle& handle, rust::Str /*part_name*/) {
     STEPControl_Writer writer;
     writer.Transfer(handle.shape, STEPControl_AsIs);
+    const auto tmp = std::filesystem::temp_directory_path() / "tcad_occt_cxx_export.step";
+    const std::string tmp_s = tmp.string();
+    writer.Write(tmp_s.c_str());
+    std::ifstream ifs(tmp_s, std::ios::binary);
     std::ostringstream oss;
-    writer.WriteStream(oss);
+    oss << ifs.rdbuf();
+    ifs.close();
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
     return rust::String(oss.str());
 }
