@@ -69,8 +69,11 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
             "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.2.12479018" >/dev/null
+          set -o pipefail
           echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Generate release signing keystore (FLOSS self-signed for universal sideload)
@@ -165,8 +168,11 @@ jobs:
           set -euo pipefail
           VER="${{ needs.meta.outputs.version }}"
           python3 packaging/macos/build_macos.py --version "$VER" --out dist/macos --wasm build/tcad_wasm.wasm --dmg
-          llvm-otool -L "dist/macos/TactileCAD-v${VER}-macos-universal"
-          llvm-otool -L "dist/macos/tcad-cli-v${VER}-macos-universal"
+          OTOOL="$(command -v llvm-otool || command -v llvm-otool-18 || true)"
+          if [ -n "$OTOOL" ]; then
+            "$OTOOL" -L "dist/macos/TactileCAD-v${VER}-macos-universal"
+            "$OTOOL" -L "dist/macos/tcad-cli-v${VER}-macos-universal"
+          fi
           ls -lh dist/macos/
 
       - uses: actions/upload-artifact@v4
@@ -227,8 +233,8 @@ jobs:
             apps/native-qt/src/main.cpp build/libtactile_cad.a build/occt_bridge.o \
             $QT_LIBS $OCCT_LIBS -lGLEW -lGL -lpthread -o build/tcad-studio
 
-          (cd rust && cargo build --release --bin tactile-cad-desktop)
-          cp rust/target/release/tactile-cad-desktop "dist/linux/tactile-cad-desktop-v${VER}-linux-x86_64"
+          cargo build --release --manifest-path rust/shells/desktop-winit/Cargo.toml
+          cp rust/shells/desktop-winit/target/release/tactile-cad-desktop "dist/linux/tactile-cad-desktop-v${VER}-linux-x86_64"
 
       - name: Assemble self-contained Linux x86_64 AppImage & portable tarball
         run: |
@@ -385,10 +391,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $VER = "${{ needs.meta.outputs.version }}"
-          Push-Location rust
-          cargo build --release --bin tactile-cad-desktop
-          Pop-Location
-          Copy-Item "rust\target\release\tactile-cad-desktop.exe" "dist\windows\tactile-cad-desktop-v${VER}-windows-x86_64.exe" -Force
+          cargo build --release --manifest-path rust\shells\desktop-winit\Cargo.toml
+          Copy-Item "rust\shells\desktop-winit\target\release\tactile-cad-desktop.exe" "dist\windows\tactile-cad-desktop-v${VER}-windows-x86_64.exe" -Force
 
           $stage = "build\TactileCAD-v${VER}-windows-x86_64"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
