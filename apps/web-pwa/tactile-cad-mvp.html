@@ -145,13 +145,161 @@
 
   #toast {
     position: fixed; left: 50%; top: 64px; transform: translateX(-50%);
-    z-index: 30; padding: 7px 14px; border-radius: 999px;
+    z-index: 40; padding: 7px 14px; border-radius: 999px;
     background: var(--ink); color: var(--bg); font-size: 12px; font-weight: 600;
     opacity: 0; pointer-events: none; transition: opacity 180ms ease;
     max-width: 90vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   #toast.show { opacity: 0.94; }
   #file-input { display: none; }
+
+  /* Interactive 3D ViewCube */
+  #viewcube-wrap {
+    position: fixed; top: 64px; right: 14px; z-index: 12;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    transition: opacity 140ms ease;
+  }
+  #viewcube-wrap.left-side { right: auto; left: 14px; }
+  #viewcube-canvas {
+    width: 82px; height: 82px; cursor: grab; border-radius: 14px;
+    background: var(--glass); border: 1px solid var(--glass-border);
+    box-shadow: var(--shadow); touch-action: none;
+  }
+  #viewcube-canvas:active { cursor: grabbing; }
+  #btn-iso-snap {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.05em;
+    padding: 2px 10px; min-height: 22px; min-width: 44px; border-radius: 999px;
+  }
+
+  /* Bimanual Thumb Modifier Pill */
+  #thumb-mod {
+    position: fixed; left: 14px; bottom: 82px; z-index: 12;
+    display: flex; flex-direction: column; gap: 4px; align-items: center;
+    padding: 6px 9px; border-radius: 14px; cursor: pointer;
+    font-size: 11px; font-weight: 700; min-width: 68px; min-height: 44px;
+    justify-content: center;
+  }
+  #thumb-mod.right-side { left: auto; right: 14px; }
+  #thumb-mod.fine { background: var(--accent-hi); color: #fff; border-color: transparent; }
+
+  /* Contextual Radial / Pie Marking Menu */
+  #radial-menu {
+    position: fixed; z-index: 22; pointer-events: none;
+    width: 210px; height: 210px; transform: translate(-50%, -50%) scale(0.85);
+    opacity: 0; transition: transform 150ms cubic-bezier(0.2, 0.9, 0.25, 1.15), opacity 130ms ease;
+  }
+  #radial-menu.open { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  #radial-menu .rad-ring {
+    position: absolute; inset: 24px; border-radius: 50%;
+    border: 2px dashed rgba(12, 122, 107, 0.35);
+    background: radial-gradient(circle, rgba(12, 122, 107, 0.08), transparent 70%);
+  }
+  #radial-menu .rad-btn {
+    position: absolute; left: 50%; top: 50%;
+    pointer-events: auto;
+    min-width: 66px; min-height: 36px; padding: 0 9px;
+    border-radius: 999px; border: 1px solid var(--glass-border);
+    background: var(--glass); color: var(--ink);
+    box-shadow: 0 6px 18px rgba(15, 32, 54, 0.16);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    font-size: 11px; font-weight: 700; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transform: translate(-50%, -50%);
+    transition: background 120ms ease, transform 120ms ease;
+  }
+  #radial-menu .rad-btn:hover { background: var(--accent); color: #fff; border-color: transparent; }
+  #radial-menu .rad-btn.primary { background: var(--accent-hi); color: #fff; border-color: transparent; }
+
+  /* First-Run Interactive Guided Coach Card */
+  #coach-card {
+    position: fixed; left: 50%; top: 64px; transform: translateX(-50%);
+    z-index: 25; width: min(410px, calc(100vw - 24px));
+    padding: 10px 14px; display: flex; align-items: center; gap: 12px;
+  }
+  .coach-anim {
+    width: 64px; height: 64px; flex-shrink: 0; border-radius: 12px;
+    background: rgba(18, 58, 99, 0.08); border: 1px solid var(--glass-border);
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .coach-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .coach-step { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent-hi); }
+  .coach-title { font-size: 13px; font-weight: 700; color: var(--ink); }
+  .coach-desc { font-size: 11.5px; color: var(--muted); line-height: 1.3; }
+  .coach-actions { display: flex; align-items: center; gap: 5px; margin-top: 4px; }
+  .coach-dots { display: flex; gap: 4px; margin-right: auto; }
+  .coach-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(127, 150, 175, 0.35); }
+  .coach-dot.active { background: var(--accent-hi); width: 16px; border-radius: 99px; }
+  .coach-dot.done { background: var(--accent); }
+
+  /* Live FSM Contextual Hint Pill */
+  #hint-pill {
+    position: fixed; left: 50%; bottom: 68px; transform: translateX(-50%);
+    z-index: 11; padding: 5px 12px; border-radius: 999px;
+    display: flex; align-items: center; gap: 8px;
+    font-size: 11.5px; font-weight: 600; color: var(--muted);
+    max-width: calc(100vw - 24px); white-space: nowrap; overflow: hidden;
+  }
+  #hint-text { overflow: hidden; text-overflow: ellipsis; }
+  #hint-close {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 13px; font-weight: 700; cursor: pointer; padding: 0 3px;
+  }
+
+  /* Gesture Echo Badge */
+  #gesture-echo {
+    position: fixed; left: 50%; top: 46%; transform: translate(-50%, -50%) scale(0.9);
+    z-index: 35; padding: 10px 18px; border-radius: 16px;
+    background: rgba(17, 28, 41, 0.84); color: #fff;
+    font-size: 15px; font-weight: 700; pointer-events: none;
+    opacity: 0; transition: opacity 160ms ease, transform 160ms ease;
+    backdrop-filter: blur(10px);
+  }
+  #gesture-echo.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+
+  /* Animated Gesture Cheat-Sheet Modal */
+  #gesture-sheet {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    z-index: 36; width: min(640px, calc(100vw - 24px)); max-height: calc(100vh - 80px);
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .gesture-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 8px; overflow-y: auto;
+  }
+  .g-tile {
+    padding: 10px; border-radius: 12px;
+    background: rgba(127, 150, 175, 0.10); border: 1px solid var(--glass-border);
+    display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px;
+  }
+  .g-tile b { font-size: 12px; color: var(--ink); }
+  .g-tile span { font-size: 11px; color: var(--muted); line-height: 1.25; }
+
+  #zen-restore {
+    position: fixed; right: 14px; top: 14px; z-index: 38;
+    padding: 6px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+  }
+
+  /* Pure CSS Keyframe Animations for Live Gesture Hints */
+  @keyframes animOrbit { 0%,100% { transform: translate(-12px, 0); } 50% { transform: translate(12px, -4px); } }
+  @keyframes animPinchA { 0%,100% { transform: translate(-6px, 5px); } 50% { transform: translate(-14px, 11px); } }
+  @keyframes animPinchB { 0%,100% { transform: translate(6px, -5px); } 50% { transform: translate(14px, -11px); } }
+  @keyframes animTapPulse { 0% { r: 5; opacity: 1; } 70% { r: 13; opacity: 0.15; } 100% { r: 5; opacity: 1; } }
+  @keyframes animPullArrow { 0%,100% { transform: translateY(6px); } 50% { transform: translateY(-7px); } }
+  @keyframes animSketchMorph { 0%,35% { opacity: 0.9; } 55%,100% { opacity: 0.15; } }
+  @keyframes animSnapCircle { 0%,35% { opacity: 0.1; transform: scale(0.85); } 55%,100% { opacity: 1; transform: scale(1); } }
+  .a-orbit { animation: animOrbit 1.8s ease-in-out infinite; }
+  .a-pinch-a { animation: animPinchA 1.8s ease-in-out infinite; }
+  .a-pinch-b { animation: animPinchB 1.8s ease-in-out infinite; }
+  .a-pull { animation: animPullArrow 1.5s ease-in-out infinite; }
+  .a-rough { animation: animSketchMorph 2.4s ease-in-out infinite; }
+  .a-snapped { animation: animSnapCircle 2.4s ease-in-out infinite; transform-origin: center; }
+
+  @media (max-width: 620px) {
+    #viewcube-canvas { width: 64px; height: 64px; }
+    #viewcube-wrap { top: 60px; right: 8px; }
+    #thumb-mod { bottom: 72px; left: 8px; min-width: 58px; font-size: 10px; }
+    #hint-pill { display: none; }
+  }
 </style>
 </head>
 <body data-theme="light">
@@ -173,9 +321,59 @@
     <button class="btn" id="btn-undo" title="Undo (2-finger tap)">Undo</button>
     <button class="btn" id="btn-redo" title="Redo (3-finger tap)">Redo</button>
     <button class="btn" id="btn-inspector" title="Feature History & Metrology">Tree</button>
+    <button class="btn" id="btn-hand" title="Mirror Left / Right Handed Ergonomics">RH</button>
+    <button class="btn" id="btn-guide" title="Animated Gesture Guide & Guided Tour">?</button>
     <button class="btn" id="btn-theme" title="Toggle Studio Light / Dark Slate">Theme</button>
   </div>
 </div>
+
+<div id="viewcube-wrap">
+  <canvas id="viewcube-canvas" width="164" height="164" title="Tap face to snap view or drag to orbit"></canvas>
+  <button class="btn" id="btn-iso-snap" title="Reset Isometric View">ISO</button>
+</div>
+
+<button id="thumb-mod" class="hud-panel" title="Bimanual Thumb Snap: tap to cycle 1.0 / 0.5 / 0.1 mm">
+  <span>SNAP</span>
+  <span id="thumb-mod-val">1.0 mm</span>
+</button>
+
+<div id="radial-menu" aria-label="Contextual Radial Menu">
+  <div class="rad-ring"></div>
+</div>
+
+<div id="coach-card" class="hud-panel hud-hidden" role="status">
+  <div class="coach-anim" id="coach-anim"></div>
+  <div class="coach-copy">
+    <div class="coach-step" id="coach-step">STEP 1 OF 4</div>
+    <div class="coach-title" id="coach-title">Orbit, Pan &amp; Pinch</div>
+    <div class="coach-desc" id="coach-desc">Drag 1 finger to orbit, or 2 fingers together to pan and pinch-zoom smoothly.</div>
+    <div class="coach-actions">
+      <div class="coach-dots" id="coach-dots"></div>
+      <button class="btn" id="btn-coach-skip" style="min-height:26px;padding:0 8px;">Skip</button>
+      <button class="btn teal" id="btn-coach-next" style="min-height:26px;padding:0 10px;">Next</button>
+    </div>
+  </div>
+</div>
+
+<div id="hint-pill" class="hud-panel">
+  <span id="hint-text">1-finger Orbit · 2-finger Pan &amp; Pinch · 2-finger Tap Undo · 3-finger Tap Redo · Hold for 2.5x Loupe · Double-tap Fit</span>
+  <button id="hint-close" title="Hide hint bar">x</button>
+</div>
+
+<div id="gesture-echo"></div>
+
+<div id="gesture-sheet" class="hud-panel hud-hidden">
+  <div class="insp-head">
+    <span>Multi-Finger Gestures &amp; Touch Guide</span>
+    <div style="display:flex;gap:6px;">
+      <button class="btn teal" id="btn-replay-tour" style="min-height:28px;padding:0 10px;">Replay Interactive Tour</button>
+      <button class="btn" id="btn-guide-close" style="min-height:28px;padding:0 10px;">Close</button>
+    </div>
+  </div>
+  <div class="gesture-grid" id="gesture-grid"></div>
+</div>
+
+<button id="zen-restore" class="hud-panel hud-hidden">Exit Zen Mode (or 4-finger tap)</button>
 
 <div id="context-bar" class="hud-panel"></div>
 <div id="dimension-pill" class="hud-panel hud-hidden" title="Tap to edit expression"></div>
@@ -288,7 +486,8 @@ function solveHudLayout(env, query) {
   };
 
   if (query.state !== CadState.DirectManipulate && query.state !== CadState.LoupePrecisionPick) {
-    const tbW = Math.min(work.w, Math.max(300, Math.min(work.w, 175 * pxMmX)));
+    const tbMaxMm = (work.h < 450) ? 165 : 202;
+    const tbW = Math.min(work.w, Math.max(300, Math.min(work.w, tbMaxMm * pxMmX)));
     const tbH = Math.max(btnH + 8, 10.5 * pxMmY);
     const tb = { x: work.x + 0.5 * (work.w - tbW), y: work.y, w: tbW, h: tbH };
     out.topBar = { visible: true, bounds: tb };
@@ -309,7 +508,7 @@ function solveHudLayout(env, query) {
       obstacles.push(cb);
       usedArea += rectArea(cb);
     } else {
-      const cw = Math.min(work.w, Math.max(count * (btnW + 30) + 28, 390));
+      const cw = Math.min(work.w, Math.max(count * (btnW + 38) + 32, 425));
       const ch = Math.max(btnH + 10, 11.0 * pxMmY);
       const cb = clampRect({ x: work.x + 0.5 * (work.w - cw), y: rectBottom(work) - ch, w: cw, h: ch }, work);
       out.contextBar = { visible: true, vertical: false, bounds: cb };
@@ -761,13 +960,13 @@ function makeProgram(vs, fs) {
 const pbrProg = makeProgram(`#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNorm;
-layout(location=2) in float aPickId;
+layout(location=2) in uint aPickId;
 uniform mat4 uViewProj;
-out vec3 vPos; out vec3 vNorm; out float vPick;
+out vec3 vPos; out vec3 vNorm; flat out uint vPick;
 void main() { vPos = aPos; vNorm = aNorm; vPick = aPickId; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `#version 300 es
 precision highp float;
-in vec3 vPos; in vec3 vNorm; in float vPick;
-uniform vec3 uEye; uniform float uSelectedPick; uniform float uDark;
+in vec3 vPos; in vec3 vNorm; flat in uint vPick;
+uniform vec3 uEye; uniform uint uSelectedPick; uniform float uDark;
 out vec4 fragColor;
 void main() {
   vec3 N = normalize(vNorm); vec3 V = normalize(uEye - vPos);
@@ -775,7 +974,7 @@ void main() {
   float d1 = max(dot(N, L1), 0.0), d2 = max(dot(N, L2), 0.0);
   float spec = pow(max(dot(N, normalize(L1 + V)), 0.0), 40.0) * 0.25;
   float hemi = 0.5 * N.z + 0.5, fres = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.14;
-  bool sel = (uSelectedPick > 0.5) && (abs(vPick - uSelectedPick) < 0.5);
+  bool sel = (uSelectedPick > 0u) && (vPick == uSelectedPick);
   vec3 base = sel ? vec3(0.08, 0.48, 0.42) : mix(vec3(0.84, 0.87, 0.90), vec3(0.70, 0.75, 0.81), uDark);
   vec3 amb = mix(vec3(0.20, 0.22, 0.26), vec3(0.38, 0.41, 0.45), hemi);
   vec3 c = base * (amb + d1 * 0.66 + d2 * 0.24) + vec3(spec + fres);
@@ -804,12 +1003,12 @@ void main() {
 }`);
 
 const pickProg = makeProgram(`#version 300 es
-layout(location=0) in vec3 aPos; layout(location=2) in float aPickId;
-uniform mat4 uViewProj; out float vPick;
+layout(location=0) in vec3 aPos; layout(location=2) in uint aPickId;
+uniform mat4 uViewProj; flat out uint vPick;
 void main() { vPick = aPickId; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `#version 300 es
-precision highp float; in float vPick; out vec4 fragColor;
+precision highp float; flat in uint vPick; out vec4 fragColor;
 void main() {
-  uint id = uint(vPick + 0.5);
+  uint id = vPick;
   fragColor = vec4(float(id & 255u)/255.0, float((id >> 8u) & 255u)/255.0, float((id >> 16u) & 255u)/255.0, float((id >> 24u) & 255u)/255.0);
 }`);
 
@@ -899,8 +1098,8 @@ function uploadMesh(mesh, fitCamera = false) {
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
   gl.bindBuffer(gl.ARRAY_BUFFER, normVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.normals), gl.DYNAMIC_DRAW);
   gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(1);
-  gl.bindBuffer(gl.ARRAY_BUFFER, pickVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.pick_ids || new Array(mesh.positions.length / 3).fill(1)), gl.DYNAMIC_DRAW);
-  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(2);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pickVbo); gl.bufferData(gl.ARRAY_BUFFER, new Uint32Array(mesh.pick_ids || new Array(mesh.positions.length / 3).fill(1)), gl.DYNAMIC_DRAW);
+  gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 0, 0); gl.enableVertexAttribArray(2);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(mesh.indices), gl.DYNAMIC_DRAW);
   indexCount = mesh.indices.length;
 
@@ -931,6 +1130,16 @@ const state = {
   inspectorDetent: 0,
   selectedPickId: 0,
   theme: "light",
+  handedness: 0, // 0 = Right-handed, 1 = Left-handed
+  snapStepMm: 1.0, // cycles 1.0 -> 0.5 -> 0.1
+  zenMode: false,
+  hintsDismissed: false,
+  coachStep: 0, // 0..3 active, -1 dismissed
+  coachDone: [false, false, false, false],
+  radialOpen: false,
+  radialPos: { x: 0, y: 0 },
+  ripples: [], // { x, y, t0, color }
+  cameraAnim: null, // { t0, dur, from, to }
   camera: { yaw: 0.72, pitch: 0.52, dist: 128, target: [40, 25, 9] },
   savedCamera: null,
   numpadExpr: "18.0",
@@ -941,9 +1150,61 @@ const state = {
   draggingGizmo: false,
   gizmoStartY: 0,
   gizmoStartH: 18,
+  lastSnapVal: 18,
   sketchRawStroke: [],
   sketchShape: null,
 };
+
+function fireHaptic(ms = 8) {
+  try { if (navigator.vibrate) navigator.vibrate(ms); } catch {}
+}
+
+function addTouchRipple(x, y, color = "#0c7a6b") {
+  state.ripples.push({ x, y, t0: performance.now(), color });
+  startOverlayAnimLoop();
+}
+
+function showGestureEcho(label) {
+  const el = document.getElementById("gesture-echo");
+  el.textContent = label;
+  el.classList.add("show");
+  clearTimeout(showGestureEcho._t);
+  showGestureEcho._t = setTimeout(() => el.classList.remove("show"), 900);
+}
+
+function animateCameraTo(targetCam, dur = 320) {
+  state.cameraAnim = {
+    t0: performance.now(),
+    dur,
+    from: { yaw: state.camera.yaw, pitch: state.camera.pitch, dist: state.camera.dist, target: [...state.camera.target] },
+    to: {
+      yaw: targetCam.yaw ?? state.camera.yaw,
+      pitch: targetCam.pitch ?? state.camera.pitch,
+      dist: targetCam.dist ?? state.camera.dist,
+      target: targetCam.target ? [...targetCam.target] : [...state.camera.target],
+    },
+  };
+  startOverlayAnimLoop();
+}
+
+function snapStandardView(name) {
+  const c = state.meshBounds ? [...state.meshBounds.center] : [...state.camera.target];
+  const d = state.meshBounds ? Math.max(75, state.meshBounds.radius * 2.55) : 128;
+  const views = {
+    TOP:   { yaw: -Math.PI * 0.5, pitch: 1.52, dist: d, target: c },
+    BOT:   { yaw: -Math.PI * 0.5, pitch: -1.52, dist: d, target: c },
+    FRONT: { yaw: -Math.PI * 0.5, pitch: 0.02, dist: d, target: c },
+    BACK:  { yaw:  Math.PI * 0.5, pitch: 0.02, dist: d, target: c },
+    RIGHT: { yaw:  0.0,           pitch: 0.02, dist: d, target: c },
+    LEFT:  { yaw:  Math.PI,       pitch: 0.02, dist: d, target: c },
+    ISO:   { yaw:  0.72,          pitch: 0.52, dist: d, target: c },
+  };
+  const v = views[name] || views.ISO;
+  animateCameraTo(v, 340);
+  fireHaptic(8);
+  showGestureEcho(`${name} View`);
+  completeCoachStep(0);
+}
 
 function showToast(msg) {
   const el = document.getElementById("toast");
@@ -1062,7 +1323,7 @@ function drawOverlay(vp, dpr) {
   ovCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
   state.gizmoHandlePx = null;
 
-  // 1. 3D Direct Manipulation Push/Pull Arrow Gizmo when entity selected
+  // 1. 3D Direct Manipulation Push/Pull Arrow Gizmo with breathing animated pull cue
   if ((state.fsmState === CadState.EntitySelected || state.fsmState === CadState.DirectManipulate) && state.doc.features[0]?.height_or_depth) {
     const h = state.doc.features[0].height_or_depth;
     const basePt = [state.camera.target[0], state.camera.target[1], h];
@@ -1071,14 +1332,38 @@ function drawOverlay(vp, dpr) {
     const b = project3D(tipPt, vp, window.innerWidth, window.innerHeight);
     if (a && b) {
       state.gizmoHandlePx = b;
+      const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.006);
+      if (!state.draggingGizmo) {
+        ovCtx.strokeStyle = `rgba(12, 122, 107, ${(0.18 + 0.35 * (1 - pulse)).toFixed(2)})`;
+        ovCtx.lineWidth = 2.5;
+        ovCtx.beginPath();
+        ovCtx.arc(b.x, b.y, 15 + 11 * pulse, 0, Math.PI * 2);
+        ovCtx.stroke();
+      }
       ovCtx.strokeStyle = "#0c7a6b";
       ovCtx.lineWidth = 3.5;
       ovCtx.beginPath(); ovCtx.moveTo(a.x, a.y); ovCtx.lineTo(b.x, b.y); ovCtx.stroke();
       ovCtx.fillStyle = state.draggingGizmo ? "#b86e18" : "#0c7a6b";
-      ovCtx.beginPath(); ovCtx.arc(b.x, b.y, 13, 0, Math.PI * 2); ovCtx.fill();
+      ovCtx.beginPath(); ovCtx.arc(b.x, b.y, 14, 0, Math.PI * 2); ovCtx.fill();
       ovCtx.strokeStyle = "#fff"; ovCtx.lineWidth = 2; ovCtx.stroke();
       ovCtx.fillStyle = "#fff"; ovCtx.font = "bold 12px sans-serif"; ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
       ovCtx.fillText("↕", b.x, b.y + 0.5);
+    }
+  }
+
+  // 1b. Live Animated Touch Contact Ripples
+  const now = performance.now();
+  if (state.ripples.length) {
+    state.ripples = state.ripples.filter(rp => now - rp.t0 < 460);
+    for (const rp of state.ripples) {
+      const u = (now - rp.t0) / 460;
+      const rad = 10 + u * 34;
+      ovCtx.save();
+      ovCtx.globalAlpha = Math.max(0, 1 - u);
+      ovCtx.strokeStyle = rp.color;
+      ovCtx.lineWidth = 3 * (1 - 0.5 * u);
+      ovCtx.beginPath(); ovCtx.arc(rp.x, rp.y, rad, 0, Math.PI * 2); ovCtx.stroke();
+      ovCtx.restore();
     }
   }
 
@@ -1164,7 +1449,7 @@ function renderScene() {
     gl.useProgram(pbrProg);
     gl.uniformMatrix4fv(gl.getUniformLocation(pbrProg, "uViewProj"), false, vp);
     gl.uniform3f(gl.getUniformLocation(pbrProg, "uEye"), eye[0], eye[1], eye[2]);
-    gl.uniform1f(gl.getUniformLocation(pbrProg, "uSelectedPick"), state.selectedPickId);
+    gl.uniform1ui(gl.getUniformLocation(pbrProg, "uSelectedPick"), state.selectedPickId >>> 0);
     gl.uniform1f(gl.getUniformLocation(pbrProg, "uDark"), dark ? 1.0 : 0.0);
     gl.bindVertexArray(meshVao); gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
     gl.disable(gl.POLYGON_OFFSET_FILL);
@@ -1178,6 +1463,287 @@ function renderScene() {
     gl.bindVertexArray(edgeVao); gl.drawArrays(gl.LINES, 0, edgeVertCount);
   }
   drawOverlay(vp, dpr);
+  drawViewCube();
+}
+
+let overlayAnimRaf = 0;
+function startOverlayAnimLoop() {
+  if (overlayAnimRaf) return;
+  const tick = () => {
+    overlayAnimRaf = 0;
+    let keepGoing = false;
+    if (state.cameraAnim) {
+      const u = Math.min(1, (performance.now() - state.cameraAnim.t0) / state.cameraAnim.dur);
+      const e = 1 - Math.pow(1 - u, 3);
+      const { from, to } = state.cameraAnim;
+      state.camera.yaw = from.yaw + (to.yaw - from.yaw) * e;
+      state.camera.pitch = from.pitch + (to.pitch - from.pitch) * e;
+      state.camera.dist = from.dist + (to.dist - from.dist) * e;
+      state.camera.target = [
+        from.target[0] + (to.target[0] - from.target[0]) * e,
+        from.target[1] + (to.target[1] - from.target[1]) * e,
+        from.target[2] + (to.target[2] - from.target[2]) * e,
+      ];
+      if (u >= 1) state.cameraAnim = null;
+      else keepGoing = true;
+    }
+    if (state.ripples.length > 0 || state.fsmState === CadState.EntitySelected) keepGoing = true;
+    renderScene();
+    if (keepGoing) overlayAnimRaf = requestAnimationFrame(tick);
+  };
+  overlayAnimRaf = requestAnimationFrame(tick);
+}
+
+/* ============================================================================
+ * 6b. INTERACTIVE 3D VIEWCUBE, CONTEXTUAL RADIAL MENU & ANIMATED COACH
+ * ============================================================================ */
+const vcCanvas = document.getElementById("viewcube-canvas");
+const vcCtx = vcCanvas.getContext("2d");
+let vcRenderedFaces = [];
+
+function drawViewCube() {
+  const W = vcCanvas.width, H = vcCanvas.height;
+  vcCtx.clearRect(0, 0, W, H);
+  const dark = state.theme === "dark";
+  const yaw = state.camera.yaw, pitch = state.camera.pitch;
+  const eye = [Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch)];
+  const vp = mat4Mul(perspective(0.62, 1, 0.5, 20), lookAt([eye[0]*5.1, eye[1]*5.1, eye[2]*5.1], [0,0,0], [0,0,1]));
+  const proj = (p) => {
+    const x = vp[0]*p[0] + vp[4]*p[1] + vp[8]*p[2] + vp[12];
+    const y = vp[1]*p[0] + vp[5]*p[1] + vp[9]*p[2] + vp[13];
+    const w = vp[3]*p[0] + vp[7]*p[1] + vp[11]*p[2] + vp[15];
+    return { x: (0.5 * (x/w) + 0.5) * W, y: (0.5 - 0.5 * (y/w)) * H, z: w };
+  };
+  const faces = [
+    { name: "TOP",   n: [0,0,1],  pts: [[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]] },
+    { name: "BOT",   n: [0,0,-1], pts: [[-1,1,-1],[1,1,-1],[1,-1,-1],[-1,-1,-1]] },
+    { name: "FRONT", n: [0,-1,0], pts: [[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]] },
+    { name: "BACK",  n: [0,1,0],  pts: [[1,1,-1],[-1,1,-1],[-1,1,1],[1,1,1]] },
+    { name: "RIGHT", n: [1,0,0],  pts: [[1,-1,-1],[1,1,-1],[1,1,1],[1,-1,1]] },
+    { name: "LEFT",  n: [-1,0,0], pts: [[-1,1,-1],[-1,-1,-1],[-1,-1,1],[-1,1,1]] },
+  ];
+  vcRenderedFaces = [];
+  for (const f of faces) {
+    const dot = f.n[0]*eye[0] + f.n[1]*eye[1] + f.n[2]*eye[2];
+    if (dot <= 0.04) continue;
+    const sp = f.pts.map(proj);
+    const cx = sp.reduce((s, p) => s + p.x, 0) / 4;
+    const cy = sp.reduce((s, p) => s + p.y, 0) / 4;
+    vcRenderedFaces.push({ name: f.name, sp, cx, cy, dot });
+  }
+  vcRenderedFaces.sort((a, b) => a.dot - b.dot);
+  for (const f of vcRenderedFaces) {
+    vcCtx.beginPath();
+    f.sp.forEach((p, i) => i === 0 ? vcCtx.moveTo(p.x, p.y) : vcCtx.lineTo(p.x, p.y));
+    vcCtx.closePath();
+    const shade = Math.round((dark ? 34 : 212) + f.dot * (dark ? 36 : 36));
+    vcCtx.fillStyle = f.name === "TOP"
+      ? (dark ? "rgba(20, 184, 166, 0.35)" : "rgba(12, 122, 107, 0.16)")
+      : `rgb(${shade}, ${shade + (dark ? 6 : 4)}, ${shade + (dark ? 14 : 8)})`;
+    vcCtx.fill();
+    vcCtx.strokeStyle = dark ? "rgba(210,226,244,0.45)" : "rgba(18,58,99,0.45)";
+    vcCtx.lineWidth = 2;
+    vcCtx.stroke();
+    vcCtx.fillStyle = dark ? "#eef4fa" : "#123a63";
+    vcCtx.font = "bold 17px sans-serif";
+    vcCtx.textAlign = "center"; vcCtx.textBaseline = "middle";
+    vcCtx.fillText(f.name, f.cx, f.cy);
+  }
+}
+
+let vcDrag = null;
+vcCanvas.addEventListener("pointerdown", (e) => {
+  e.stopPropagation();
+  vcCanvas.setPointerCapture(e.pointerId);
+  vcDrag = { x: e.clientX, y: e.clientY, moved: false };
+});
+vcCanvas.addEventListener("pointermove", (e) => {
+  if (!vcDrag) return;
+  const dx = e.clientX - vcDrag.x, dy = e.clientY - vcDrag.y;
+  if (Math.hypot(dx, dy) > 4) vcDrag.moved = true;
+  if (vcDrag.moved) {
+    state.cameraAnim = null;
+    state.camera.yaw -= dx * 0.015;
+    state.camera.pitch = Math.max(-1.45, Math.min(1.45, state.camera.pitch + dy * 0.015));
+    vcDrag.x = e.clientX; vcDrag.y = e.clientY;
+    renderScene();
+  }
+});
+vcCanvas.addEventListener("pointerup", (e) => {
+  if (!vcDrag) return;
+  const moved = vcDrag.moved;
+  vcDrag = null;
+  if (!moved) {
+    const r = vcCanvas.getBoundingClientRect();
+    const px = (e.clientX - r.left) * (vcCanvas.width / r.width);
+    const py = (e.clientY - r.top) * (vcCanvas.height / r.height);
+    let best = null, bestD = Infinity;
+    for (const f of vcRenderedFaces) {
+      const d = Math.hypot(px - f.cx, py - f.cy);
+      if (d < bestD) { bestD = d; best = f.name; }
+    }
+    snapStandardView(best || "ISO");
+  }
+});
+document.getElementById("btn-iso-snap").onclick = () => snapStandardView("ISO");
+
+// Contextual Radial / Pie Marking Menu
+function openRadialMenu(cx, cy) {
+  const menu = document.getElementById("radial-menu");
+  const pad = 115;
+  const x = Math.max(pad, Math.min(window.innerWidth - pad, cx));
+  const y = Math.max(125, Math.min(window.innerHeight - 135, cy));
+  state.radialOpen = true;
+  state.radialPos = { x, y };
+  menu.style.left = `${Math.round(x)}px`;
+  menu.style.top = `${Math.round(y)}px`;
+  const items = [
+    { id: "pull",    label: "Push/Pull", primary: true },
+    { id: "sketch",  label: "Sketch" },
+    { id: "fillet",  label: "Fillet +1" },
+    { id: "editdim", label: "Numpad" },
+    { id: "align",   label: "Align Top" },
+    { id: "fit",     label: "Fit View" },
+  ];
+  menu.innerHTML = `<div class="rad-ring"></div>`;
+  items.forEach((it, idx) => {
+    const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / items.length;
+    const rx = Math.round(78 * Math.cos(ang));
+    const ry = Math.round(78 * Math.sin(ang));
+    const b = document.createElement("button");
+    b.className = "rad-btn" + (it.primary ? " primary" : "");
+    b.textContent = it.label;
+    b.style.left = `calc(50% + ${rx}px)`;
+    b.style.top  = `calc(50% + ${ry}px)`;
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      closeRadialMenu();
+      fireHaptic(8);
+      if (it.id === "align") snapStandardView("TOP");
+      else onContextAction(it.id);
+    };
+    menu.appendChild(b);
+  });
+  menu.classList.add("open");
+}
+
+function closeRadialMenu() {
+  state.radialOpen = false;
+  document.getElementById("radial-menu").classList.remove("open");
+}
+
+// Animated SVG Gesture Library (shared by First-Run Guided Coach & '?' Gesture Cheat-Sheet)
+const GESTURE_SVGS = {
+  orbit: `<svg width="56" height="56" viewBox="0 0 56 56">
+    <path d="M12 34 C18 22, 38 22, 44 34" fill="none" stroke="#123a63" stroke-width="2" stroke-dasharray="3 3"/>
+    <g class="a-orbit"><circle cx="28" cy="28" r="8" fill="#0c7a6b" fill-opacity="0.25" stroke="#0c7a6b" stroke-width="2.2"/><circle cx="28" cy="28" r="3" fill="#0c7a6b"/></g>
+  </svg>`,
+  pinch: `<svg width="56" height="56" viewBox="0 0 56 56">
+    <line x1="16" y1="40" x2="40" y2="16" stroke="#123a63" stroke-width="1.6" stroke-dasharray="3 3"/>
+    <g class="a-pinch-a"><circle cx="24" cy="32" r="6.5" fill="#123a63" fill-opacity="0.25" stroke="#123a63" stroke-width="2"/></g>
+    <g class="a-pinch-b"><circle cx="32" cy="24" r="6.5" fill="#0c7a6b" fill-opacity="0.25" stroke="#0c7a6b" stroke-width="2"/></g>
+  </svg>`,
+  pull: `<svg width="56" height="56" viewBox="0 0 56 56">
+    <rect x="14" y="34" width="28" height="12" rx="3" fill="#123a63" fill-opacity="0.18" stroke="#123a63" stroke-width="2"/>
+    <g class="a-pull"><line x1="28" y1="34" x2="28" y2="14" stroke="#0c7a6b" stroke-width="3"/><circle cx="28" cy="14" r="6" fill="#0c7a6b"/></g>
+  </svg>`,
+  sketch: `<svg width="56" height="56" viewBox="0 0 56 56">
+    <path class="a-rough" d="M16 30 C15 17, 29 12, 39 20 C45 26, 41 42, 26 41 C17 41, 15 35, 16 30" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-dasharray="3 2"/>
+    <circle class="a-snapped" cx="28" cy="28" r="13" fill="#0c7a6b" fill-opacity="0.18" stroke="#0c7a6b" stroke-width="2.6"/>
+  </svg>`,
+  undo2: `<svg width="56" height="56" viewBox="0 0 56 56">
+    <circle cx="20" cy="30" r="6" fill="#0c7a6b" fill-opacity="0.3" stroke="#0c7a6b" stroke-width="2"><animate attributeName="r" values="5;11;5" dur="1.5s" repeatCount="indefinite"/><animate attributeName="opacity" values="1;0.25;1" dur="1.5s" repeatCount="indefinite"/></circle>
+    <circle cx="36" cy="26" r="6" fill="#0c7a6b" fill-opacity="0.3" stroke="#0c7a6b" stroke-width="2"><animate attributeName="r" values="5;11;5" dur="1.5s" repeatCount="indefinite"/><animate attributeName="opacity" values="1;0.25;1" dur="1.5s" repeatCount="indefinite"/></circle>
+  </svg>`,
+  redo3: `<svg width="56" height="56" viewBox="0 0 56 56">
+    <circle cx="15" cy="31" r="5" fill="#123a63" fill-opacity="0.3" stroke="#123a63" stroke-width="2"><animate attributeName="r" values="4;9;4" dur="1.5s" repeatCount="indefinite"/></circle>
+    <circle cx="28" cy="24" r="5" fill="#123a63" fill-opacity="0.3" stroke="#123a63" stroke-width="2"><animate attributeName="r" values="4;9;4" dur="1.5s" repeatCount="indefinite"/></circle>
+    <circle cx="41" cy="31" r="5" fill="#123a63" fill-opacity="0.3" stroke="#123a63" stroke-width="2"><animate attributeName="r" values="4;9;4" dur="1.5s" repeatCount="indefinite"/></circle>
+  </svg>`,
+  loupe: `<svg width="56" height="56" viewBox="0 0 56 56">
+    <circle cx="28" cy="22" r="11" fill="#0c7a6b" fill-opacity="0.14" stroke="#0c7a6b" stroke-width="2.2"/>
+    <line x1="22" y1="22" x2="34" y2="22" stroke="#0c7a6b" stroke-width="1.5"/><line x1="28" y1="16" x2="28" y2="28" stroke="#0c7a6b" stroke-width="1.5"/>
+    <circle cx="28" cy="44" r="5" fill="#123a63" fill-opacity="0.35"><animate attributeName="r" values="4;8;4" dur="1.6s" repeatCount="indefinite"/></circle>
+  </svg>`,
+};
+
+const COACH_STEPS = [
+  { svg: "pinch",  title: "Orbit, Pan & Pinch",       desc: "Drag 1 finger to orbit, 2 fingers to pan + pinch-zoom, or tap the 3D ViewCube." },
+  { svg: "pull",   title: "Tap a Face & Push/Pull",   desc: "Tap the part to fan out the radial menu and drag the pulsing teal arrow." },
+  { svg: "sketch", title: "Sketch & Auto-Snap",       desc: "Tap Sketch, draw a rough circle or box, and watch it snap to exact mm." },
+  { svg: "undo2",  title: "Multi-Finger Shortcuts",   desc: "2-finger tap Undo · 3-finger tap Redo · Hold for 2.5x Loupe · 4-finger tap Zen." },
+];
+
+function renderCoachCard() {
+  const card = document.getElementById("coach-card");
+  if (state.coachStep < 0 || state.coachStep >= COACH_STEPS.length || state.zenMode || state.orbiting) {
+    card.classList.add("hud-hidden");
+    return;
+  }
+  const st = COACH_STEPS[state.coachStep];
+  card.classList.remove("hud-hidden");
+  document.getElementById("coach-anim").innerHTML = GESTURE_SVGS[st.svg];
+  document.getElementById("coach-step").textContent = `GUIDED TOUR · STEP ${state.coachStep + 1} OF ${COACH_STEPS.length}`;
+  document.getElementById("coach-title").textContent = st.title;
+  document.getElementById("coach-desc").textContent = st.desc;
+  document.getElementById("btn-coach-next").textContent = state.coachStep === COACH_STEPS.length - 1 ? "Start Modeling" : "Next";
+  const dots = document.getElementById("coach-dots");
+  dots.innerHTML = COACH_STEPS.map((_, i) =>
+    `<span class="coach-dot ${i === state.coachStep ? "active" : (state.coachDone[i] ? "done" : "")}"></span>`
+  ).join("");
+}
+
+function completeCoachStep(idx) {
+  if (state.coachStep !== idx) return;
+  state.coachDone[idx] = true;
+  if (idx < COACH_STEPS.length - 1) {
+    state.coachStep = idx + 1;
+    renderCoachCard();
+  } else {
+    dismissCoach();
+    showGestureEcho("Ready to Design");
+  }
+}
+
+function dismissCoach() {
+  state.coachStep = -1;
+  try { localStorage.setItem("tactilecad_coach_seen_v1", "1"); } catch {}
+  renderCoachCard();
+}
+
+function populateGestureSheet() {
+  const tiles = [
+    { svg: "orbit",  title: "1-Finger Orbit",      desc: "Drag anywhere on the canvas to orbit smoothly." },
+    { svg: "pinch",  title: "2-Finger Pan + Zoom", desc: "Move 2 fingers together to pan and pinch to zoom." },
+    { svg: "undo2",  title: "2-Finger Tap Undo",   desc: "Quick 2-finger tap anywhere steps backward." },
+    { svg: "redo3",  title: "3-Finger Tap Redo",   desc: "Quick 3-finger tap restores undone edits." },
+    { svg: "loupe",  title: "Hold for 2.5x Loupe", desc: "Hold 280 ms for offset 1px precision picking." },
+    { svg: "sketch", title: "Double-Tap & Zen",    desc: "Double-tap face to align, empty to fit; 4-finger tap Zen." },
+  ];
+  document.getElementById("gesture-grid").innerHTML = tiles.map(t =>
+    `<div class="g-tile">${GESTURE_SVGS[t.svg]}<b>${t.title}</b><span>${t.desc}</span></div>`
+  ).join("");
+}
+
+function updateContextHint() {
+  const pill = document.getElementById("hint-pill");
+  if (state.hintsDismissed || state.zenMode || state.orbiting || state.fsmState === CadState.NumericEditOverlay || window.innerHeight < 460) {
+    pill.classList.add("hud-hidden");
+    return;
+  }
+  pill.classList.remove("hud-hidden");
+  const txt = document.getElementById("hint-text");
+  if (state.fsmState === CadState.SketchActive) {
+    txt.textContent = "Draw a rough circle or rectangle -> auto-snaps · Tap Cut Hole / Pocket / Boss · 2-finger Tap Undo";
+  } else if (state.fsmState === CadState.DirectManipulate) {
+    txt.textContent = `Dragging Push/Pull (Snap ${state.snapStepMm.toFixed(1)} mm) · Tap left SNAP pill for 0.1 mm fine control`;
+  } else if (state.fsmState === CadState.EntitySelected) {
+    txt.textContent = "Drag pulsing teal handle to Push/Pull · Tap radial action ring · Double-tap face to align";
+  } else if (state.fsmState === CadState.LoupePrecisionPick) {
+    txt.textContent = "Slide fingertip to aim 1px loupe reticle · Release to lock edge or face";
+  } else {
+    txt.textContent = "1-finger Orbit · 2-finger Pan & Pinch · 2-finger Tap Undo · 3-finger Tap Redo · Hold 2.5x Loupe · Double-tap Fit";
+  }
 }
 
 function gpuPickAt(clientX, clientY) {
@@ -1217,9 +1783,9 @@ function renderContextActions() {
     ];
   } else if (state.selectedPickId > 0) {
     actions = [
-      { id: "pull", label: "Push/Pull +2", primary: true },
+      { id: "pull", label: "Pull +2", primary: true },
       { id: "editdim", label: "Numpad" },
-      { id: "sketch", label: "Sketch Face" },
+      { id: "sketch", label: "Sketch" },
       { id: "fillet", label: "Fillet +1" },
       { id: "clear", label: "Deselect" },
     ];
@@ -1286,11 +1852,10 @@ function commitSketchFeature(mode) {
 
 function onContextAction(id) {
   if (id === "fit") {
-    state.camera.yaw = 0.72; state.camera.pitch = 0.52;
-    if (state.meshBounds) { state.camera.target = [...state.meshBounds.center]; state.camera.dist = Math.max(75, state.meshBounds.radius * 2.55); }
-    renderScene();
+    snapStandardView("ISO");
   } else if (id === "housing" || id === "flange" || id === "enclosure") {
     pushUndo();
+    closeRadialMenu();
     state.presetKind = id;
     state.doc = makePreset(id);
     document.getElementById("preset-select").value = id;
@@ -1303,9 +1868,11 @@ function onContextAction(id) {
       f0.height_or_depth = Math.min(60, f0.height_or_depth + 2.0);
       state.numpadExpr = f0.height_or_depth.toFixed(1);
       rebuild();
+      completeCoachStep(1);
       showToast(`Direct Push/Pull -> ${f0.height_or_depth.toFixed(1)} mm`);
     }
   } else if (id === "editdim") {
+    closeRadialMenu();
     state.numpadExpr = (state.doc.features[0]?.height_or_depth || 18).toFixed(1);
     state.fsmState = CadState.NumericEditOverlay;
     updateHud();
@@ -1318,10 +1885,13 @@ function onContextAction(id) {
       showToast(`Corner Fillet -> R${fil.corner_radii[0][1]} mm`);
     }
   } else if (id === "sketch") {
+    closeRadialMenu();
     state.savedCamera = { ...state.camera, target: [...state.camera.target] };
-    state.camera.yaw = 0.0; state.camera.pitch = 1.54; state.camera.dist = 125;
+    const c = state.meshBounds ? [...state.meshBounds.center] : [...state.camera.target];
+    animateCameraTo({ yaw: -Math.PI * 0.5, pitch: 1.52, dist: 125, target: c }, 320);
     state.sketchRawStroke = []; state.sketchShape = null;
     state.fsmState = CadState.SketchActive;
+    completeCoachStep(2);
     updateHud(); renderScene();
     showToast("Sketch-on-Face active: draw a circle or rectangle on the top plane");
   } else if (id === "sk_hole") commitSketchFeature("hole");
@@ -1329,11 +1899,12 @@ function onContextAction(id) {
   else if (id === "sk_boss") commitSketchFeature("boss");
   else if (id === "sk_clear") { state.sketchRawStroke = []; state.sketchShape = null; updateHud(); renderScene(); }
   else if (id === "sk_exit") {
-    if (state.savedCamera) { state.camera = { ...state.savedCamera }; state.savedCamera = null; }
+    if (state.savedCamera) { animateCameraTo(state.savedCamera, 300); state.savedCamera = null; }
     state.sketchRawStroke = []; state.sketchShape = null;
     state.fsmState = CadState.IdleNavigate;
     updateHud(); renderScene();
   } else if (id === "clear") {
+    closeRadialMenu();
     state.selectedPickId = 0; state.fsmState = CadState.IdleNavigate; updateHud(); renderScene();
   }
 }
@@ -1380,7 +1951,7 @@ function updateHud() {
     dpiX: 96 * Math.min(2.0, window.devicePixelRatio || 1),
     dpiY: 96 * Math.min(2.0, window.devicePixelRatio || 1),
     insetTop: 0, insetRight: 0, insetBottom: 0, insetLeft: 0,
-    modality: 0, handedness: 0, fontScale: 1.0,
+    modality: 0, handedness: state.handedness, fontScale: 1.0,
   };
   const layout = solveHudLayout(env, {
     state: state.fsmState, inspectorDetent: state.inspectorDetent,
@@ -1417,8 +1988,30 @@ function updateHud() {
       dimPill.textContent = `H = ${(state.doc.features[0]?.height_or_depth || 22).toFixed(1)} mm (tap)`;
     }
   }
-  for (const el of [topBar, ctxBar, insp, dimPill]) el.classList.toggle("hud-dimmed", state.orbiting);
+  const vcWrap = document.getElementById("viewcube-wrap");
+  const thumbMod = document.getElementById("thumb-mod");
+  const zenBtn = document.getElementById("zen-restore");
+
+  if (state.zenMode) {
+    for (const el of [topBar, ctxBar, insp, dimPill, np, vcWrap, thumbMod]) el.classList.add("hud-hidden");
+    closeRadialMenu();
+    zenBtn.classList.remove("hud-hidden");
+  } else {
+    zenBtn.classList.add("hud-hidden");
+    const coachBlocksCompact = state.coachStep >= 0 && window.innerWidth < 620;
+    vcWrap.classList.toggle("hud-hidden", coachBlocksCompact);
+    if (coachBlocksCompact) dimPill.classList.add("hud-hidden");
+    thumbMod.classList.remove("hud-hidden");
+    vcWrap.classList.toggle("left-side", state.handedness === 1 && state.inspectorDetent === 0);
+    thumbMod.classList.toggle("right-side", state.handedness === 1);
+    thumbMod.classList.toggle("fine", state.snapStepMm <= 0.15);
+    document.getElementById("thumb-mod-val").textContent = `${state.snapStepMm.toFixed(1)} mm`;
+    for (const el of [topBar, ctxBar, insp, dimPill, vcWrap]) el.classList.toggle("hud-dimmed", state.orbiting);
+  }
   document.getElementById("btn-detent").textContent = state.inspectorDetent === 2 ? "Peek" : "Expand";
+  document.getElementById("btn-hand").textContent = state.handedness === 1 ? "LH" : "RH";
+  renderCoachCard();
+  updateContextHint();
 }
 
 function renderInspector() {
@@ -1473,43 +2066,116 @@ function renderInspector() {
   });
 }
 
-// Pointer Events Level 3 (Touch, Stylus, Palm Rejection, 3D Gizmo Drag, Sketch Draw, Loupe)
+// Full Multi-Finger Pointer Events Level 3 Engine:
+// 1-finger Orbit/Draw, 2-finger simultaneous Pan+Pinch, 2-finger Tap Undo, 3-finger Tap Redo,
+// 4-finger Tap Zen Mode, Double-Tap Align/Fit, 280ms Long-Press 2.5x Loupe, Palm Rejection
 const pointers = new Map();
-let longPressTimer = null, downPos = null, pinchDist0 = 0;
+let longPressTimer = null, downPos = null, pinchDist0 = 0, mid0 = null;
+let gesturePeakFingers = 0, gestureStartTime = 0, gestureMoved = false, gesturePts = [];
+let lastTapTime = 0, lastTapPos = null, lastPenTime = 0;
+
+function doUndo(fromGesture = false) {
+  if (!state.undoStack.length) {
+    if (fromGesture) showGestureEcho("Nothing to Undo");
+    else showToast("Nothing to undo");
+    return false;
+  }
+  state.redoStack.push(JSON.stringify(state.doc));
+  state.doc = JSON.parse(state.undoStack.pop());
+  rebuild();
+  fireHaptic(10);
+  if (fromGesture) showGestureEcho("Undo");
+  completeCoachStep(3);
+  return true;
+}
+
+function doRedo(fromGesture = false) {
+  if (!state.redoStack.length) {
+    if (fromGesture) showGestureEcho("Nothing to Redo");
+    else showToast("Nothing to redo");
+    return false;
+  }
+  state.undoStack.push(JSON.stringify(state.doc));
+  state.doc = JSON.parse(state.redoStack.pop());
+  rebuild();
+  fireHaptic(10);
+  if (fromGesture) showGestureEcho("Redo");
+  completeCoachStep(3);
+  return true;
+}
+
+function toggleZenMode() {
+  state.zenMode = !state.zenMode;
+  updateHud();
+  fireHaptic(12);
+  showGestureEcho(state.zenMode ? "Zen Mode" : "HUD Restored");
+}
+
+function panCameraPixels(dx, dy) {
+  const scale = state.camera.dist * 0.0018;
+  const yaw = state.camera.yaw, pitch = state.camera.pitch;
+  const rx = -Math.sin(yaw), ry = Math.cos(yaw), rz = 0;
+  const ux = -Math.sin(pitch) * Math.cos(yaw), uy = -Math.sin(pitch) * Math.sin(yaw), uz = Math.cos(pitch);
+  state.camera.target[0] += (-dx * rx + dy * ux) * scale;
+  state.camera.target[1] += (-dx * ry + dy * uy) * scale;
+  state.camera.target[2] += (-dx * rz + dy * uz) * scale;
+}
 
 glCanvas.addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "touch" && (e.width > 34 || e.height > 34)) return; // Palm rejection
+  const now = performance.now();
+  if (e.pointerType === "pen") lastPenTime = now;
+  if (e.pointerType === "touch") {
+    if (e.width > 34 || e.height > 34) return; // Palm-ellipse rejection
+    if (now - lastPenTime < 400) return;       // Active-stylus palm lock
+  }
   glCanvas.setPointerCapture(e.pointerId);
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
-  downPos = { x: e.clientX, y: e.clientY, moved: false };
+  state.cameraAnim = null;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, type: e.pointerType });
+  if (pointers.size === 1) {
+    gesturePeakFingers = 1;
+    gestureStartTime = now;
+    gestureMoved = false;
+    gesturePts = [{ x: e.clientX, y: e.clientY }];
+    downPos = { x: e.clientX, y: e.clientY, moved: false };
+  } else {
+    gesturePeakFingers = Math.max(gesturePeakFingers, pointers.size);
+    gesturePts = [...pointers.values()].map(p => ({ x: p.x, y: p.y }));
+    clearTimeout(longPressTimer);
+  }
 
   // Sketch-on-Face ink capture
   if (state.fsmState === CadState.SketchActive && pointers.size === 1) {
+    closeRadialMenu();
     const wp = screenToTopPlane(e.clientX, e.clientY);
     if (wp) { state.sketchRawStroke = [wp]; state.sketchShape = null; renderScene(); }
     return;
   }
 
   // 3D Direct Manipulation Gizmo hit check
-  if (state.gizmoHandlePx && Math.hypot(e.clientX - state.gizmoHandlePx.x, e.clientY - state.gizmoHandlePx.y) < 26) {
+  if (pointers.size === 1 && state.gizmoHandlePx && Math.hypot(e.clientX - state.gizmoHandlePx.x, e.clientY - state.gizmoHandlePx.y) < 28) {
+    closeRadialMenu();
     state.draggingGizmo = true;
     state.gizmoStartY = e.clientY;
     state.gizmoStartH = state.doc.features[0]?.height_or_depth || 18;
+    state.lastSnapVal = state.gizmoStartH;
     state.fsmState = CadState.DirectManipulate;
     pushUndo();
+    fireHaptic(8);
     updateHud();
     return;
   }
 
   if (pointers.size === 2) {
-    clearTimeout(longPressTimer);
     const [a, b] = [...pointers.values()];
     pinchDist0 = Math.hypot(a.x - b.x, a.y - b.y);
+    mid0 = { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y) };
   } else if (pointers.size === 1) {
     longPressTimer = setTimeout(() => {
-      if (downPos && !downPos.moved) {
+      if (downPos && !downPos.moved && pointers.size === 1) {
+        closeRadialMenu();
         state.touchPoint = { x: e.clientX, y: e.clientY };
         state.fsmState = CadState.LoupePrecisionPick;
+        fireHaptic(12);
         updateHud();
         renderScene();
       }
@@ -1521,10 +2187,12 @@ glCanvas.addEventListener("pointermove", (e) => {
   if (!pointers.has(e.pointerId)) return;
   const prev = pointers.get(e.pointerId);
   const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+  prev.x = e.clientX; prev.y = e.clientY;
 
-  if (downPos && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) {
-    downPos.moved = true; clearTimeout(longPressTimer);
+  if (Math.hypot(e.clientX - prev.x0, e.clientY - prev.y0) > 10) {
+    gestureMoved = true;
+    if (downPos) downPos.moved = true;
+    clearTimeout(longPressTimer);
   }
 
   if (state.fsmState === CadState.SketchActive && pointers.size === 1) {
@@ -1534,10 +2202,14 @@ glCanvas.addEventListener("pointermove", (e) => {
   }
 
   if (state.draggingGizmo) {
-    const deltaMm = Math.round(((state.gizmoStartY - e.clientY) * 0.25) * 2) / 2;
+    const step = state.snapStepMm || 1.0;
+    const rawH = state.gizmoStartH + (state.gizmoStartY - e.clientY) * (step <= 0.15 ? 0.08 : 0.25);
+    const snapped = Math.max(6, Math.min(60, Math.round(rawH / step) * step));
     const f0 = state.doc.features[0];
-    if (f0 && f0.height_or_depth) {
-      f0.height_or_depth = Math.max(6, Math.min(60, state.gizmoStartH + deltaMm));
+    if (f0 && f0.height_or_depth && Math.abs(snapped - state.lastSnapVal) >= step * 0.5) {
+      state.lastSnapVal = snapped;
+      f0.height_or_depth = Number(snapped.toFixed(2));
+      fireHaptic(5);
       updateHud();
       rebuild();
     }
@@ -1551,17 +2223,27 @@ glCanvas.addEventListener("pointermove", (e) => {
   }
 
   if (pointers.size === 2) {
+    closeRadialMenu();
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const mid = { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y) };
+    if (mid0) {
+      panCameraPixels(mid.x - mid0.x, mid.y - mid0.y);
+      mid0 = mid;
+    }
     if (pinchDist0 > 10 && d > 10) {
       state.camera.dist = Math.max(25, Math.min(420, state.camera.dist * (pinchDist0 / d)));
       pinchDist0 = d;
     }
-    state.orbiting = true; updateHud(); renderScene();
+    state.orbiting = true;
+    completeCoachStep(0);
+    updateHud(); renderScene();
   } else if (pointers.size === 1 && downPos && downPos.moved) {
+    closeRadialMenu();
     state.camera.yaw -= dx * 0.008;
     state.camera.pitch = Math.max(-1.45, Math.min(1.45, state.camera.pitch + dy * 0.008));
     if (!state.orbiting) { state.orbiting = true; updateHud(); }
+    completeCoachStep(0);
     renderScene();
   }
 });
@@ -1570,9 +2252,11 @@ glCanvas.addEventListener("pointerup", (e) => {
   clearTimeout(longPressTimer);
   const wasLoupe = state.fsmState === CadState.LoupePrecisionPick;
   pointers.delete(e.pointerId);
+  if (pointers.size < 2) mid0 = null;
 
-  if (state.fsmState === CadState.SketchActive && state.sketchRawStroke.length >= 4) {
+  if (state.fsmState === CadState.SketchActive && state.sketchRawStroke.length >= 4 && pointers.size === 0) {
     state.sketchShape = regularizeSketchStroke(state.sketchRawStroke);
+    completeCoachStep(2);
     updateHud(); renderScene();
     if (state.sketchShape) showToast(`Regularized ${state.sketchShape.kind} (${state.sketchShape.status})`);
     return;
@@ -1580,21 +2264,61 @@ glCanvas.addEventListener("pointerup", (e) => {
   if (state.draggingGizmo) {
     state.draggingGizmo = false;
     state.fsmState = CadState.EntitySelected;
+    completeCoachStep(1);
     updateHud(); renderScene();
     return;
   }
   if (state.orbiting && pointers.size === 0) { state.orbiting = false; updateHud(); }
-  if (wasLoupe || (downPos && !downPos.moved)) {
+
+  // Multi-finger quick tap resolution when all fingers lift
+  if (pointers.size === 0 && gesturePeakFingers >= 2 && !gestureMoved && (performance.now() - gestureStartTime) < 320) {
+    for (const pt of gesturePts) addTouchRipple(pt.x, pt.y, gesturePeakFingers === 2 ? "#0c7a6b" : "#123a63");
+    if (gesturePeakFingers === 2) doUndo(true);
+    else if (gesturePeakFingers === 3) doRedo(true);
+    else if (gesturePeakFingers >= 4) toggleZenMode();
+    gesturePeakFingers = 0;
+    return;
+  }
+
+  if (pointers.size === 0 && (wasLoupe || (downPos && !downPos.moved && gesturePeakFingers === 1))) {
+    const now = performance.now();
+    const isDoubleTap = !wasLoupe && lastTapPos && (now - lastTapTime) < 320 && Math.hypot(e.clientX - lastTapPos.x, e.clientY - lastTapPos.y) < 30;
     const picked = gpuPickAt(e.clientX, e.clientY);
+    addTouchRipple(e.clientX, e.clientY, picked > 0 ? "#0c7a6b" : "#526477");
+
+    if (isDoubleTap) {
+      lastTapTime = 0; lastTapPos = null;
+      closeRadialMenu();
+      if (picked > 0) snapStandardView("TOP");
+      else snapStandardView("ISO");
+      return;
+    }
+    lastTapTime = now;
+    lastTapPos = { x: e.clientX, y: e.clientY };
+
     state.selectedPickId = picked;
     state.fsmState = picked > 0 ? CadState.EntitySelected : CadState.IdleNavigate;
     state.touchPoint = null;
+    if (picked > 0) {
+      openRadialMenu(e.clientX, e.clientY);
+      completeCoachStep(1);
+      startOverlayAnimLoop();
+    } else {
+      closeRadialMenu();
+    }
     updateHud(); renderScene();
   }
 });
 
+glCanvas.addEventListener("pointercancel", (e) => {
+  clearTimeout(longPressTimer);
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) { state.orbiting = false; state.draggingGizmo = false; updateHud(); }
+});
+
 glCanvas.addEventListener("wheel", (e) => {
   e.preventDefault();
+  state.cameraAnim = null;
   state.camera.dist = Math.max(25, Math.min(420, state.camera.dist * (e.deltaY > 0 ? 1.08 : 0.92)));
   renderScene();
 }, { passive: false });
@@ -1608,15 +2332,36 @@ document.getElementById("btn-kernel").onclick = () => {
   rebuild();
   showToast(`Switched active kernel to ${state.kernelMode === "occt" ? "OpenCASCADE 7.9.2" : "C++20 DCEL"}`);
 };
-document.getElementById("btn-undo").onclick = () => {
-  if (!state.undoStack.length) return showToast("Nothing to undo");
-  state.redoStack.push(JSON.stringify(state.doc));
-  state.doc = JSON.parse(state.undoStack.pop()); rebuild();
+document.getElementById("btn-undo").onclick = () => doUndo(false);
+document.getElementById("btn-redo").onclick = () => doRedo(false);
+document.getElementById("btn-hand").onclick = () => {
+  state.handedness = state.handedness === 0 ? 1 : 0;
+  updateHud();
+  showToast(state.handedness === 1 ? "Left-Handed layout active" : "Right-Handed layout active");
 };
-document.getElementById("btn-redo").onclick = () => {
-  if (!state.redoStack.length) return showToast("Nothing to redo");
-  state.undoStack.push(JSON.stringify(state.doc));
-  state.doc = JSON.parse(state.redoStack.pop()); rebuild();
+document.getElementById("btn-guide").onclick = () => {
+  populateGestureSheet();
+  document.getElementById("gesture-sheet").classList.toggle("hud-hidden");
+};
+document.getElementById("btn-guide-close").onclick = () => document.getElementById("gesture-sheet").classList.add("hud-hidden");
+document.getElementById("btn-replay-tour").onclick = () => {
+  document.getElementById("gesture-sheet").classList.add("hud-hidden");
+  state.coachStep = 0; state.coachDone = [false, false, false, false];
+  state.hintsDismissed = false;
+  updateHud();
+};
+document.getElementById("btn-coach-skip").onclick = () => dismissCoach();
+document.getElementById("btn-coach-next").onclick = () => {
+  if (state.coachStep < COACH_STEPS.length - 1) { state.coachStep++; renderCoachCard(); }
+  else dismissCoach();
+};
+document.getElementById("hint-close").onclick = () => { state.hintsDismissed = true; updateContextHint(); };
+document.getElementById("zen-restore").onclick = () => toggleZenMode();
+document.getElementById("thumb-mod").onclick = () => {
+  state.snapStepMm = state.snapStepMm >= 0.9 ? 0.5 : (state.snapStepMm >= 0.4 ? 0.1 : 1.0);
+  fireHaptic(6);
+  updateHud();
+  showToast(`Push/Pull Snap -> ${state.snapStepMm.toFixed(1)} mm`);
 };
 document.getElementById("btn-inspector").onclick = () => { state.inspectorDetent = state.inspectorDetent === 0 ? 1 : 0; updateHud(); };
 document.getElementById("btn-detent").onclick = () => { state.inspectorDetent = state.inspectorDetent === 2 ? 1 : 2; updateHud(); };
@@ -1687,11 +2432,41 @@ window.__TACTILE_CAD__ = {
     triangles: state.mesh ? state.mesh.indices.length / 3 : 0,
     layout: state.layout,
     sketchShape: state.sketchShape,
+    coachStep: state.coachStep,
+    radialOpen: state.radialOpen,
+    zenMode: state.zenMode,
+    handedness: state.handedness,
+    snapStepMm: state.snapStepMm,
+    undoCount: state.undoStack.length,
+    redoCount: state.redoStack.length,
   }),
   setPreset: (k) => onContextAction(k),
   switchKernel: async (k) => { state.kernelMode = k; await rebuild(); return window.__TACTILE_CAD__.getState(); },
   openNumpad: () => { state.fsmState = CadState.NumericEditOverlay; updateHud(); },
   enterSketch: () => onContextAction("sketch"),
+  openRadialAtCenter: () => {
+    const picked = gpuPickAt(window.innerWidth * 0.5, window.innerHeight * 0.5);
+    state.selectedPickId = picked || 1;
+    state.fsmState = CadState.EntitySelected;
+    openRadialMenu(window.innerWidth * 0.5, window.innerHeight * 0.5);
+    updateHud(); renderScene();
+    return state.radialOpen;
+  },
+  openGestureSheet: (open = true) => {
+    populateGestureSheet();
+    document.getElementById("gesture-sheet").classList.toggle("hud-hidden", !open);
+  },
+  triggerMultiFingerTap: (fingers) => {
+    const cx = window.innerWidth * 0.5, cy = window.innerHeight * 0.5;
+    for (let i = 0; i < fingers; ++i) addTouchRipple(cx + (i - (fingers - 1) * 0.5) * 38, cy, "#0c7a6b");
+    if (fingers === 2) return doUndo(true);
+    if (fingers === 3) return doRedo(true);
+    if (fingers >= 4) { toggleZenMode(); return state.zenMode; }
+    return false;
+  },
+  snapView: (name) => snapStandardView(name),
+  setCoachStep: (s) => { state.coachStep = s; renderCoachCard(); },
+  dismissCoach: () => dismissCoach(),
   simulateCircleSketch: () => {
     const pts = [];
     for (let i = 0; i <= 24; ++i) {
@@ -1707,6 +2482,10 @@ window.__TACTILE_CAD__ = {
 };
 
 (async () => {
+  try {
+    if (localStorage.getItem("tactilecad_coach_seen_v1") === "1") state.coachStep = -1;
+  } catch {}
+  populateGestureSheet();
   try {
     const r = await fetch("/api/health", { cache: "no-store" });
     if (r.ok) {

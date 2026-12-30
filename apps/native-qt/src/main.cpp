@@ -1,4 +1,6 @@
 // TactileCAD Native Desktop MVP (Qt6 + OpenGL 3.3 Core + C++20 DCEL + OpenCASCADE)
+// Full Multi-Finger Touch/Stylus Engine, 2.5x Loupe, 3D ViewCube, Radial Marking Menu,
+// Bimanual Snap, Handedness Mirror, and First-Run Interactive Animated Gesture Coach.
 // License: MIT OR Apache-2.0 (core UI & DCEL); links opt-in LGPL-2.1 OCCT adapter when TCAD_HAS_OCCT=1.
 
 #include "tactile_cad.h"
@@ -15,6 +17,8 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QElapsedTimer>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFrame>
 #include <QGridLayout>
@@ -22,14 +26,17 @@
 #include <QLabel>
 #include <QMainWindow>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
 #include <QSlider>
 #include <QSurfaceFormat>
 #include <QTimer>
+#include <QTouchEvent>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -48,6 +55,8 @@
 using namespace tcad;
 
 namespace {
+
+constexpr double kPi = 3.14159265358979323846;
 
 const char* kPbrVert = R"GLSL(
 #version 330 core
@@ -213,7 +222,6 @@ std::optional<QPointF> project_3d(const Vec3& p, const Mat4f& vp, double w, doub
     return QPointF((0.5 * (cx / cw) + 0.5) * w, (0.5 - 0.5 * (cy / cw)) * h);
 }
 
-// Safe recursive-descent arithmetic parser for CAD numpad expressions (+, -, *, /)
 struct ExprParser {
     const std::string& s;
     std::size_t pos = 0;
@@ -269,7 +277,6 @@ std::optional<double> eval_cad_expr(const QString& qexpr) {
     return val;
 }
 
-// 2D Kasa Circle / Axis-Aligned Rectangle Freehand Stroke Regularizer
 struct SketchRegularized {
     bool valid = false;
     bool is_circle = false;
@@ -290,11 +297,7 @@ SketchRegularized regularize_stroke_2d(const std::vector<Vec2>& pts) {
         x0 = std::min(x0, x); x1 = std::max(x1, x);
         y0 = std::min(y0, y); y1 = std::max(y1, y);
     }
-    double M[3][4] = {
-        {sxx, sxy, sx, sxz},
-        {sxy, syy, sy, syz},
-        {sx,  sy,  n,  sz}
-    };
+    double M[3][4] = {{sxx, sxy, sx, sxz}, {sxy, syy, sy, syz}, {sx, sy, n, sz}};
     bool solved = true;
     for (int col = 0; col < 3; ++col) {
         int piv = col;
@@ -311,8 +314,7 @@ SketchRegularized regularize_stroke_2d(const std::vector<Vec2>& pts) {
         }
     }
     if (solved) {
-        const double cx = 0.5 * M[0][3];
-        const double cy = 0.5 * M[1][3];
+        const double cx = 0.5 * M[0][3], cy = 0.5 * M[1][3];
         const double r2 = M[2][3] + cx * cx + cy * cy;
         if (r2 > 2.0) {
             const double r = std::sqrt(r2);
@@ -322,17 +324,14 @@ SketchRegularized regularize_stroke_2d(const std::vector<Vec2>& pts) {
                 err2 += dr * dr;
                 if (i > 0) {
                     double da = std::atan2(pts[i].y - cy, pts[i].x - cx) - std::atan2(pts[i-1].y - cy, pts[i-1].x - cx);
-                    while (da > 3.141592653589793) da -= 6.283185307179586;
-                    while (da < -3.141592653589793) da += 6.283185307179586;
+                    while (da > kPi) da -= 2.0 * kPi;
+                    while (da < -kPi) da += 2.0 * kPi;
                     ang_sum += da;
                 }
             }
-            const double rms = std::sqrt(err2 / n);
-            if (rms / std::max(1.0, r) < 0.24 && std::fabs(ang_sum) > 3.5) {
-                out.valid = true;
-                out.is_circle = true;
-                out.cx = std::round(cx * 2.0) / 2.0;
-                out.cy = std::round(cy * 2.0) / 2.0;
+            if (std::sqrt(err2 / n) / std::max(1.0, r) < 0.24 && std::fabs(ang_sum) > 3.5) {
+                out.valid = true; out.is_circle = true;
+                out.cx = std::round(cx * 2.0) / 2.0; out.cy = std::round(cy * 2.0) / 2.0;
                 out.r  = std::max(2.0, std::round(r * 2.0) / 2.0);
                 return out;
             }
@@ -341,12 +340,9 @@ SketchRegularized regularize_stroke_2d(const std::vector<Vec2>& pts) {
     const double rw = std::max(4.0, std::round((x1 - x0) * 2.0) / 2.0);
     const double rh = std::max(4.0, std::round((y1 - y0) * 2.0) / 2.0);
     if (rw >= 4.0 && rh >= 4.0) {
-        out.valid = true;
-        out.is_circle = false;
-        out.rx = std::round(x0 * 2.0) / 2.0;
-        out.ry = std::round(y0 * 2.0) / 2.0;
-        out.rw = rw;
-        out.rh = rh;
+        out.valid = true; out.is_circle = false;
+        out.rx = std::round(x0 * 2.0) / 2.0; out.ry = std::round(y0 * 2.0) / 2.0;
+        out.rw = rw; out.rh = rh;
     }
     return out;
 }
@@ -355,8 +351,7 @@ GLuint compile_shader(GLenum type, const char* src) {
     GLuint sh = glCreateShader(type);
     glShaderSource(sh, 1, &src, nullptr);
     glCompileShader(sh);
-    GLint ok = 0;
-    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    GLint ok = 0; glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
     if (!ok) {
         char log[1024]; glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
         throw std::runtime_error(std::string("GLSL compile error: ") + log);
@@ -448,9 +443,194 @@ void compute_bounds(RenderMeshData& m) {
     m.bbox_radius = std::max(15.0, 0.5 * std::sqrt((x1 - x0)*(x1 - x0) + (y1 - y0)*(y1 - y0) + (z1 - z0)*(z1 - z0)));
 }
 
-class CadViewportWidget;
+// 60fps Animated Ghost-Finger Gesture Preview Widget (used by Guided Coach & '?' Gesture Sheet)
+class GestureAnimWidget : public QWidget {
+public:
+    enum Kind { Orbit, PinchPan, PullArrow, SketchSnap, Undo2Tap, Redo3Tap, LoupeHold };
+    Kind kind = PinchPan;
+    double phase = 0.0;
 
-// Pure Qt 2D vector overlay for 3D Push/Pull gizmo & 2D Sketch-on-Face ink/constraints
+    explicit GestureAnimWidget(Kind k = PinchPan, QWidget* parent = nullptr) : QWidget(parent), kind(k) {
+        setFixedSize(62, 62);
+    }
+
+    void set_phase(double p) { phase = p; update(); }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setBrush(QColor(18, 58, 99, 18));
+        p.setPen(QPen(QColor(18, 58, 99, 45), 1.0));
+        p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 11, 11);
+
+        const double s = std::sin(phase * 2.0 * kPi);
+        const double u = std::fmod(phase, 1.0);
+        const QColor navy("#123a63");
+        const QColor teal("#0c7a6b");
+
+        if (kind == Orbit) {
+            p.setPen(QPen(navy, 1.8, Qt::DashLine));
+            p.drawArc(12, 22, 38, 22, 0, 180 * 16);
+            const double x = 31.0 + 13.0 * s;
+            const double y = 31.0 - 4.0 * std::cos(phase * 2.0 * kPi);
+            p.setBrush(QColor(12, 122, 107, 65)); p.setPen(QPen(teal, 2.0));
+            p.drawEllipse(QPointF(x, y), 7.5, 7.5);
+            p.setBrush(teal); p.drawEllipse(QPointF(x, y), 2.8, 2.8);
+        } else if (kind == PinchPan) {
+            p.setPen(QPen(navy, 1.4, Qt::DashLine));
+            p.drawLine(16, 46, 46, 16);
+            const double d = 7.0 + 6.5 * (0.5 + 0.5 * s);
+            p.setBrush(QColor(18, 58, 99, 55)); p.setPen(QPen(navy, 2.0));
+            p.drawEllipse(QPointF(31 - d, 31 + d), 6.2, 6.2);
+            p.setBrush(QColor(12, 122, 107, 65)); p.setPen(QPen(teal, 2.0));
+            p.drawEllipse(QPointF(31 + d, 31 - d), 6.2, 6.2);
+        } else if (kind == PullArrow) {
+            p.setBrush(QColor(18, 58, 99, 45)); p.setPen(QPen(navy, 1.8));
+            p.drawRoundedRect(16, 38, 30, 12, 3, 3);
+            const double ty = 19.0 + 6.5 * s;
+            p.setPen(QPen(teal, 3.0)); p.drawLine(QPointF(31, 38), QPointF(31, ty));
+            p.setBrush(teal); p.setPen(QPen(Qt::white, 1.6));
+            p.drawEllipse(QPointF(31, ty), 6.5, 6.5);
+        } else if (kind == SketchSnap) {
+            const bool snapped = (u > 0.48);
+            if (!snapped) {
+                QPainterPath rough;
+                rough.moveTo(18, 32);
+                rough.cubicTo(17, 17, 32, 13, 43, 21);
+                rough.cubicTo(49, 28, 44, 46, 28, 45);
+                rough.cubicTo(19, 44, 17, 37, 18, 32);
+                p.setPen(QPen(QColor("#3b82f6"), 2.2, Qt::DashLine));
+                p.setBrush(Qt::NoBrush);
+                p.drawPath(rough);
+            } else {
+                p.setPen(QPen(teal, 2.6));
+                p.setBrush(QColor(12, 122, 107, 45));
+                p.drawEllipse(QPointF(31, 31), 14.0, 14.0);
+            }
+        } else if (kind == Undo2Tap || kind == Redo3Tap) {
+            const int cnt = (kind == Undo2Tap) ? 2 : 3;
+            const double rad = 5.0 + 7.0 * u;
+            const int alpha = static_cast<int>(210 * (1.0 - 0.75 * u));
+            QColor col = (kind == Undo2Tap) ? teal : navy;
+            col.setAlpha(alpha);
+            p.setPen(QPen(col, 2.0));
+            p.setBrush(QColor(col.red(), col.green(), col.blue(), alpha / 3));
+            for (int i = 0; i < cnt; ++i) {
+                const double x = (cnt == 2) ? (22.0 + i * 18.0) : (16.0 + i * 15.0);
+                const double y = (cnt == 3 && i == 1) ? 25.0 : 34.0;
+                p.drawEllipse(QPointF(x, y), rad, rad);
+            }
+        } else if (kind == LoupeHold) {
+            p.setPen(QPen(teal, 2.2)); p.setBrush(QColor(12, 122, 107, 32));
+            p.drawEllipse(QPointF(31, 22), 11.5, 11.5);
+            p.setPen(QPen(teal, 1.4));
+            p.drawLine(25, 22, 37, 22); p.drawLine(31, 16, 31, 28);
+            const double fr = 4.5 + 4.0 * u;
+            p.setPen(Qt::NoPen); p.setBrush(QColor(18, 58, 99, static_cast<int>(150 * (1.0 - 0.6 * u))));
+            p.drawEllipse(QPointF(31, 47), fr, fr);
+        }
+    }
+};
+
+// Interactive 3D Orientation ViewCube Widget
+class ViewCubeWidget : public QWidget {
+public:
+    double yaw = 0.72, pitch = 0.52;
+    bool dark_theme = false;
+    std::function<void(const QString&)> on_snap;
+    std::function<void(double, double)> on_drag;
+
+    explicit ViewCubeWidget(QWidget* parent = nullptr) : QWidget(parent) {
+        setFixedSize(84, 84);
+        setCursor(Qt::OpenHandCursor);
+        setAccessibleName("3D ViewCube Orientation Control");
+    }
+
+protected:
+    struct CubeFace { QString name; Vec3 n; std::vector<Vec3> pts; QPolygonF poly; QPointF center; double dot; };
+
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setBrush(dark_theme ? QColor(22, 29, 39, 224) : QColor(250, 252, 255, 232));
+        p.setPen(QPen(dark_theme ? QColor(210, 226, 244, 48) : QColor(18, 58, 99, 44), 1.0));
+        p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 14, 14);
+
+        const Vec3 eye{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
+        const Mat4f vp = mat4_mul(perspective_gl(0.62f, 1.0f, 0.5f, 20.0f),
+                                  look_at_gl(eye * 5.1, Vec3{0, 0, 0}, Vec3{0, 0, 1}));
+
+        const std::vector<CubeFace> raw = {
+            {"TOP",   {0,0,1},  {{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}}, {}, {}, 0},
+            {"BOT",   {0,0,-1}, {{-1,1,-1},{1,1,-1},{1,-1,-1},{-1,-1,-1}}, {}, {}, 0},
+            {"FRONT", {0,-1,0}, {{-1,-1,-1},{1,-1,-1},{1,-1,1},{-1,-1,1}}, {}, {}, 0},
+            {"BACK",  {0,1,0},  {{1,1,-1},{-1,1,-1},{-1,1,1},{1,1,1}}, {}, {}, 0},
+            {"RIGHT", {1,0,0},  {{1,-1,-1},{1,1,-1},{1,1,1},{1,-1,1}}, {}, {}, 0},
+            {"LEFT",  {-1,0,0}, {{-1,1,-1},{-1,-1,-1},{-1,-1,1},{-1,1,1}}, {}, {}, 0},
+        };
+        visible_.clear();
+        for (auto f : raw) {
+            f.dot = f.n.dot(eye);
+            if (f.dot <= 0.04) continue;
+            QPointF c(0, 0);
+            for (const auto& v : f.pts) {
+                auto sp = project_3d(v, vp, width(), height());
+                if (sp) { f.poly << *sp; c += *sp; }
+            }
+            if (f.poly.size() == 4) { f.center = c / 4.0; visible_.push_back(f); }
+        }
+        std::sort(visible_.begin(), visible_.end(), [](const auto& a, const auto& b) { return a.dot < b.dot; });
+
+        QFont font = p.font(); font.setBold(true); font.setPointSize(7); p.setFont(font);
+        for (const auto& f : visible_) {
+            const int sh = static_cast<int>((dark_theme ? 36 : 212) + f.dot * 36);
+            QColor fill = (f.name == "TOP")
+                ? (dark_theme ? QColor(20, 184, 166, 95) : QColor(12, 122, 107, 45))
+                : QColor(sh, sh + (dark_theme ? 6 : 4), sh + (dark_theme ? 14 : 8));
+            p.setBrush(fill);
+            p.setPen(QPen(dark_theme ? QColor(210, 226, 244, 120) : QColor(18, 58, 99, 120), 1.3));
+            p.drawPolygon(f.poly);
+            p.setPen(dark_theme ? QColor("#eef4fa") : QColor("#123a63"));
+            p.drawText(QRectF(f.center.x() - 22, f.center.y() - 9, 44, 18), Qt::AlignCenter, f.name);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent* e) override {
+        if (e->button() != Qt::LeftButton) return;
+        dragging_ = true; moved_ = false; last_ = e->pos();
+        setCursor(Qt::ClosedHandCursor);
+    }
+    void mouseMoveEvent(QMouseEvent* e) override {
+        if (!dragging_) return;
+        const QPoint d = e->pos() - last_;
+        if (d.manhattanLength() > 3) moved_ = true;
+        if (moved_) {
+            last_ = e->pos();
+            if (on_drag) on_drag(-d.x() * 0.015, d.y() * 0.015);
+        }
+    }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (!dragging_) return;
+        dragging_ = false;
+        setCursor(Qt::OpenHandCursor);
+        if (!moved_ && !visible_.empty() && on_snap) {
+            QString best = "ISO"; double best_d = 1e9;
+            for (const auto& f : visible_) {
+                const double d = QLineF(e->pos(), f.center).length();
+                if (d < best_d) { best_d = d; best = f.name; }
+            }
+            on_snap(best);
+        }
+    }
+
+private:
+    std::vector<CubeFace> visible_;
+    bool dragging_ = false, moved_ = false;
+    QPoint last_;
+};
+
+// Transparent 2D Vector Overlay (3D Pulsing Push/Pull Gizmo, 2D Sketch Ink, Touch Ripples, 2.5x Loupe)
 class CadOverlayWidget : public QWidget {
 public:
     explicit CadOverlayWidget(QWidget* parent = nullptr) : QWidget(parent) {
@@ -468,6 +648,8 @@ protected:
     }
 };
 
+struct TouchRipple { QPointF pos; qint64 t0_ms; QColor color; };
+
 class CadViewportWidget : public QOpenGLWidget {
 public:
     double yaw = 0.72, pitch = 0.52, dist = 128.0;
@@ -475,22 +657,50 @@ public:
     uint32_t selected_pick_id = 0;
     bool dark_theme = false;
     bool sketch_mode = false;
+    bool loupe_active = false;
+    QPointF loupe_touch_px;
+    QImage loupe_snapshot;
     double sketch_plane_z = 18.0;
     std::vector<Vec2> sketch_raw_stroke;
     SketchRegularized sketch_shape;
     std::optional<QPointF> gizmo_tip_px;
     bool dragging_gizmo = false;
+    std::vector<TouchRipple> ripples;
+    double pulse_phase = 0.0;
 
-    std::function<void(uint32_t)> on_pick;
+    std::function<void(uint32_t, QPointF)> on_pick;
     std::function<void(double, bool)> on_gizmo_delta;
     std::function<void(bool)> on_orbit_state;
     std::function<void(const SketchRegularized&)> on_sketch_updated;
+    std::function<void(int)> on_multi_finger_tap;
+    std::function<void(bool)> on_double_tap;
+    std::function<void()> on_camera_changed;
 
     explicit CadViewportWidget(QWidget* parent = nullptr) : QOpenGLWidget(parent) {
         setMouseTracking(true);
+        setAttribute(Qt::WA_AcceptTouchEvents, true);
         setAccessibleName("TactileCAD 3D Viewport");
+        clock_.start();
         overlay_ = new CadOverlayWidget(this);
         overlay_->draw_fn = [this](QPainter& p) { paint_2d_overlay(p); };
+
+        long_press_timer_.setSingleShot(true);
+        connect(&long_press_timer_, &QTimer::timeout, this, [this]() {
+            if (!dragging_ || moved_ || sketch_mode || dragging_gizmo) return;
+            activate_loupe_at(press_pos_);
+        });
+    }
+
+    void add_ripple(QPointF pt, QColor col = QColor("#0c7a6b")) {
+        ripples.push_back({pt, clock_.elapsed(), col});
+        if (overlay_) overlay_->update();
+    }
+
+    void activate_loupe_at(QPointF pt) {
+        loupe_active = true;
+        loupe_touch_px = pt;
+        loupe_snapshot = grabFramebuffer();
+        if (overlay_) overlay_->update();
     }
 
     void set_mesh(const RenderMeshData& m, bool fit_camera) {
@@ -503,37 +713,22 @@ public:
         mesh_dirty_ = true;
         update();
         if (overlay_) overlay_->update();
+        if (on_camera_changed) on_camera_changed();
     }
 
-    void fit_view() {
-        yaw = 0.72; pitch = 0.52;
-        target = mesh_.bbox_center;
-        dist = std::max(75.0, mesh_.bbox_radius * 2.55);
-        update();
-        if (overlay_) overlay_->update();
-    }
-
-    void align_top_down_for_sketch() {
-        saved_yaw_ = yaw; saved_pitch_ = pitch; saved_dist_ = dist;
-        yaw = -1.5707963;
-        pitch = 1.48;
-        target = {mesh_.bbox_center.x, mesh_.bbox_center.y, sketch_plane_z};
-        dist = std::max(95.0, mesh_.bbox_radius * 2.45);
-        update();
-        if (overlay_) overlay_->update();
-    }
-
-    void restore_3d_after_sketch() {
-        yaw = saved_yaw_; pitch = saved_pitch_; dist = saved_dist_;
-        target = mesh_.bbox_center;
-        update();
-        if (overlay_) overlay_->update();
+    void pan_pixels(double dx, double dy) {
+        const double scale = dist * 0.0018;
+        const double rx = -std::sin(yaw), ry = std::cos(yaw);
+        const double ux = -std::sin(pitch) * std::cos(yaw), uy = -std::sin(pitch) * std::sin(yaw), uz = std::cos(pitch);
+        target.x += (-dx * rx + dy * ux) * scale;
+        target.y += (-dx * ry + dy * uy) * scale;
+        target.z += (dy * uz) * scale;
     }
 
     void simulate_circle_sketch(double cx, double cy, double r) {
         sketch_raw_stroke.clear();
         for (int i = 0; i <= 36; ++i) {
-            const double ang = 6.283185307179586 * i / 36.0;
+            const double ang = 2.0 * kPi * i / 36.0;
             const double jitter = ((i % 3) - 1) * 0.25;
             sketch_raw_stroke.push_back({cx + (r + jitter) * std::cos(ang), cy + (r - jitter) * std::sin(ang)});
         }
@@ -580,8 +775,78 @@ public:
     }
 
     CadOverlayWidget* overlay() const { return overlay_; }
+    const RenderMeshData& mesh() const { return mesh_; }
 
 protected:
+    bool event(QEvent* ev) override {
+        if (ev->type() == QEvent::NativeGesture) {
+            auto* ng = static_cast<QNativeGestureEvent*>(ev);
+            if (ng->gestureType() == Qt::ZoomNativeGesture) {
+                dist = std::clamp(dist * (1.0 - ng->value()), 25.0, 480.0);
+                update();
+                if (on_camera_changed) on_camera_changed();
+                return true;
+            } else if (ng->gestureType() == Qt::PanNativeGesture) {
+                pan_pixels(ng->delta().x(), ng->delta().y());
+                update();
+                if (on_camera_changed) on_camera_changed();
+                return true;
+            }
+        }
+        if (ev->type() == QEvent::TouchBegin || ev->type() == QEvent::TouchUpdate ||
+            ev->type() == QEvent::TouchEnd || ev->type() == QEvent::TouchCancel) {
+            auto* te = static_cast<QTouchEvent*>(ev);
+            const auto& pts = te->points();
+            // Reject wide palm contacts (>38 px ellipse)
+            std::vector<QPointF> valid;
+            for (const auto& pt : pts) {
+                if (pt.state() == QEventPoint::State::Released) continue;
+                const QSizeF ell = pt.ellipseDiameters();
+                if (ell.width() > 38.0 || ell.height() > 38.0) continue;
+                valid.push_back(pt.position());
+            }
+            if (ev->type() == QEvent::TouchBegin) {
+                touch_peak_ = static_cast<int>(valid.size());
+                touch_start_ms_ = clock_.elapsed();
+                touch_moved_ = false;
+                touch_last_pts_ = valid;
+                if (valid.size() == 2) {
+                    touch_dist0_ = QLineF(valid[0], valid[1]).length();
+                    touch_mid0_ = 0.5 * (valid[0] + valid[1]);
+                }
+                if (valid.size() >= 2) { long_press_timer_.stop(); return true; }
+            } else if (ev->type() == QEvent::TouchUpdate) {
+                touch_peak_ = std::max(touch_peak_, static_cast<int>(valid.size()));
+                if (!valid.empty()) touch_last_pts_ = valid;
+                if (valid.size() == 2) {
+                    long_press_timer_.stop();
+                    const double d = QLineF(valid[0], valid[1]).length();
+                    const QPointF mid = 0.5 * (valid[0] + valid[1]);
+                    if (QLineF(mid, touch_mid0_).length() > 8.0 || std::fabs(d - touch_dist0_) > 8.0) touch_moved_ = true;
+                    if (touch_dist0_ > 10.0 && d > 10.0) dist = std::clamp(dist * (touch_dist0_ / d), 25.0, 480.0);
+                    pan_pixels(mid.x() - touch_mid0_.x(), mid.y() - touch_mid0_.y());
+                    touch_dist0_ = d; touch_mid0_ = mid;
+                    if (on_orbit_state) on_orbit_state(true);
+                    update();
+                    if (on_camera_changed) on_camera_changed();
+                    return true;
+                }
+            } else if (ev->type() == QEvent::TouchEnd || ev->type() == QEvent::TouchCancel) {
+                if (touch_peak_ >= 2) {
+                    if (on_orbit_state) on_orbit_state(false);
+                    if (!touch_moved_ && (clock_.elapsed() - touch_start_ms_) < 320) {
+                        for (const auto& pt : touch_last_pts_) add_ripple(pt, touch_peak_ == 2 ? QColor("#0c7a6b") : QColor("#123a63"));
+                        if (on_multi_finger_tap) on_multi_finger_tap(touch_peak_);
+                    }
+                    touch_peak_ = 0;
+                    return true;
+                }
+                touch_peak_ = 0;
+            }
+        }
+        return QOpenGLWidget::event(ev);
+    }
+
     void resizeEvent(QResizeEvent* e) override {
         QOpenGLWidget::resizeEvent(e);
         if (overlay_) overlay_->setGeometry(rect());
@@ -634,7 +899,6 @@ protected:
         const Vec3 eye = compute_eye();
         const Mat4f vp = compute_vp(dw, dh);
 
-        // 1. Radial horizon-fading metric grid (keep FBO destination alpha strictly 1.0 via glBlendFuncSeparate!)
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         glUseProgram(prog_line_);
@@ -646,7 +910,6 @@ protected:
         glBindVertexArray(grid_vao_);
         glDrawArrays(GL_LINES, 0, grid_vert_count_);
 
-        // Origin X (red) and Y (green) orientation axes on ground plane
         glUniform1f(glGetUniformLocation(prog_line_, "uFadeRadius"), 0.0f);
         glBindVertexArray(axis_vao_);
         glUniform4f(glGetUniformLocation(prog_line_, "uColor"), 0.82f, 0.22f, 0.20f, 0.75f);
@@ -655,7 +918,6 @@ protected:
         glDrawArrays(GL_LINES, 2, 2);
         glDisable(GL_BLEND);
 
-        // 2. Studio PBR Solid with hardware polygonOffset (zero back-edge bleed!)
         if (index_count_ > 0) {
             glEnable(GL_POLYGON_OFFSET_FILL);
             glPolygonOffset(1.0f, 1.0f);
@@ -669,7 +931,6 @@ protected:
             glDisable(GL_POLYGON_OFFSET_FILL);
         }
 
-        // 3. Analytical B-Rep Edges with ZERO clip-space bias (strict depth occlusion!)
         if (edge_vert_count_ > 0) {
             glUseProgram(prog_line_);
             glUniformMatrix4fv(glGetUniformLocation(prog_line_, "uViewProj"), 1, GL_FALSE, vp.m);
@@ -686,6 +947,10 @@ protected:
         press_pos_ = e->pos();
         last_pos_ = e->pos();
         moved_ = false;
+        if (e->button() == Qt::MiddleButton || (e->button() == Qt::LeftButton && (e->modifiers() & Qt::ShiftModifier))) {
+            panning_mouse_ = true;
+            return;
+        }
         if (e->button() != Qt::LeftButton) return;
 
         if (sketch_mode) {
@@ -696,15 +961,29 @@ protected:
             if (overlay_) overlay_->update();
             return;
         }
-        if (gizmo_tip_px.has_value() && QLineF(e->pos(), *gizmo_tip_px).length() <= 22.0) {
+        if (gizmo_tip_px.has_value() && QLineF(e->pos(), *gizmo_tip_px).length() <= 24.0) {
             dragging_gizmo = true;
             if (on_orbit_state) on_orbit_state(true);
             return;
         }
         dragging_ = true;
+        long_press_timer_.start(280);
     }
 
     void mouseMoveEvent(QMouseEvent* e) override {
+        if (panning_mouse_) {
+            const QPoint d = e->pos() - last_pos_;
+            last_pos_ = e->pos();
+            pan_pixels(d.x(), d.y());
+            update();
+            if (on_camera_changed) on_camera_changed();
+            return;
+        }
+        if (loupe_active) {
+            loupe_touch_px = e->pos();
+            if (overlay_) overlay_->update();
+            return;
+        }
         if (drawing_sketch_) {
             if (auto pt = unproject_to_sketch_plane(e->pos())) {
                 if (sketch_raw_stroke.empty() || std::hypot(pt->x - sketch_raw_stroke.back().x, pt->y - sketch_raw_stroke.back().y) > 0.6) {
@@ -722,7 +1001,8 @@ protected:
         }
         if (!dragging_) return;
         const QPoint d = e->pos() - last_pos_;
-        if ((e->pos() - press_pos_).manhattanLength() > 4) {
+        if ((e->pos() - press_pos_).manhattanLength() > 5) {
+            long_press_timer_.stop();
             if (!moved_ && on_orbit_state) on_orbit_state(true);
             moved_ = true;
         }
@@ -731,10 +1011,23 @@ protected:
             pitch = std::clamp(pitch + d.y() * 0.008, -1.45, 1.45);
             last_pos_ = e->pos();
             update();
+            if (on_camera_changed) on_camera_changed();
         }
     }
 
     void mouseReleaseEvent(QMouseEvent* e) override {
+        long_press_timer_.stop();
+        if (panning_mouse_) { panning_mouse_ = false; return; }
+        if (loupe_active) {
+            loupe_active = false;
+            dragging_ = false;
+            const uint32_t pid = run_gpu_pick_at(e->pos().x(), e->pos().y());
+            selected_pick_id = pid;
+            add_ripple(e->pos(), pid ? QColor("#0c7a6b") : QColor("#5b6e82"));
+            if (on_pick) on_pick(pid, e->pos());
+            update();
+            return;
+        }
         if (drawing_sketch_) {
             drawing_sketch_ = false;
             sketch_shape = regularize_stroke_2d(sketch_raw_stroke);
@@ -752,9 +1045,18 @@ protected:
         dragging_ = false;
         if (moved_ && on_orbit_state) on_orbit_state(false);
         if (was_click && !sketch_mode && (e->button() == Qt::LeftButton || e->button() == Qt::RightButton)) {
+            const qint64 now = clock_.elapsed();
+            const bool is_dbl = (now - last_tap_ms_ < 320) && QLineF(e->pos(), last_tap_pos_).length() < 28.0;
             const uint32_t pid = run_gpu_pick_at(e->pos().x(), e->pos().y());
+            add_ripple(e->pos(), pid ? QColor("#0c7a6b") : QColor("#5b6e82"));
+            if (is_dbl && e->button() == Qt::LeftButton) {
+                last_tap_ms_ = 0;
+                if (on_double_tap) on_double_tap(pid != 0);
+                return;
+            }
+            last_tap_ms_ = now; last_tap_pos_ = e->pos();
             selected_pick_id = pid;
-            if (on_pick) on_pick(pid);
+            if (on_pick) on_pick(pid, e->pos());
             update();
         }
     }
@@ -762,6 +1064,7 @@ protected:
     void wheelEvent(QWheelEvent* e) override {
         dist = std::clamp(dist * (e->angleDelta().y() > 0 ? 0.9 : 1.1), 25.0, 480.0);
         update();
+        if (on_camera_changed) on_camera_changed();
     }
 
 private:
@@ -803,12 +1106,18 @@ private:
         const Mat4f vp = compute_vp(std::max(1, width()), std::max(1, height()));
         const double w = width(), h = height();
 
-        // 1. 3D Direct Manipulation Push/Pull Gizmo Arrow when a face is selected
+        // 1. 3D Direct Manipulation Push/Pull Gizmo with breathing animated ring
         if (selected_pick_id != 0 && !sketch_mode) {
             const auto a = project_3d({mesh_.bbox_center.x, mesh_.bbox_center.y, sketch_plane_z}, vp, w, h);
             const auto b = project_3d({mesh_.bbox_center.x, mesh_.bbox_center.y, sketch_plane_z + 18.0}, vp, w, h);
             if (a && b) {
                 gizmo_tip_px = *b;
+                const double pulse = 0.5 + 0.5 * std::sin(pulse_phase * 2.0 * kPi);
+                if (!dragging_gizmo) {
+                    p.setPen(QPen(QColor(12, 122, 107, static_cast<int>(55 + 115 * (1.0 - pulse))), 2.5));
+                    p.setBrush(Qt::NoBrush);
+                    p.drawEllipse(*b, 15.0 + 11.0 * pulse, 15.0 + 11.0 * pulse);
+                }
                 p.setPen(QPen(QColor("#0c7a6b"), 3.5));
                 p.drawLine(*a, *b);
                 p.setBrush(QColor(dragging_gizmo ? "#b86e18" : "#0c7a6b"));
@@ -820,11 +1129,49 @@ private:
             }
         }
 
-        // 2. Active 2D Sketch-on-Face Ink + Regularized Constrained Profile
+        // 2. Live Animated Touch Contact Ripples
+        const qint64 now = clock_.elapsed();
+        ripples.erase(std::remove_if(ripples.begin(), ripples.end(),
+            [now](const TouchRipple& r) { return now - r.t0_ms > 460; }), ripples.end());
+        for (const auto& r : ripples) {
+            const double u = static_cast<double>(now - r.t0_ms) / 460.0;
+            QColor c = r.color; c.setAlpha(static_cast<int>(220 * (1.0 - u)));
+            p.setPen(QPen(c, 3.0 * (1.0 - 0.5 * u)));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(r.pos, 10.0 + u * 34.0, 10.0 + u * 34.0);
+        }
+
+        // 3. Live 2.5x Offset Magnifying Loupe (>= 96 px above fingertip with 1px crosshair)
+        if (loupe_active && !loupe_snapshot.isNull()) {
+            const double R = 56.0;
+            double lx = std::clamp(loupe_touch_px.x(), R + 12.0, w - R - 12.0);
+            double ly = loupe_touch_px.y() - (92.0 + R);
+            if (ly < R + 64.0) ly = loupe_touch_px.y() + (92.0 + R);
+            const QRectF dest(lx - R, ly - R, 2.0 * R, 2.0 * R);
+
+            const double dpr = devicePixelRatioF();
+            const double src_half = (R / 2.5) * dpr;
+            const QRectF src(loupe_touch_px.x() * dpr - src_half, loupe_touch_px.y() * dpr - src_half,
+                             2.0 * src_half, 2.0 * src_half);
+            p.save();
+            QPainterPath clip; clip.addEllipse(dest);
+            p.setClipPath(clip);
+            p.drawImage(dest, loupe_snapshot, src);
+            p.restore();
+            p.setPen(QPen(QColor("#0c7a6b"), 3.0));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(dest);
+            p.setPen(QPen(QColor("#0c7a6b"), 1.4));
+            p.drawLine(QPointF(lx - 14, ly), QPointF(lx + 14, ly));
+            p.drawLine(QPointF(lx, ly - 14), QPointF(lx, ly + 14));
+            p.setPen(QPen(QColor(12, 122, 107, 130), 1.5, Qt::DashLine));
+            p.drawLine(QPointF(lx, ly + R), loupe_touch_px);
+        }
+
+        // 4. Active 2D Sketch-on-Face Ink + Regularized Constrained Profile
         if (sketch_mode) {
             if (sketch_raw_stroke.size() > 1) {
-                QPainterPath ink;
-                bool started = false;
+                QPainterPath ink; bool started = false;
                 for (const auto& pt : sketch_raw_stroke) {
                     if (auto sp = project_3d({pt.x, pt.y, sketch_plane_z + 0.25}, vp, w, h)) {
                         if (!started) { ink.moveTo(*sp); started = true; } else ink.lineTo(*sp);
@@ -835,16 +1182,14 @@ private:
                 p.drawPath(ink);
             }
             if (sketch_shape.valid) {
-                QPainterPath reg;
-                bool started = false;
-                QString tag;
+                QPainterPath reg; bool started = false; QString tag;
                 Vec3 label_pt{0, 0, sketch_plane_z + 0.35};
                 if (sketch_shape.is_circle) {
                     for (int k = 0; k <= 48; ++k) {
-                        const double ang = 6.283185307179586 * k / 48.0;
-                        const double x = sketch_shape.cx + sketch_shape.r * std::cos(ang);
-                        const double y = sketch_shape.cy + sketch_shape.r * std::sin(ang);
-                        if (auto sp = project_3d({x, y, sketch_plane_z + 0.35}, vp, w, h)) {
+                        const double ang = 2.0 * kPi * k / 48.0;
+                        if (auto sp = project_3d({sketch_shape.cx + sketch_shape.r * std::cos(ang),
+                                                  sketch_shape.cy + sketch_shape.r * std::sin(ang),
+                                                  sketch_plane_z + 0.35}, vp, w, h)) {
                             if (!started) { reg.moveTo(*sp); started = true; } else reg.lineTo(*sp);
                         }
                     }
@@ -852,11 +1197,9 @@ private:
                     tag = QString("Circle R=%1 mm").arg(sketch_shape.r, 0, 'f', 1);
                 } else {
                     const Vec2 corners[5] = {
-                        {sketch_shape.rx, sketch_shape.ry},
-                        {sketch_shape.rx + sketch_shape.rw, sketch_shape.ry},
+                        {sketch_shape.rx, sketch_shape.ry}, {sketch_shape.rx + sketch_shape.rw, sketch_shape.ry},
                         {sketch_shape.rx + sketch_shape.rw, sketch_shape.ry + sketch_shape.rh},
-                        {sketch_shape.rx, sketch_shape.ry + sketch_shape.rh},
-                        {sketch_shape.rx, sketch_shape.ry}
+                        {sketch_shape.rx, sketch_shape.ry + sketch_shape.rh}, {sketch_shape.rx, sketch_shape.ry}
                     };
                     for (const auto& c : corners) {
                         if (auto sp = project_3d({c.x, c.y, sketch_plane_z + 0.35}, vp, w, h)) {
@@ -871,8 +1214,7 @@ private:
                 p.drawPath(reg);
                 if (auto lp = project_3d(label_pt, vp, w, h)) {
                     QRectF box(lp->x() - 62, lp->y() - 13, 124, 26);
-                    p.setBrush(QColor(18, 58, 99, 225));
-                    p.setPen(Qt::NoPen);
+                    p.setBrush(QColor(18, 58, 99, 225)); p.setPen(Qt::NoPen);
                     p.drawRoundedRect(box, 8, 8);
                     p.setPen(Qt::white);
                     QFont f = p.font(); f.setBold(true); f.setPointSize(9); p.setFont(f);
@@ -923,9 +1265,13 @@ private:
     }
 
     CadOverlayWidget* overlay_ = nullptr;
-    bool gl_ready_ = false, mesh_dirty_ = false, dragging_ = false, moved_ = false, drawing_sketch_ = false;
-    double saved_yaw_ = 0.72, saved_pitch_ = 0.52, saved_dist_ = 128.0;
-    QPoint press_pos_, last_pos_;
+    QElapsedTimer clock_;
+    QTimer long_press_timer_;
+    bool gl_ready_ = false, mesh_dirty_ = false, dragging_ = false, moved_ = false, drawing_sketch_ = false, panning_mouse_ = false;
+    QPoint press_pos_, last_pos_, last_tap_pos_;
+    qint64 last_tap_ms_ = 0;
+    int touch_peak_ = 0; qint64 touch_start_ms_ = 0; bool touch_moved_ = false;
+    double touch_dist0_ = 0.0; QPointF touch_mid0_; std::vector<QPointF> touch_last_pts_;
     GLuint prog_pbr_ = 0, prog_line_ = 0, prog_pick_ = 0;
     GLuint grid_vao_ = 0, grid_vbo_ = 0, axis_vao_ = 0, axis_vbo_ = 0;
     GLuint mesh_vao_ = 0, mesh_vbo_ = 0, mesh_ebo_ = 0, edge_vao_ = 0, edge_vbo_ = 0;
@@ -937,7 +1283,7 @@ private:
 
 class TactileCadWindow : public QMainWindow {
 public:
-    TactileCadWindow() {
+    TactileCadWindow(bool force_tour) {
         setWindowTitle("TactileCAD - Native C++20 DCEL & OpenCASCADE CAD");
         resize(1280, 800);
 
@@ -947,41 +1293,75 @@ public:
         build_hud_widgets();
         apply_theme();
 
-        viewport_->on_pick = [this](uint32_t pid) {
+        QSettings settings("TactileCAD", "StudioMVP");
+        if (force_tour || !settings.value("coach_seen_v1", false).toBool()) coach_step_ = 0;
+        else coach_step_ = -1;
+
+        viewport_->on_camera_changed = [this]() {
+            viewcube_->yaw = viewport_->yaw;
+            viewcube_->pitch = viewport_->pitch;
+            viewcube_->update();
+        };
+        viewport_->on_pick = [this](uint32_t pid, QPointF pt) {
             fsm_state_ = pid ? 2 : 0;
+            if (pid) {
+                open_radial_menu(pt);
+                complete_coach_step(1);
+            } else {
+                close_radial_menu();
+            }
             update_hud_layout();
             refresh_status_labels();
         };
         viewport_->on_orbit_state = [this](bool orbiting) {
-            top_bar_->setVisible(!orbiting);
-            context_bar_->setVisible(!orbiting && fsm_state_ != 5 && !viewport_->sketch_mode);
-            sketch_bar_->setVisible(!orbiting && viewport_->sketch_mode);
-            if (inspector_detent_ > 0) inspector_->setVisible(!orbiting);
+            orbiting_ = orbiting;
+            if (orbiting) { close_radial_menu(); complete_coach_step(0); }
+            update_hud_layout();
+        };
+        viewport_->on_multi_finger_tap = [this](int fingers) {
+            if (fingers == 2) do_undo(true);
+            else if (fingers == 3) do_redo(true);
+            else if (fingers >= 4) toggle_zen_mode();
+        };
+        viewport_->on_double_tap = [this](bool hit_part) {
+            close_radial_menu();
+            snap_standard_view(hit_part ? "TOP" : "ISO");
         };
         viewport_->on_gizmo_delta = [this](double dz, bool finished) {
             if (doc_.features.empty() || doc_.features[0].type != FeatureType::BaseExtrude) return;
             if (!gizmo_undo_pushed_ && std::fabs(dz) > 0.01) {
                 push_undo();
                 gizmo_undo_pushed_ = true;
+                gizmo_accum_h_ = doc_.features[0].height_or_depth;
             }
             if (std::fabs(dz) > 0.01) {
-                doc_.features[0].height_or_depth = std::clamp(doc_.features[0].height_or_depth + dz, 6.0, 60.0);
-                rebuild_model(false);
+                const double scale = (snap_step_mm_ <= 0.15) ? 0.35 : 1.0;
+                gizmo_accum_h_ = std::clamp(gizmo_accum_h_ + dz * scale, 6.0, 60.0);
+                const double snapped = std::round(gizmo_accum_h_ / snap_step_mm_) * snap_step_mm_;
+                if (std::fabs(snapped - doc_.features[0].height_or_depth) >= snap_step_mm_ * 0.5) {
+                    doc_.features[0].height_or_depth = snapped;
+                    rebuild_model(false);
+                }
             }
-            if (finished) gizmo_undo_pushed_ = false;
+            if (finished) { gizmo_undo_pushed_ = false; complete_coach_step(1); }
         };
-        viewport_->on_sketch_updated = [this](const SketchRegularized&) { refresh_status_labels(); };
+        viewport_->on_sketch_updated = [this](const SketchRegularized&) {
+            complete_coach_step(2);
+            refresh_status_labels();
+        };
+
+        // 30 Hz UI animation clock (camera easing, pulsing gizmo, touch ripples, animated ghost-finger hints)
+        anim_timer_ = new QTimer(this);
+        anim_timer_->setInterval(33);
+        connect(anim_timer_, &QTimer::timeout, this, [this]() { on_anim_tick(); });
+        anim_timer_->start();
 
         doc_ = make_preset(0);
         rebuild_model(true);
         update_hud_layout();
     }
 
-    void toggle_inspector(int detent) {
-        inspector_detent_ = detent;
-        update_hud_layout();
-    }
-
+    void toggle_inspector(int detent) { inspector_detent_ = detent; update_hud_layout(); }
     void set_kernel_occt(bool use_occt) {
         use_occt_ = use_occt;
         btn_kernel_->setText(use_occt_ ? "OCCT 7.9" : "DCEL");
@@ -989,20 +1369,38 @@ public:
         apply_theme();
         rebuild_model(false);
     }
-
     void open_numpad() {
+        close_radial_menu();
         numpad_expr_ = QString::number(doc_.features.empty() ? 18.0 : doc_.features[0].height_or_depth, 'f', 1);
         fsm_state_ = 5;
         update_hud_layout();
         refresh_status_labels();
     }
+    void set_coach_step(int s) { coach_step_ = s; update_hud_layout(); }
+    void open_gesture_guide(bool show) { gesture_sheet_->setVisible(show); update_hud_layout(); }
+    void open_radial_at_center() {
+        viewport_->selected_pick_id = 0x40000016u;
+        fsm_state_ = 2;
+        open_radial_menu(QPointF(viewport_->width() * 0.5, viewport_->height() * 0.5));
+        update_hud_layout();
+        viewport_->update();
+    }
+    void trigger_loupe_demo() {
+        viewport_->repaint();
+        QApplication::processEvents();
+        viewport_->activate_loupe_at(QPointF(viewport_->width() * 0.5, viewport_->height() * 0.52));
+    }
 
     void enter_sketch_mode() {
+        close_radial_menu();
+        saved_yaw_ = viewport_->yaw; saved_pitch_ = viewport_->pitch; saved_dist_ = viewport_->dist;
         viewport_->sketch_mode = true;
         viewport_->sketch_raw_stroke.clear();
         viewport_->sketch_shape = {};
         fsm_state_ = 4;
-        viewport_->align_top_down_for_sketch();
+        animate_camera_to(-kPi * 0.5, 1.50, std::max(95.0, current_mesh_.bbox_radius * 2.45),
+                          {current_mesh_.bbox_center.x, current_mesh_.bbox_center.y, current_mesh_.bbox_zmax});
+        complete_coach_step(2);
         update_hud_layout();
         refresh_status_labels();
     }
@@ -1012,13 +1410,18 @@ public:
         viewport_->sketch_raw_stroke.clear();
         viewport_->sketch_shape = {};
         fsm_state_ = 0;
-        viewport_->restore_3d_after_sketch();
+        animate_camera_to(saved_yaw_, saved_pitch_, saved_dist_, current_mesh_.bbox_center);
         update_hud_layout();
         refresh_status_labels();
     }
 
     bool verify_sketch_test() {
         enter_sketch_mode();
+        // Snap camera immediately for deterministic screenshot capture
+        cam_anim_active_ = false;
+        viewport_->yaw = -kPi * 0.5; viewport_->pitch = 1.50;
+        viewport_->target = {current_mesh_.bbox_center.x, current_mesh_.bbox_center.y, current_mesh_.bbox_zmax};
+        viewport_->dist = std::max(95.0, current_mesh_.bbox_radius * 2.45);
         viewport_->simulate_circle_sketch(40.0, 25.0, 6.0);
         const bool ok = viewport_->sketch_shape.valid && viewport_->sketch_shape.is_circle &&
                         std::fabs(viewport_->sketch_shape.r - 6.0) < 0.51;
@@ -1049,6 +1452,118 @@ private:
         redo_stack_.clear();
     }
 
+    void show_echo(const QString& text) {
+        echo_lbl_->setText(text);
+        echo_lbl_->adjustSize();
+        const int ew = echo_lbl_->width() + 28, eh = 40;
+        echo_lbl_->setGeometry((viewport_->width() - ew) / 2, static_cast<int>(viewport_->height() * 0.44), ew, eh);
+        echo_lbl_->setVisible(true);
+        echo_lbl_->raise();
+        echo_timer_.start(900);
+    }
+
+    void do_undo(bool from_gesture) {
+        if (undo_stack_.empty()) { if (from_gesture) show_echo("Nothing to Undo"); return; }
+        redo_stack_.push_back(serialize_project_tcad(doc_));
+        doc_ = deserialize_project_tcad(undo_stack_.back());
+        undo_stack_.pop_back();
+        rebuild_model(false);
+        if (from_gesture) show_echo("Undo");
+        complete_coach_step(3);
+    }
+
+    void do_redo(bool from_gesture) {
+        if (redo_stack_.empty()) { if (from_gesture) show_echo("Nothing to Redo"); return; }
+        undo_stack_.push_back(serialize_project_tcad(doc_));
+        doc_ = deserialize_project_tcad(redo_stack_.back());
+        redo_stack_.pop_back();
+        rebuild_model(false);
+        if (from_gesture) show_echo("Redo");
+        complete_coach_step(3);
+    }
+
+    void toggle_zen_mode() {
+        zen_mode_ = !zen_mode_;
+        if (zen_mode_) close_radial_menu();
+        update_hud_layout();
+        show_echo(zen_mode_ ? "Zen Mode" : "HUD Restored");
+    }
+
+    void animate_camera_to(double tyaw, double tpitch, double tdist, Vec3 ttgt) {
+        cam_from_yaw_ = viewport_->yaw; cam_from_pitch_ = viewport_->pitch;
+        cam_from_dist_ = viewport_->dist; cam_from_tgt_ = viewport_->target;
+        cam_to_yaw_ = tyaw; cam_to_pitch_ = tpitch; cam_to_dist_ = tdist; cam_to_tgt_ = ttgt;
+        cam_anim_t_ = 0.0; cam_anim_active_ = true;
+    }
+
+    void snap_standard_view(const QString& name) {
+        const Vec3 c = current_mesh_.bbox_center;
+        const double d = std::max(75.0, current_mesh_.bbox_radius * 2.55);
+        double ty = 0.72, tp = 0.52;
+        if (name == "TOP")        { ty = -kPi * 0.5; tp = 1.52; }
+        else if (name == "BOT")   { ty = -kPi * 0.5; tp = -1.52; }
+        else if (name == "FRONT") { ty = -kPi * 0.5; tp = 0.02; }
+        else if (name == "BACK")  { ty =  kPi * 0.5; tp = 0.02; }
+        else if (name == "RIGHT") { ty =  0.0;       tp = 0.02; }
+        else if (name == "LEFT")  { ty =  kPi;       tp = 0.02; }
+        animate_camera_to(ty, tp, d, c);
+        show_echo(name + " View");
+        complete_coach_step(0);
+    }
+
+    void on_anim_tick() {
+        anim_phase_ = std::fmod(anim_phase_ + 0.022, 1.0);
+        viewport_->pulse_phase = anim_phase_;
+        if (coach_card_->isVisible()) coach_anim_->set_phase(anim_phase_);
+        if (gesture_sheet_->isVisible()) {
+            for (auto* w : guide_anims_) w->set_phase(anim_phase_);
+        }
+        if (cam_anim_active_) {
+            cam_anim_t_ = std::min(1.0, cam_anim_t_ + 0.11);
+            const double e = 1.0 - std::pow(1.0 - cam_anim_t_, 3.0);
+            viewport_->yaw   = cam_from_yaw_   + (cam_to_yaw_   - cam_from_yaw_)   * e;
+            viewport_->pitch = cam_from_pitch_ + (cam_to_pitch_ - cam_from_pitch_) * e;
+            viewport_->dist  = cam_from_dist_  + (cam_to_dist_  - cam_from_dist_)  * e;
+            viewport_->target = {
+                cam_from_tgt_.x + (cam_to_tgt_.x - cam_from_tgt_.x) * e,
+                cam_from_tgt_.y + (cam_to_tgt_.y - cam_from_tgt_.y) * e,
+                cam_from_tgt_.z + (cam_to_tgt_.z - cam_from_tgt_.z) * e
+            };
+            viewcube_->yaw = viewport_->yaw; viewcube_->pitch = viewport_->pitch; viewcube_->update();
+            viewport_->update();
+            if (cam_anim_t_ >= 1.0) cam_anim_active_ = false;
+        } else if (!viewport_->ripples.empty() || viewport_->selected_pick_id != 0) {
+            viewport_->overlay()->update();
+        }
+    }
+
+    void open_radial_menu(QPointF pt) {
+        const int sz = 216;
+        const int x = std::clamp(static_cast<int>(pt.x()) - sz / 2, 16, std::max(16, viewport_->width() - sz - 16));
+        const int y = std::clamp(static_cast<int>(pt.y()) - sz / 2, 72, std::max(72, viewport_->height() - sz - 80));
+        radial_open_ = true;
+        radial_frame_->setGeometry(x, y, sz, sz);
+        radial_frame_->setVisible(true);
+        radial_frame_->raise();
+    }
+
+    void close_radial_menu() {
+        radial_open_ = false;
+        radial_frame_->setVisible(false);
+    }
+
+    void complete_coach_step(int idx) {
+        if (coach_step_ != idx) return;
+        if (idx < 3) { coach_step_ = idx + 1; update_hud_layout(); }
+        else { dismiss_coach(); show_echo("Ready to Design"); }
+    }
+
+    void dismiss_coach() {
+        coach_step_ = -1;
+        QSettings("TactileCAD", "StudioMVP").setValue("coach_seen_v1", true);
+        update_hud_layout();
+    }
+
     void commit_sketch_feature(const QString& mode) {
         if (!viewport_->sketch_shape.valid) return;
         push_undo();
@@ -1058,25 +1573,18 @@ private:
         if (mode == "hole" && sk.is_circle) {
             f.type = FeatureType::ThroughHole;
             f.name = "Sketched Hole R" + std::to_string(static_cast<int>(std::round(sk.r)));
-            f.circle_center = {sk.cx, sk.cy};
-            f.radius = sk.r;
+            f.circle_center = {sk.cx, sk.cy}; f.radius = sk.r;
         } else if (mode == "boss") {
-            f.type = FeatureType::FaceBoss;
-            f.host_face_tag = "CapTop";
-            f.height_or_depth = 6.0;
+            f.type = FeatureType::FaceBoss; f.host_face_tag = "CapTop"; f.height_or_depth = 6.0;
             if (sk.is_circle) {
                 f.name = "Sketched Boss R" + std::to_string(static_cast<int>(std::round(sk.r)));
-                f.is_circle_profile = true;
-                f.circle_center = {sk.cx, sk.cy};
-                f.radius = sk.r;
+                f.is_circle_profile = true; f.circle_center = {sk.cx, sk.cy}; f.radius = sk.r;
             } else {
                 f.name = "Sketched Rect Boss";
                 f.profile_pts = {{sk.rx, sk.ry}, {sk.rx + sk.rw, sk.ry}, {sk.rx + sk.rw, sk.ry + sk.rh}, {sk.rx, sk.ry + sk.rh}};
             }
         } else {
-            f.type = FeatureType::FacePocket;
-            f.host_face_tag = "CapTop";
-            f.height_or_depth = 5.0;
+            f.type = FeatureType::FacePocket; f.host_face_tag = "CapTop"; f.height_or_depth = 5.0;
             if (sk.is_circle) {
                 f.name = "Sketched Circular Pocket";
                 f.profile_pts = {{sk.cx - sk.r, sk.cy - sk.r}, {sk.cx + sk.r, sk.cy - sk.r}, {sk.cx + sk.r, sk.cy + sk.r}, {sk.cx - sk.r, sk.cy + sk.r}};
@@ -1098,8 +1606,7 @@ private:
         top_bar_ = new QFrame(viewport_);
         top_bar_->setObjectName("hudCard");
         auto* tbl = new QHBoxLayout(top_bar_);
-        tbl->setContentsMargins(10, 4, 10, 4);
-        tbl->setSpacing(6);
+        tbl->setContentsMargins(10, 4, 10, 4); tbl->setSpacing(6);
 
         auto* brand = new QLabel("TactileCAD", top_bar_);
         brand->setObjectName("brandLabel");
@@ -1108,12 +1615,9 @@ private:
         preset_combo_ = new QComboBox(top_bar_);
         preset_combo_->setAccessibleName("Part Preset Selector");
         preset_combo_->addItems({"Sensor Housing", "Turned Flange", "Shelled Enclosure"});
-        preset_combo_->setMinimumWidth(138);
+        preset_combo_->setMinimumWidth(136);
         connect(preset_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
-            push_undo();
-            preset_idx_ = idx;
-            doc_ = make_preset(idx);
-            rebuild_model(true);
+            push_undo(); close_radial_menu(); preset_idx_ = idx; doc_ = make_preset(idx); rebuild_model(true);
         });
         tbl->addWidget(preset_combo_);
 
@@ -1126,93 +1630,142 @@ private:
         tbl->addWidget(btn_kernel_);
 
         auto* btn_undo = new QPushButton("Undo", top_bar_);
-        connect(btn_undo, &QPushButton::clicked, this, [this]() {
-            if (undo_stack_.empty()) return;
-            redo_stack_.push_back(serialize_project_tcad(doc_));
-            doc_ = deserialize_project_tcad(undo_stack_.back());
-            undo_stack_.pop_back();
-            rebuild_model(false);
-        });
+        connect(btn_undo, &QPushButton::clicked, this, [this]() { do_undo(false); });
         tbl->addWidget(btn_undo);
 
         auto* btn_redo = new QPushButton("Redo", top_bar_);
-        connect(btn_redo, &QPushButton::clicked, this, [this]() {
-            if (redo_stack_.empty()) return;
-            undo_stack_.push_back(serialize_project_tcad(doc_));
-            doc_ = deserialize_project_tcad(redo_stack_.back());
-            redo_stack_.pop_back();
-            rebuild_model(false);
-        });
+        connect(btn_redo, &QPushButton::clicked, this, [this]() { do_redo(false); });
         tbl->addWidget(btn_redo);
 
         auto* btn_tree = new QPushButton("Tree", top_bar_);
         btn_tree->setAccessibleName("Toggle Feature Tree");
-        connect(btn_tree, &QPushButton::clicked, this, [this]() {
-            inspector_detent_ = inspector_detent_ == 0 ? 1 : 0;
+        connect(btn_tree, &QPushButton::clicked, this, [this]() { inspector_detent_ = inspector_detent_ == 0 ? 1 : 0; update_hud_layout(); });
+        tbl->addWidget(btn_tree);
+
+        btn_hand_ = new QPushButton("RH", top_bar_);
+        btn_hand_->setToolTip("Mirror Left / Right Handed Layout");
+        connect(btn_hand_, &QPushButton::clicked, this, [this]() {
+            left_handed_ = !left_handed_;
+            btn_hand_->setText(left_handed_ ? "LH" : "RH");
+            update_hud_layout();
+            show_echo(left_handed_ ? "Left-Handed Layout" : "Right-Handed Layout");
+        });
+        tbl->addWidget(btn_hand_);
+
+        auto* btn_guide = new QPushButton("?", top_bar_);
+        btn_guide->setToolTip("Animated Multi-Finger Gesture Guide");
+        btn_guide->setAccessibleName("Open Animated Gesture Guide");
+        connect(btn_guide, &QPushButton::clicked, this, [this]() {
+            gesture_sheet_->setVisible(!gesture_sheet_->isVisible());
             update_hud_layout();
         });
-        tbl->addWidget(btn_tree);
+        tbl->addWidget(btn_guide);
 
         auto* btn_theme = new QPushButton("Theme", top_bar_);
         connect(btn_theme, &QPushButton::clicked, this, [this]() {
             dark_theme_ = !dark_theme_;
             viewport_->dark_theme = dark_theme_;
-            apply_theme();
-            viewport_->update();
+            viewcube_->dark_theme = dark_theme_;
+            apply_theme(); viewport_->update(); viewcube_->update();
         });
         tbl->addWidget(btn_theme);
 
-        // 2. Floating Bottom Context Bar (Hick's Law <= 7 actions)
+        // 2. Interactive 3D ViewCube + ISO Button
+        viewcube_wrap_ = new QWidget(viewport_);
+        auto* vcl = new QVBoxLayout(viewcube_wrap_);
+        vcl->setContentsMargins(0, 0, 0, 0); vcl->setSpacing(4);
+        viewcube_ = new ViewCubeWidget(viewcube_wrap_);
+        viewcube_->on_snap = [this](const QString& name) { snap_standard_view(name); };
+        viewcube_->on_drag = [this](double dyaw, double dpitch) {
+            cam_anim_active_ = false;
+            viewport_->yaw += dyaw;
+            viewport_->pitch = std::clamp(viewport_->pitch + dpitch, -1.45, 1.45);
+            viewcube_->yaw = viewport_->yaw; viewcube_->pitch = viewport_->pitch;
+            viewcube_->update(); viewport_->update();
+        };
+        auto* btn_iso = new QPushButton("ISO", viewcube_wrap_);
+        btn_iso->setFixedWidth(56);
+        connect(btn_iso, &QPushButton::clicked, this, [this]() { snap_standard_view("ISO"); });
+        vcl->addWidget(viewcube_, 0, Qt::AlignHCenter);
+        vcl->addWidget(btn_iso, 0, Qt::AlignHCenter);
+
+        // 3. Bimanual Thumb Snap Modifier Pill
+        btn_thumb_snap_ = new QPushButton("SNAP\n1.0 mm", viewport_);
+        btn_thumb_snap_->setObjectName("hudCard");
+        btn_thumb_snap_->setAccessibleName("Bimanual Thumb Snap Precision");
+        btn_thumb_snap_->setFixedSize(72, 48);
+        connect(btn_thumb_snap_, &QPushButton::clicked, this, [this]() {
+            snap_step_mm_ = (snap_step_mm_ >= 0.9) ? 0.5 : ((snap_step_mm_ >= 0.4) ? 0.1 : 1.0);
+            btn_thumb_snap_->setText(QString("SNAP\n%1 mm").arg(snap_step_mm_, 0, 'f', 1));
+            btn_thumb_snap_->setProperty("accent", snap_step_mm_ <= 0.15);
+            apply_theme();
+            show_echo(QString("Snap %1 mm").arg(snap_step_mm_, 0, 'f', 1));
+        });
+
+        // 4. Contextual Radial / Pie Marking Menu (6 radial buttons around picked entity)
+        radial_frame_ = new QWidget(viewport_);
+        radial_frame_->setAttribute(Qt::WA_TranslucentBackground, true);
+        struct RadItem { QString label; const char* prop; std::function<void()> fn; };
+        std::vector<RadItem> rad_items = {
+            {"Push/Pull", "accent",  [this]() { close_radial_menu(); if (!doc_.features.empty()) { push_undo(); doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0); rebuild_model(false); } }},
+            {"Sketch",    "primary", [this]() { enter_sketch_mode(); }},
+            {"Fillet +1", nullptr,   [this]() { close_radial_menu(); for (auto& f : doc_.features) if (f.type == FeatureType::CornerFillet) { push_undo(); for (auto& [i, r] : f.corner_radii) r = std::min(14.0, r + 1.0); rebuild_model(false); break; } }},
+            {"Numpad",    nullptr,   [this]() { open_numpad(); }},
+            {"Align Top", nullptr,   [this]() { close_radial_menu(); snap_standard_view("TOP"); }},
+            {"Fit View",  nullptr,   [this]() { close_radial_menu(); snap_standard_view("ISO"); }},
+        };
+        for (std::size_t i = 0; i < rad_items.size(); ++i) {
+            const double ang = -kPi / 2.0 + (static_cast<double>(i) * 2.0 * kPi) / rad_items.size();
+            const int bw = 74, bh = 32;
+            const int bx = static_cast<int>(108 + 72.0 * std::cos(ang)) - bw / 2;
+            const int by = static_cast<int>(108 + 72.0 * std::sin(ang)) - bh / 2;
+            auto* b = new QPushButton(rad_items[i].label, radial_frame_);
+            if (rad_items[i].prop) b->setProperty(rad_items[i].prop, true);
+            b->setGeometry(bx, by, bw, bh);
+            connect(b, &QPushButton::clicked, this, rad_items[i].fn);
+        }
+        radial_frame_->setVisible(false);
+
+        // 5. Floating Bottom Context Bar
         context_bar_ = new QFrame(viewport_);
         context_bar_->setObjectName("hudCard");
         auto* cbl = new QHBoxLayout(context_bar_);
-        cbl->setContentsMargins(8, 4, 8, 4);
-        cbl->setSpacing(6);
-
+        cbl->setContentsMargins(8, 4, 8, 4); cbl->setSpacing(6);
         auto add_ctx = [&](const QString& text, const char* prop, auto fn) {
             auto* b = new QPushButton(text, context_bar_);
             if (prop) b->setProperty(prop, true);
             connect(b, &QPushButton::clicked, this, fn);
             cbl->addWidget(b);
-            return b;
         };
         add_ctx("Sketch", "primary", [this]() { enter_sketch_mode(); });
         add_ctx("Push/Pull +2", "accent", [this]() {
             if (!doc_.features.empty() && doc_.features[0].height_or_depth > 0) {
-                push_undo();
-                doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0);
-                rebuild_model(false);
+                push_undo(); doc_.features[0].height_or_depth = std::min(60.0, doc_.features[0].height_or_depth + 2.0);
+                rebuild_model(false); complete_coach_step(1);
             }
         });
         add_ctx("Push/Pull -2", nullptr, [this]() {
             if (!doc_.features.empty() && doc_.features[0].height_or_depth > 8.0) {
-                push_undo();
-                doc_.features[0].height_or_depth = std::max(6.0, doc_.features[0].height_or_depth - 2.0);
+                push_undo(); doc_.features[0].height_or_depth = std::max(6.0, doc_.features[0].height_or_depth - 2.0);
                 rebuild_model(false);
             }
         });
         add_ctx("Fillet +1", nullptr, [this]() {
-            for (auto& f : doc_.features) {
-                if (f.type == FeatureType::CornerFillet) {
-                    push_undo();
-                    for (auto& [idx, r] : f.corner_radii) r = std::min(14.0, r + 1.0);
-                    rebuild_model(false);
-                    break;
-                }
+            for (auto& f : doc_.features) if (f.type == FeatureType::CornerFillet) {
+                push_undo(); for (auto& [idx, r] : f.corner_radii) r = std::min(14.0, r + 1.0);
+                rebuild_model(false); break;
             }
         });
         add_ctx("Numpad", nullptr, [this]() {
-            if (fsm_state_ == 5) { fsm_state_ = 0; update_hud_layout(); }
-            else open_numpad();
+            if (fsm_state_ == 5) { fsm_state_ = 0; update_hud_layout(); } else open_numpad();
         });
-        add_ctx("Fit View", nullptr, [this]() { viewport_->fit_view(); });
+        add_ctx("Fit View", nullptr, [this]() { snap_standard_view("ISO"); });
 
-        // 2b. Floating 2D Sketch-on-Face Action Bar
+        // 5b. Floating 2D Sketch-on-Face Action Bar
         sketch_bar_ = new QFrame(viewport_);
         sketch_bar_->setObjectName("hudCard");
         auto* sbl = new QHBoxLayout(sketch_bar_);
-        sbl->setContentsMargins(8, 4, 8, 4);
-        sbl->setSpacing(6);
+        sbl->setContentsMargins(8, 4, 8, 4); sbl->setSpacing(6);
         auto add_sk = [&](const QString& text, const char* prop, auto fn) {
             auto* b = new QPushButton(text, sketch_bar_);
             if (prop) b->setProperty(prop, true);
@@ -1225,18 +1778,111 @@ private:
         add_sk("Done Sketch", nullptr, [this]() { exit_sketch_mode(); });
         sketch_bar_->setVisible(false);
 
-        // 3. Floating Dimension Pill
+        // 6. Floating First-Run Interactive Guided Coach Card (with 60fps ghost-finger widget)
+        coach_card_ = new QFrame(viewport_);
+        coach_card_->setObjectName("hudCard");
+        auto* cl = new QHBoxLayout(coach_card_);
+        cl->setContentsMargins(10, 8, 12, 8); cl->setSpacing(10);
+        coach_anim_ = new GestureAnimWidget(GestureAnimWidget::PinchPan, coach_card_);
+        cl->addWidget(coach_anim_);
+        auto* ccol = new QVBoxLayout(); ccol->setSpacing(2);
+        coach_step_lbl_ = new QLabel("GUIDED TOUR - STEP 1 OF 4", coach_card_);
+        coach_step_lbl_->setStyleSheet("color: #0c7a6b; font-weight: 800; font-size: 10px;");
+        coach_title_lbl_ = new QLabel("Orbit, Pan & Pinch", coach_card_);
+        coach_title_lbl_->setObjectName("brandLabel");
+        coach_desc_lbl_ = new QLabel("Drag 1 finger to orbit, 2 fingers to pan + pinch, or tap the 3D ViewCube.", coach_card_);
+        coach_desc_lbl_->setWordWrap(true);
+        auto* cbtns = new QHBoxLayout();
+        auto* btn_skip = new QPushButton("Skip", coach_card_);
+        btn_coach_next_ = new QPushButton("Next", coach_card_);
+        btn_coach_next_->setProperty("accent", true);
+        connect(btn_skip, &QPushButton::clicked, this, [this]() { dismiss_coach(); });
+        connect(btn_coach_next_, &QPushButton::clicked, this, [this]() {
+            if (coach_step_ < 3) { coach_step_++; update_hud_layout(); } else dismiss_coach();
+        });
+        cbtns->addStretch(); cbtns->addWidget(btn_skip); cbtns->addWidget(btn_coach_next_);
+        ccol->addWidget(coach_step_lbl_); ccol->addWidget(coach_title_lbl_); ccol->addWidget(coach_desc_lbl_); ccol->addLayout(cbtns);
+        cl->addLayout(ccol, 1);
+
+        // 7. Live FSM Contextual 1-Line Hint Pill
+        hint_pill_ = new QFrame(viewport_);
+        hint_pill_->setObjectName("hudCard");
+        auto* hpl = new QHBoxLayout(hint_pill_);
+        hpl->setContentsMargins(12, 3, 8, 3); hpl->setSpacing(8);
+        hint_lbl_ = new QLabel(hint_pill_);
+        auto* btn_hclose = new QPushButton("x", hint_pill_);
+        btn_hclose->setFixedSize(20, 20);
+        btn_hclose->setStyleSheet("padding: 0px; border: none; background: transparent; font-weight: 700;");
+        connect(btn_hclose, &QPushButton::clicked, this, [this]() { hints_dismissed_ = true; update_hud_layout(); });
+        hpl->addWidget(hint_lbl_); hpl->addWidget(btn_hclose);
+
+        // 8. Animated '?' Multi-Finger Gesture Cheat-Sheet Modal
+        gesture_sheet_ = new QFrame(viewport_);
+        gesture_sheet_->setObjectName("hudCard");
+        auto* gsl = new QVBoxLayout(gesture_sheet_);
+        gsl->setContentsMargins(14, 12, 14, 12); gsl->setSpacing(10);
+        auto* gsh = new QHBoxLayout();
+        auto* gstitle = new QLabel("Multi-Finger Gestures & Touch Guide", gesture_sheet_);
+        gstitle->setObjectName("brandLabel");
+        auto* btn_replay = new QPushButton("Replay Interactive Tour", gesture_sheet_);
+        btn_replay->setProperty("accent", true);
+        auto* btn_gclose = new QPushButton("Close", gesture_sheet_);
+        connect(btn_replay, &QPushButton::clicked, this, [this]() {
+            gesture_sheet_->setVisible(false);
+            hints_dismissed_ = false;
+            coach_step_ = 0;
+            update_hud_layout();
+        });
+        connect(btn_gclose, &QPushButton::clicked, this, [this]() { gesture_sheet_->setVisible(false); });
+        gsh->addWidget(gstitle); gsh->addStretch(); gsh->addWidget(btn_replay); gsh->addWidget(btn_gclose);
+        gsl->addLayout(gsh);
+
+        auto* ggrid = new QGridLayout(); ggrid->setSpacing(8);
+        struct GSpec { GestureAnimWidget::Kind k; QString title; QString desc; };
+        const std::vector<GSpec> specs = {
+            {GestureAnimWidget::Orbit,      "1-Finger Orbit",      "Drag canvas to orbit smoothly"},
+            {GestureAnimWidget::PinchPan,   "2-Finger Pan + Zoom", "2 fingers together pan & pinch"},
+            {GestureAnimWidget::Undo2Tap,   "2-Finger Tap Undo",   "Quick 2-finger tap steps back"},
+            {GestureAnimWidget::Redo3Tap,   "3-Finger Tap Redo",   "Quick 3-finger tap restores"},
+            {GestureAnimWidget::LoupeHold,  "Hold for 2.5x Loupe", "Hold 280 ms for 1px reticle"},
+            {GestureAnimWidget::SketchSnap, "Sketch & Double-Tap", "Rough stroke snaps; 4-finger Zen"},
+        };
+        for (int i = 0; i < static_cast<int>(specs.size()); ++i) {
+            auto* tile = new QFrame(gesture_sheet_);
+            tile->setObjectName("metricBox");
+            auto* tl = new QVBoxLayout(tile); tl->setSpacing(4); tl->setAlignment(Qt::AlignCenter);
+            auto* aw = new GestureAnimWidget(specs[i].k, tile);
+            guide_anims_.push_back(aw);
+            auto* t1 = new QLabel(specs[i].title, tile); t1->setObjectName("brandLabel"); t1->setAlignment(Qt::AlignCenter);
+            auto* t2 = new QLabel(specs[i].desc, tile); t2->setAlignment(Qt::AlignCenter); t2->setWordWrap(true);
+            tl->addWidget(aw, 0, Qt::AlignCenter); tl->addWidget(t1); tl->addWidget(t2);
+            ggrid->addWidget(tile, i / 3, i % 3);
+        }
+        gsl->addLayout(ggrid);
+        gesture_sheet_->setVisible(false);
+
+        // 9. Floating Dimension Pill, Center Echo Badge, Zen Restore Pill
         dim_pill_ = new QPushButton("H = 18.0 mm", viewport_);
         dim_pill_->setObjectName("dimPill");
         connect(dim_pill_, &QPushButton::clicked, this, [this]() { open_numpad(); });
 
-        // 4. Floating Collapsible Feature Tree & Metrology Drawer
+        echo_lbl_ = new QLabel(viewport_);
+        echo_lbl_->setAlignment(Qt::AlignCenter);
+        echo_lbl_->setStyleSheet("background: rgba(17,28,41,220); color: white; border-radius: 14px; font-weight: 700; font-size: 14px; padding: 6px 14px;");
+        echo_lbl_->setVisible(false);
+        echo_timer_.setSingleShot(true);
+        connect(&echo_timer_, &QTimer::timeout, this, [this]() { echo_lbl_->setVisible(false); });
+
+        zen_restore_ = new QPushButton("Exit Zen Mode (or 4-finger tap)", viewport_);
+        zen_restore_->setObjectName("hudCard");
+        connect(zen_restore_, &QPushButton::clicked, this, [this]() { toggle_zen_mode(); });
+        zen_restore_->setVisible(false);
+
+        // 10. Floating Collapsible Feature Tree & Metrology Drawer
         inspector_ = new QFrame(viewport_);
         inspector_->setObjectName("hudCard");
         auto* il = new QVBoxLayout(inspector_);
-        il->setContentsMargins(12, 10, 12, 10);
-        il->setSpacing(8);
-
+        il->setContentsMargins(12, 10, 12, 10); il->setSpacing(8);
         auto* ihead = new QHBoxLayout();
         auto* ititle = new QLabel("Feature Tree & Metrology", inspector_);
         ititle->setObjectName("brandLabel");
@@ -1246,8 +1892,7 @@ private:
         il->addLayout(ihead);
 
         lbl_metrics_ = new QLabel(inspector_);
-        lbl_metrics_->setObjectName("metricBox");
-        lbl_metrics_->setWordWrap(true);
+        lbl_metrics_->setObjectName("metricBox"); lbl_metrics_->setWordWrap(true);
         il->addWidget(lbl_metrics_);
 
         lbl_rollback_ = new QLabel("History Rollback: All", inspector_);
@@ -1255,8 +1900,7 @@ private:
         slider_rollback_ = new QSlider(Qt::Horizontal, inspector_);
         slider_rollback_->setRange(1, 6); slider_rollback_->setValue(6);
         connect(slider_rollback_, &QSlider::valueChanged, this, [this](int val) {
-            doc_.rollback_count = static_cast<std::size_t>(val);
-            rebuild_model(false);
+            doc_.rollback_count = static_cast<std::size_t>(val); rebuild_model(false);
         });
         il->addWidget(slider_rollback_);
 
@@ -1266,50 +1910,40 @@ private:
         slider_height_->setRange(60, 500); slider_height_->setValue(180);
         connect(slider_height_, &QSlider::valueChanged, this, [this](int val) {
             if (!doc_.features.empty() && doc_.features[0].type == FeatureType::BaseExtrude) {
-                doc_.features[0].height_or_depth = val / 10.0;
-                rebuild_model(false);
+                doc_.features[0].height_or_depth = val / 10.0; rebuild_model(false);
             }
         });
         il->addWidget(slider_height_);
 
         auto* scroll = new QScrollArea(inspector_);
-        scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
         feat_container_ = new QWidget(scroll);
         feat_layout_ = new QVBoxLayout(feat_container_);
-        feat_layout_->setContentsMargins(0, 0, 0, 0);
-        feat_layout_->setSpacing(4);
+        feat_layout_->setContentsMargins(0, 0, 0, 0); feat_layout_->setSpacing(4);
         scroll->setWidget(feat_container_);
         il->addWidget(scroll, 1);
 
-        auto* exp_grid = new QGridLayout();
-        exp_grid->setSpacing(5);
+        auto* exp_grid = new QGridLayout(); exp_grid->setSpacing(5);
         auto add_exp = [&](const QString& label, int r, int c, bool primary, auto fn) {
             auto* b = new QPushButton(label, inspector_);
             if (primary) b->setProperty("primary", true);
             connect(b, &QPushButton::clicked, this, fn);
             exp_grid->addWidget(b, r, c);
         };
-        add_exp("Export STEP", 0, 0, true, [this]() { export_step_dialog(); });
-        add_exp("Export 3MF",  0, 1, true, [this]() { export_3mf_dialog(); });
+        add_exp("Export STEP", 0, 0, true,  [this]() { export_step_dialog(); });
+        add_exp("Export 3MF",  0, 1, true,  [this]() { export_3mf_dialog(); });
         add_exp("Export STL",  1, 0, false, [this]() { export_stl_dialog(); });
         add_exp("Save .tcad",  1, 1, false, [this]() { save_tcad_dialog(); });
         add_exp("Open .tcad",  2, 0, false, [this]() { open_tcad_dialog(); });
         add_exp("Switch OCCT", 2, 1, false, [this]() { set_kernel_occt(!use_occt_); });
         il->addLayout(exp_grid);
 
-        // 5. Floating CAD Expression Numpad (4x5 with +, -, *, /, bypasses OS keyboard)
+        // 11. Floating CAD Expression Numpad (4x5 with +, -, *, /)
         numpad_ = new QFrame(viewport_);
         numpad_->setObjectName("hudCard");
         auto* ngrid = new QGridLayout(numpad_);
-        ngrid->setContentsMargins(6, 6, 6, 6);
-        ngrid->setSpacing(4);
-        const char* keys[20] = {
-            "7","8","9","BS","/",
-            "4","5","6","+", "*",
-            "1","2","3","-", "C",
-            "0",".","00","OK","OK"
-        };
+        ngrid->setContentsMargins(6, 6, 6, 6); ngrid->setSpacing(4);
+        const char* keys[20] = {"7","8","9","BS","/","4","5","6","+","*","1","2","3","-","C","0",".","00","OK","OK"};
         for (int i = 0; i < 19; ++i) {
             QString k = keys[i];
             auto* b = new QPushButton(k, numpad_);
@@ -1326,15 +1960,10 @@ private:
         else if (k == "OK") {
             const auto val = eval_cad_expr(numpad_expr_);
             if (val.has_value() && *val >= 2.0 && *val <= 120.0 && !doc_.features.empty()) {
-                push_undo();
-                doc_.features[0].height_or_depth = *val;
-                rebuild_model(false);
+                push_undo(); doc_.features[0].height_or_depth = *val; rebuild_model(false);
             }
-            fsm_state_ = 0;
-            update_hud_layout();
-        } else {
-            numpad_expr_ += k;
-        }
+            fsm_state_ = 0; update_hud_layout();
+        } else numpad_expr_ += k;
         refresh_status_labels();
     }
 
@@ -1343,9 +1972,7 @@ private:
         RenderMeshData rm;
 #ifdef TCAD_HAS_OCCT
         if (use_occt_) {
-            tcad_occt_report_t rep{};
-            tcad_occt_mesh_t om{};
-            int32_t rc = -1;
+            tcad_occt_report_t rep{}; tcad_occt_mesh_t om{}; int32_t rc = -1;
             const double h = doc_.features.empty() ? 18.0 : doc_.features[0].height_or_depth;
             double fil = 6.0, wall = 2.5;
             for (const auto& f : doc_.features) {
@@ -1357,36 +1984,25 @@ private:
             else rc = tcad_occt_build_shelled_enclosure(60.0, 40.0, h, fil, wall, 0.05, nullptr, &rep, &om);
             if (rc == 0) {
                 rm.vertices.resize(om.vertex_count);
-                for (uint32_t i = 0; i < om.vertex_count; ++i) {
-                    rm.vertices[i] = {
-                        {om.positions[3*i], om.positions[3*i+1], om.positions[3*i+2]},
-                        {om.normals[3*i], om.normals[3*i+1], om.normals[3*i+2]},
-                        (4u << 28) | (om.face_ids[i] & 0x0FFFFFFFu)
-                    };
-                }
+                for (uint32_t i = 0; i < om.vertex_count; ++i)
+                    rm.vertices[i] = {{om.positions[3*i], om.positions[3*i+1], om.positions[3*i+2]},
+                                      {om.normals[3*i], om.normals[3*i+1], om.normals[3*i+2]},
+                                      (4u << 28) | (om.face_ids[i] & 0x0FFFFFFFu)};
                 rm.indices.assign(om.indices, om.indices + om.triangle_count * 3);
                 rm.edge_positions.assign(om.edge_positions, om.edge_positions + om.edge_segment_count * 6);
-                rm.volume_mm3 = rep.volume_mm3;
-                rm.area_mm2 = rep.surface_area_mm2;
-                rm.valid = (rep.shape_valid_analyzer == 1);
-                rm.kernel_label = "OpenCASCADE 7.9.2";
+                rm.volume_mm3 = rep.volume_mm3; rm.area_mm2 = rep.surface_area_mm2;
+                rm.valid = (rep.shape_valid_analyzer == 1); rm.kernel_label = "OpenCASCADE 7.9.2";
                 tcad_occt_mesh_free(&om);
             }
         }
 #endif
         if (rm.vertices.empty()) {
-            rm.vertices = built_.mesh.vertices;
-            rm.indices = built_.mesh.triangle_indices;
+            rm.vertices = built_.mesh.vertices; rm.indices = built_.mesh.triangle_indices;
             rm.edge_positions.reserve(built_.mesh.edge_line_vertices.size() * 3);
-            for (const auto& e : built_.mesh.edge_line_vertices) {
-                rm.edge_positions.push_back(e.position[0]);
-                rm.edge_positions.push_back(e.position[1]);
-                rm.edge_positions.push_back(e.position[2]);
-            }
-            rm.volume_mm3 = built_.mesh_volume_mm3;
-            rm.area_mm2 = built_.mesh_surface_area_mm2;
-            rm.valid = built_.manifold.valid;
-            rm.kernel_label = "C++20 DCEL";
+            for (const auto& e : built_.mesh.edge_line_vertices)
+                rm.edge_positions.insert(rm.edge_positions.end(), {e.position[0], e.position[1], e.position[2]});
+            rm.volume_mm3 = built_.mesh_volume_mm3; rm.area_mm2 = built_.mesh_surface_area_mm2;
+            rm.valid = built_.manifold.valid; rm.kernel_label = "C++20 DCEL";
         }
         compute_bounds(rm);
         current_mesh_ = rm;
@@ -1403,17 +2019,13 @@ private:
         for (std::size_t i = 0; i < doc_.features.size(); ++i) {
             auto& f = doc_.features[i];
             auto* row = new QWidget(feat_container_);
-            auto* rl = new QHBoxLayout(row);
-            rl->setContentsMargins(4, 2, 4, 2);
+            auto* rl = new QHBoxLayout(row); rl->setContentsMargins(4, 2, 4, 2);
             auto* lbl = new QLabel(QString("#%1 %2").arg(f.id).arg(QString::fromStdString(f.name)), row);
             if (f.suppressed) lbl->setStyleSheet("color: gray; text-decoration: line-through;");
             auto* btn = new QPushButton(f.suppressed ? "Enable" : "Suppress", row);
-            btn->setEnabled(i > 0);
-            btn->setMaximumWidth(82);
+            btn->setEnabled(i > 0); btn->setMaximumWidth(82);
             connect(btn, &QPushButton::clicked, this, [this, i]() {
-                push_undo();
-                doc_.features[i].suppressed = !doc_.features[i].suppressed;
-                rebuild_model(false);
+                push_undo(); doc_.features[i].suppressed = !doc_.features[i].suppressed; rebuild_model(false);
             });
             rl->addWidget(lbl, 1); rl->addWidget(btn);
             feat_layout_->addWidget(row);
@@ -1445,16 +2057,21 @@ private:
             const auto ev = eval_cad_expr(numpad_expr_);
             dim_pill_->setText(ev ? QString("%1 = %2 mm").arg(numpad_expr_).arg(*ev, 0, 'f', 1) : (numpad_expr_ + " mm"));
         } else if (viewport_->sketch_mode) {
-            if (viewport_->sketch_shape.valid) {
-                dim_pill_->setText(viewport_->sketch_shape.is_circle
+            dim_pill_->setText(viewport_->sketch_shape.valid
+                ? (viewport_->sketch_shape.is_circle
                     ? QString("Sketch Circle R=%1 mm").arg(viewport_->sketch_shape.r, 0, 'f', 1)
-                    : QString("Sketch Rect %1x%2 mm").arg(viewport_->sketch_shape.rw, 0, 'f', 1).arg(viewport_->sketch_shape.rh, 0, 'f', 1));
-            } else {
-                dim_pill_->setText("Sketch on Top Face: draw circle or rect");
-            }
+                    : QString("Sketch Rect %1x%2 mm").arg(viewport_->sketch_shape.rw, 0, 'f', 1).arg(viewport_->sketch_shape.rh, 0, 'f', 1))
+                : "Sketch on Top Face: draw circle or rect");
         } else if (!doc_.features.empty()) {
             dim_pill_->setText(QString("H = %1 mm (tap to edit)").arg(doc_.features[0].height_or_depth, 0, 'f', 1));
         }
+
+        if (viewport_->sketch_mode)
+            hint_lbl_->setText("Draw rough circle or box -> auto-snaps  |  Tap Cut Hole / Pocket / Boss  |  2-finger Tap Undo");
+        else if (viewport_->selected_pick_id != 0)
+            hint_lbl_->setText("Drag pulsing teal Z handle to Push/Pull  |  Tap radial ring  |  Double-tap face to align");
+        else
+            hint_lbl_->setText("1-finger Orbit  |  2-finger Pan & Pinch  |  2-finger Tap Undo  |  3-finger Redo  |  Hold 2.5x Loupe  |  Double-tap Fit");
     }
 
     void update_hud_layout() {
@@ -1462,6 +2079,7 @@ private:
         const int h = std::max(240, viewport_->height());
         tcad_viewport_env_t env{};
         env.width_px = w; env.height_px = h; env.dpi_x = 108.0; env.dpi_y = 108.0; env.font_scale = 1.0;
+        env.handedness = left_handed_ ? 1 : 0;
         tcad_hud_query_t q{};
         q.state = fsm_state_;
         q.selection_count = viewport_->selected_pick_id ? 1 : 0;
@@ -1469,27 +2087,81 @@ private:
         q.inspector_detent = static_cast<uint8_t>(inspector_detent_);
         tcad_solve_hud_layout(&env, &q, &last_layout_);
 
-        const int tb_w = std::min(w - 24, std::max(560, top_bar_->sizeHint().width()));
-        const int tb_h = 46;
-        top_bar_->setGeometry((w - tb_w) / 2, 10, tb_w, tb_h);
-        top_bar_->setVisible(last_layout_.top_bar_visible != 0);
+        if (zen_mode_) {
+            for (QWidget* wid : std::vector<QWidget*>{top_bar_, context_bar_, sketch_bar_, inspector_, numpad_, dim_pill_,
+                                                      viewcube_wrap_, btn_thumb_snap_, coach_card_, hint_pill_, radial_frame_})
+                wid->setVisible(false);
+            zen_restore_->adjustSize();
+            zen_restore_->setGeometry(w - zen_restore_->width() - 28, 12, zen_restore_->width() + 16, 36);
+            zen_restore_->setVisible(true);
+            return;
+        }
+        zen_restore_->setVisible(false);
+
+        const int tb_w = std::min(w - 24, std::max(640, top_bar_->sizeHint().width()));
+        top_bar_->setGeometry((w - tb_w) / 2, 10, tb_w, 46);
+        top_bar_->setVisible(!orbiting_ && last_layout_.top_bar_visible != 0);
 
         const int cb_w = std::min(w - 24, std::max(520, context_bar_->sizeHint().width()));
-        const int cb_h = 46;
-        context_bar_->setGeometry((w - cb_w) / 2, h - cb_h - 12, cb_w, cb_h);
-        context_bar_->setVisible(last_layout_.context_bar_visible != 0 && !viewport_->sketch_mode);
+        context_bar_->setGeometry((w - cb_w) / 2, h - 58, cb_w, 46);
+        context_bar_->setVisible(!orbiting_ && last_layout_.context_bar_visible != 0 && !viewport_->sketch_mode);
 
         const int sb_w = std::min(w - 24, std::max(400, sketch_bar_->sizeHint().width()));
-        sketch_bar_->setGeometry((w - sb_w) / 2, h - cb_h - 12, sb_w, cb_h);
-        sketch_bar_->setVisible(viewport_->sketch_mode);
+        sketch_bar_->setGeometry((w - sb_w) / 2, h - 58, sb_w, 46);
+        sketch_bar_->setVisible(!orbiting_ && viewport_->sketch_mode);
 
-        if (inspector_detent_ > 0) {
+        // ViewCube in top-right (mirrors to top-left if Left-Handed & inspector closed)
+        const int vcx = (left_handed_ && inspector_detent_ == 0) ? 14 : (w - 98);
+        viewcube_wrap_->setGeometry(vcx, 66, 84, 114);
+        viewcube_wrap_->setVisible(!orbiting_);
+
+        // Bimanual Thumb Snap Pill on non-dominant bottom edge
+        const int tsx = left_handed_ ? (w - 86) : 14;
+        btn_thumb_snap_->setGeometry(tsx, h - 118, 72, 48);
+        btn_thumb_snap_->setVisible(!orbiting_ && inspector_detent_ == 0);
+
+        // Feature Tree drawer (left for Right-Handed, right for Left-Handed)
+        if (inspector_detent_ > 0 && !orbiting_) {
             const int iw = std::min(340, w / 3);
-            const int ih = std::max(280, h - 130);
-            inspector_->setGeometry(12, 66, iw, ih);
+            const int ih = std::max(280, h - 134);
+            inspector_->setGeometry(left_handed_ ? (w - iw - 12) : 12, 66, iw, ih);
             inspector_->setVisible(true);
-        } else {
-            inspector_->setVisible(false);
+        } else inspector_->setVisible(false);
+
+        // Guided Interactive Coach Card (floats cleanly below top bar, never blocking 3D part)
+        if (coach_step_ >= 0 && coach_step_ < 4 && !orbiting_ && !gesture_sheet_->isVisible()) {
+            const struct { GestureAnimWidget::Kind k; const char* t; const char* d; } cs[4] = {
+                {GestureAnimWidget::PinchPan,   "Orbit, Pan & Pinch",     "Drag 1 finger to orbit, 2 fingers to pan + pinch, or tap the 3D ViewCube."},
+                {GestureAnimWidget::PullArrow,  "Tap Face & Push/Pull",   "Tap the part to fan out the radial ring and drag the pulsing teal Z handle."},
+                {GestureAnimWidget::SketchSnap, "Sketch & Auto-Snap",     "Tap Sketch, draw a rough circle or box, and watch it snap to exact mm."},
+                {GestureAnimWidget::Undo2Tap,   "Multi-Finger Shortcuts", "2-finger tap Undo, 3-finger Redo, Hold for 2.5x Loupe, 4-finger Zen."},
+            };
+            coach_anim_->kind = cs[coach_step_].k;
+            coach_step_lbl_->setText(QString("GUIDED TOUR - STEP %1 OF 4").arg(coach_step_ + 1));
+            coach_title_lbl_->setText(cs[coach_step_].t);
+            coach_desc_lbl_->setText(cs[coach_step_].d);
+            btn_coach_next_->setText(coach_step_ == 3 ? "Start Modeling" : "Next");
+            const int cw = std::min(460, w - 240);
+            const int ch = std::max(116, coach_card_->sizeHint().height() + 8);
+            coach_card_->setGeometry((w - cw) / 2, 64, cw, ch);
+            coach_card_->setVisible(true);
+            coach_card_->raise();
+        } else coach_card_->setVisible(false);
+
+        // Contextual 1-Line Hint Pill above bottom bar
+        const bool show_hint = !hints_dismissed_ && !orbiting_ && fsm_state_ != 5 && h >= 480;
+        if (show_hint) {
+            hint_pill_->adjustSize();
+            const int hw = std::min(w - 190, hint_pill_->sizeHint().width() + 14);
+            hint_pill_->setGeometry((w - hw) / 2, h - 98, hw, 32);
+            hint_pill_->setVisible(true);
+        } else hint_pill_->setVisible(false);
+
+        // Gesture Cheat-Sheet Modal centered (use !isHidden() so it centers even before win.show())
+        if (!gesture_sheet_->isHidden()) {
+            const int gw = std::min(640, w - 40), gh = std::min(430, h - 100);
+            gesture_sheet_->setGeometry((w - gw) / 2, (h - gh) / 2, gw, gh);
+            gesture_sheet_->raise();
         }
 
         if (fsm_state_ == 5) {
@@ -1500,7 +2172,7 @@ private:
             dim_pill_->setVisible(true);
         } else {
             numpad_->setVisible(false);
-            const bool show_pill = (viewport_->selected_pick_id != 0) || viewport_->sketch_mode;
+            const bool show_pill = ((viewport_->selected_pick_id != 0) || viewport_->sketch_mode) && !coach_card_->isVisible();
             dim_pill_->setVisible(show_pill);
             if (show_pill) dim_pill_->setGeometry((w - 290) / 2, 66, 290, 38);
         }
@@ -1508,28 +2180,27 @@ private:
     }
 
     void apply_theme() {
-        const QString bg = dark_theme_ ? "rgba(22, 29, 39, 232)" : "rgba(250, 252, 255, 235)";
+        const QString bg = dark_theme_ ? "rgba(22, 29, 39, 232)" : "rgba(250, 252, 255, 236)";
         const QString fg = dark_theme_ ? "#eef4fa" : "#111c29";
         const QString bdr = dark_theme_ ? "rgba(210, 226, 244, 42)" : "rgba(18, 58, 99, 40)";
         const QString btn_bg = dark_theme_ ? "rgba(255, 255, 255, 22)" : "rgba(18, 58, 99, 18)";
         setStyleSheet(QString(R"(
             #hudCard { background: %1; border: 1px solid %3; border-radius: 14px; }
             #brandLabel { font-weight: 700; font-size: 13px; color: %2; }
-            #metricBox { background: %4; border-radius: 8px; padding: 8px; color: %2; font-size: 12px; }
+            #metricBox { background: %4; border-radius: 10px; padding: 8px; color: %2; font-size: 12px; }
             #dimPill { background: #123a63; color: white; border: none; border-radius: 12px; font-weight: 700; font-size: 13px; }
-            QLabel { color: %2; font-size: 12px; }
-            QPushButton { background: %4; color: %2; border: 1px solid %3; border-radius: 9px; padding: 5px 10px; font-weight: 600; font-size: 12px; }
+            QLabel { color: %2; font-size: 11.5px; }
+            QPushButton { background: %4; color: %2; border: 1px solid %3; border-radius: 9px; padding: 5px 9px; font-weight: 600; font-size: 11.5px; }
             QPushButton:hover { background: rgba(18, 58, 99, 45); }
             QPushButton[primary="true"] { background: #123a63; color: white; border: none; }
             QPushButton[accent="true"] { background: #0c7a6b; color: white; border: none; }
-            QComboBox { background: %4; color: %2; border: 1px solid %3; border-radius: 9px; padding: 4px 8px; font-weight: 600; font-size: 12px; }
+            QComboBox { background: %4; color: %2; border: 1px solid %3; border-radius: 9px; padding: 4px 8px; font-weight: 600; font-size: 11.5px; }
         )").arg(bg, fg, bdr, btn_bg));
     }
 
     void export_step_dialog() {
         const QString p = QFileDialog::getSaveFileName(this, "Export STEP AP242", QString::fromStdString(doc_.name + ".step"), "STEP (*.step *.stp)");
-        if (p.isEmpty()) return;
-        std::ofstream(p.toStdString(), std::ios::binary) << export_step_ap242_full(built_.solid, doc_.name);
+        if (!p.isEmpty()) std::ofstream(p.toStdString(), std::ios::binary) << export_step_ap242_full(built_.solid, doc_.name);
     }
     void export_3mf_dialog() {
         const QString p = QFileDialog::getSaveFileName(this, "Export 3MF", QString::fromStdString(doc_.name + ".3mf"), "3MF (*.3mf)");
@@ -1545,36 +2216,46 @@ private:
     }
     void save_tcad_dialog() {
         const QString p = QFileDialog::getSaveFileName(this, "Save Project", QString::fromStdString(doc_.name + ".tcad"), "TactileCAD (*.tcad)");
-        if (p.isEmpty()) return;
-        std::ofstream(p.toStdString(), std::ios::binary) << serialize_project_tcad(doc_);
+        if (!p.isEmpty()) std::ofstream(p.toStdString(), std::ios::binary) << serialize_project_tcad(doc_);
     }
     void open_tcad_dialog() {
         const QString p = QFileDialog::getOpenFileName(this, "Open Project", "", "TactileCAD (*.tcad *.json)");
         if (p.isEmpty()) return;
         std::ifstream ifs(p.toStdString(), std::ios::binary);
         std::ostringstream oss; oss << ifs.rdbuf();
-        push_undo();
-        doc_ = deserialize_project_tcad(oss.str());
-        rebuild_model(true);
+        push_undo(); doc_ = deserialize_project_tcad(oss.str()); rebuild_model(true);
     }
 
     CadViewportWidget* viewport_ = nullptr;
+    ViewCubeWidget* viewcube_ = nullptr;
+    QWidget *viewcube_wrap_ = nullptr, *radial_frame_ = nullptr, *feat_container_ = nullptr;
     QFrame *top_bar_ = nullptr, *context_bar_ = nullptr, *sketch_bar_ = nullptr, *inspector_ = nullptr, *numpad_ = nullptr;
-    QPushButton *btn_kernel_ = nullptr, *dim_pill_ = nullptr;
+    QFrame *coach_card_ = nullptr, *hint_pill_ = nullptr, *gesture_sheet_ = nullptr;
+    GestureAnimWidget* coach_anim_ = nullptr;
+    std::vector<GestureAnimWidget*> guide_anims_;
+    QPushButton *btn_kernel_ = nullptr, *btn_hand_ = nullptr, *btn_thumb_snap_ = nullptr, *dim_pill_ = nullptr, *btn_coach_next_ = nullptr, *zen_restore_ = nullptr;
     QComboBox* preset_combo_ = nullptr;
     QLabel *lbl_metrics_ = nullptr, *lbl_rollback_ = nullptr, *lbl_height_ = nullptr;
+    QLabel *coach_step_lbl_ = nullptr, *coach_title_lbl_ = nullptr, *coach_desc_lbl_ = nullptr, *hint_lbl_ = nullptr, *echo_lbl_ = nullptr;
     QSlider *slider_rollback_ = nullptr, *slider_height_ = nullptr;
-    QWidget* feat_container_ = nullptr;
     QVBoxLayout* feat_layout_ = nullptr;
+    QTimer* anim_timer_ = nullptr;
+    QTimer echo_timer_;
 
     ProjectDocument doc_;
     ProjectBuildResult built_;
     RenderMeshData current_mesh_;
     tcad_hud_layout_t last_layout_{};
     std::vector<std::string> undo_stack_, redo_stack_;
-    int preset_idx_ = 0, inspector_detent_ = 0;
+    int preset_idx_ = 0, inspector_detent_ = 0, coach_step_ = 0;
     uint8_t fsm_state_ = 0;
-    bool use_occt_ = false, dark_theme_ = false, gizmo_undo_pushed_ = false;
+    bool use_occt_ = false, dark_theme_ = false, left_handed_ = false, zen_mode_ = false, orbiting_ = false, hints_dismissed_ = false, radial_open_ = false, gizmo_undo_pushed_ = false;
+    double snap_step_mm_ = 1.0, gizmo_accum_h_ = 18.0, anim_phase_ = 0.0;
+    double saved_yaw_ = 0.72, saved_pitch_ = 0.52, saved_dist_ = 128.0;
+    bool cam_anim_active_ = false; double cam_anim_t_ = 0.0;
+    double cam_from_yaw_ = 0.72, cam_from_pitch_ = 0.52, cam_from_dist_ = 128.0;
+    double cam_to_yaw_ = 0.72, cam_to_pitch_ = 0.52, cam_to_dist_ = 128.0;
+    Vec3 cam_from_tgt_{40, 25, 9}, cam_to_tgt_{40, 25, 9};
     QString numpad_expr_ = "18.0";
 };
 
@@ -1589,14 +2270,10 @@ int main(int argc, char** argv) {
     QSurfaceFormat::setDefaultFormat(fmt);
 
     QApplication app(argc, argv);
-    TactileCadWindow win;
 
     QString screenshot_path;
-    bool gpu_test = false;
-    bool sketch_test = false;
-    bool open_tree = false;
-    bool start_occt = false;
-    bool open_num = false;
+    bool gpu_test = false, sketch_test = false, open_tree = false, start_occt = false, open_num = false;
+    bool force_tour = false, show_radial = false, show_guide = false, show_loupe = false, hide_tour = false;
     for (int i = 1; i < argc; ++i) {
         const QString a = argv[i];
         if (a == "--screenshot" && i + 1 < argc) screenshot_path = argv[++i];
@@ -1605,19 +2282,30 @@ int main(int argc, char** argv) {
         else if (a == "--tree") open_tree = true;
         else if (a == "--occt") start_occt = true;
         else if (a == "--numpad") open_num = true;
+        else if (a == "--tour") force_tour = true;
+        else if (a == "--no-tour") hide_tour = true;
+        else if (a == "--radial") show_radial = true;
+        else if (a == "--guide") show_guide = true;
+        else if (a == "--loupe") show_loupe = true;
     }
 
+    TactileCadWindow win(force_tour);
+    if (hide_tour || show_radial || show_guide || show_loupe || open_tree || open_num || sketch_test) win.set_coach_step(-1);
+    if (force_tour) win.set_coach_step(0);
     if (open_tree) win.toggle_inspector(1);
     if (start_occt) win.set_kernel_occt(true);
     if (open_num) win.open_numpad();
+    if (show_guide) win.open_gesture_guide(true);
     win.show();
 
-    if (gpu_test || sketch_test || !screenshot_path.isEmpty()) {
-        QTimer::singleShot(450, &win, [&]() {
+    if (gpu_test || sketch_test || show_radial || show_loupe || !screenshot_path.isEmpty()) {
+        QTimer::singleShot(480, &win, [&]() {
             int rc = 0;
             if (gpu_test && !win.verify_live_gpu_pick()) rc = 15;
             if (sketch_test && !win.verify_sketch_test()) rc = 17;
-            if (sketch_test) QApplication::processEvents();
+            if (show_radial) win.open_radial_at_center();
+            if (show_loupe) win.trigger_loupe_demo();
+            QApplication::processEvents();
             if (!screenshot_path.isEmpty()) {
                 QPixmap pm = win.grab();
                 if (!pm.save(screenshot_path)) {

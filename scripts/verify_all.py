@@ -257,12 +257,22 @@ WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
                 zip_hdr = page.evaluate("() => window.__TACTILE_CAD__.test3mfZipBytes()")
                 assert zip_hdr == [0x50, 0x4B, 0x03, 0x04], f"Invalid client-side 3MF ZIP magic: {zip_hdr}"
                 if label == "Desktop_Wide":
+                    assert st["coachStep"] == 0, f"First-run Guided Coach should start at step 0, got {st['coachStep']}"
+                    rad_ok = page.evaluate("() => window.__TACTILE_CAD__.openRadialAtCenter()")
+                    assert rad_ok is True, "Radial menu failed to open"
+                    page.evaluate("() => window.__TACTILE_CAD__.setPreset('enclosure')")
+                    u_ok = page.evaluate("() => window.__TACTILE_CAD__.triggerMultiFingerTap(2)")
+                    r_ok = page.evaluate("() => window.__TACTILE_CAD__.triggerMultiFingerTap(3)")
+                    z1 = page.evaluate("() => window.__TACTILE_CAD__.triggerMultiFingerTap(4)")
+                    z2 = page.evaluate("() => window.__TACTILE_CAD__.triggerMultiFingerTap(4)")
+                    assert u_ok is True and r_ok is True and z1 is True and z2 is False, f"Multi-finger tap failed: {u_ok},{r_ok},{z1},{z2}"
+                    page.evaluate("() => window.__TACTILE_CAD__.setPreset('housing')")
                     page.evaluate("() => window.__TACTILE_CAD__.enterSketch()")
                     sk = page.evaluate("() => window.__TACTILE_CAD__.simulateCircleSketch()")
                     assert sk and sk["kind"] == "circle" and abs(sk["r"] - 6.0) <= 0.5, f"Kasa circle failed: {sk}"
                     st_occt = page.evaluate("() => window.__TACTILE_CAD__.switchKernel('occt')")
                     assert st_occt["meshSource"] == "opencascade-7.9.2" and st_occt["triangles"] > 400
-                    print(f"[PWA LIVE OCCT + SKETCH PASS] sketch={sk['kind']}(R={sk['r']}mm) occt_tris={st_occt['triangles']} occt_vol={st_occt['volume']:.2f}mm3", flush=True)
+                    print(f"[PWA LIVE OCCT + SKETCH + GESTURES PASS] coach=0 radial=OK 2fUndo=OK 3fRedo=OK 4fZen=OK sketch={sk['kind']}(R={sk['r']}mm) occt_tris={st_occt['triangles']} occt_vol={st_occt['volume']:.2f}mm3", flush=True)
                 print(f"[PWA PASS] {label} ({vw}x{vh}): source={st['meshSource']} tris={st['triangles']} vol={st['volume']:.1f}mm3 canvas={st['layout']['unobstructedCanvasRatio']*100:.1f}% 3mf_zip=PK errors=0", flush=True)
                 page.close()
             browser.close()
