@@ -142,6 +142,35 @@ size_t tcad_occt_export_hlr_svg(
     uint32_t* out_hidden_edges
 );
 
+typedef struct {
+    int32_t valid;
+    uint32_t datum_count;
+    uint32_t geom_tol_count;
+    uint32_t dimension_count;
+    uint32_t view_count;
+} tcad_occt_pmi_report_t;
+
+/*
+ * Builds the OCCT B-Rep solid from .tcad JSON and writes an ISO 10303-242 (STEP AP242)
+ * file containing true OpenCASCADE XCAF Semantic PMI (Datums, Geometric Tolerances / FCFs,
+ * Dimensions, and MBD Saved Views) via STEPCAFControl_Writer.
+ */
+int32_t tcad_occt_export_pmi_step_ap242(
+    const char* tcad_json,
+    const char* step_out_path,
+    tcad_occt_pmi_report_t* out_report
+);
+
+/*
+ * Cross-oracle STEP AP242 Semantic PMI verifier: reads a STEP file via
+ * STEPCAFControl_Reader (GDTMode + ViewMode) into a fresh XCAF TDocStd_Document
+ * and reports recovered Datums, Geometric Tolerances, Dimensions, and Saved Views.
+ */
+int32_t tcad_occt_verify_pmi_step_file(
+    const char* step_in_path,
+    tcad_occt_pmi_report_t* out_report
+);
+
 #ifdef __cplusplus
 }
 #endif

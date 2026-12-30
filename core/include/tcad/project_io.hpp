@@ -3,6 +3,7 @@
 #include "tcad/brep.hpp"
 #include "tcad/features.hpp"
 #include "tcad/interop.hpp"
+#include "tcad/pmi.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -208,12 +209,13 @@ struct AssemblyMate {
 };
 
 struct ProjectDocument {
-    std::string schema_version{"1.1"};
+    std::string schema_version{"1.2"};
     std::string name{"TactileCAD_Part"};
     std::string units{"mm"};
     std::vector<FeatureNode> features;
     std::vector<BodyInstance> bodies;
     std::vector<AssemblyMate> mates;
+    PmiModel pmi;
     /// Rollback cursor: evaluates features[0..rollback_count). If >= features.size(), evaluates all.
     std::size_t rollback_count{999999};
 
@@ -628,12 +630,12 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
 
 /// Exports the primary solid plus all analytic extra_solids (Loft, Cone, Multi-Body instances)
 /// as a single ISO 10303-42 AP242 multi-MANIFOLD_SOLID_BREP STEP file.
-inline std::string export_project_step_ap242(const ProjectBuildResult& built, const std::string& part_name) {
+inline std::string export_project_step_ap242(const ProjectBuildResult& built, const std::string& part_name, const PmiModel* pmi = nullptr) {
     std::vector<std::pair<std::string, Solid>> all;
     all.reserve(1 + built.extra_solids.size());
     all.emplace_back(part_name, built.solid);
     for (const auto& es : built.extra_solids) all.push_back(es);
-    return export_step_ap242_multi(all, part_name);
+    return export_step_ap242_multi(all, part_name, pmi);
 }
 
 inline std::string feature_type_to_str(FeatureType t) {
@@ -752,7 +754,7 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
           << ", \"offset_mm\": " << m.offset_mm << "}"
           << (i + 1 < doc.mates.size() ? "," : "") << "\n";
     }
-    o << "  ]\n}\n";
+    o << "  ],\n  \"pmi\": " << serialize_pmi_json(doc.pmi) << "\n}\n";
     return o.str();
 }
 
@@ -844,6 +846,162 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
             if (mv.has("axis")) m.axis = read_v3(mv.at("axis"));
             if (mv.has("offset_mm")) m.offset_mm = mv.at("offset_mm").as_num();
             doc.mates.push_back(std::move(m));
+        }
+    }
+    if (root.has("pmi") && root.at("pmi").is_obj()) {
+        const auto& pv = root.at("pmi");
+        if (pv.has("standard")) doc.pmi.general.standard = (pv.at("standard").as_str().find("ISO") != std::string::npos) ? GdtStandard::Iso1101_2017 : GdtStandard::AsmeY14_5_2018;
+        if (pv.has("iso2768_linear")) doc.pmi.general.iso2768_linear = pv.at("iso2768_linear").as_str();
+        if (pv.has("iso2768_geometric")) doc.pmi.general.iso2768_geometric = pv.at("iso2768_geometric").as_str();
+        if (pv.has("general_profile_mm")) doc.pmi.general.general_profile_mm = pv.at("general_profile_mm").as_num();
+        if (pv.has("default_ra_um")) doc.pmi.general.default_ra_um = pv.at("default_ra_um").as_num();
+        if (pv.has("material")) doc.pmi.general.material = pv.at("material").as_str();
+        if (pv.has("datums") && pv.at("datums").is_arr()) {
+            for (const auto& dv : pv.at("datums").as_arr()) {
+                DatumFeature d;
+                if (dv.has("id")) d.id = static_cast<std::uint32_t>(dv.at("id").as_num());
+                if (dv.has("label")) d.label = dv.at("label").as_str();
+                if (dv.has("host_face_tag")) d.host_face_tag = dv.at("host_face_tag").as_str();
+                if (dv.has("feature_id")) d.feature_id = static_cast<std::uint32_t>(dv.at("feature_id").as_num());
+                if (dv.has("is_feature_of_size")) d.is_feature_of_size = dv.at("is_feature_of_size").as_bool();
+                if (dv.has("is_internal_fos")) d.is_internal_fos = dv.at("is_internal_fos").as_bool();
+                if (dv.has("nominal_size_mm")) d.nominal_size_mm = dv.at("nominal_size_mm").as_num();
+                if (dv.has("tol_plus_mm")) d.tol_plus_mm = dv.at("tol_plus_mm").as_num();
+                if (dv.has("tol_minus_mm")) d.tol_minus_mm = dv.at("tol_minus_mm").as_num();
+                if (dv.has("anchor_pt")) d.anchor_pt = read_v3(dv.at("anchor_pt"));
+                if (dv.has("anchor_normal")) d.anchor_normal = read_v3(dv.at("anchor_normal"));
+                if (dv.has("text_offset")) d.text_offset = read_v3(dv.at("text_offset"));
+                if (dv.has("targets") && dv.at("targets").is_arr()) {
+                    for (const auto& tv : dv.at("targets").as_arr()) {
+                        DatumTarget t;
+                        if (tv.has("label")) t.label = tv.at("label").as_str();
+                        if (tv.has("kind")) t.kind = static_cast<DatumTargetKind>(static_cast<int>(tv.at("kind").as_num()));
+                        if (tv.has("pos")) t.position = read_v3(tv.at("pos"));
+                        if (tv.has("size_a")) t.size_a_mm = tv.at("size_a").as_num();
+                        if (tv.has("size_b")) t.size_b_mm = tv.at("size_b").as_num();
+                        d.targets.push_back(std::move(t));
+                    }
+                }
+                doc.pmi.datums.push_back(std::move(d));
+            }
+        }
+        if (pv.has("fcfs") && pv.at("fcfs").is_arr()) {
+            for (const auto& fv : pv.at("fcfs").as_arr()) {
+                FeatureControlFrame f;
+                if (fv.has("id")) f.id = static_cast<std::uint32_t>(fv.at("id").as_num());
+                if (fv.has("name")) f.name = fv.at("name").as_str();
+                if (fv.has("characteristic")) f.characteristic = str_to_gdt_char(fv.at("characteristic").as_str());
+                if (fv.has("zone_shape")) f.zone_shape = str_to_zone_shape(fv.at("zone_shape").as_str());
+                if (fv.has("tolerance_mm")) f.tolerance_mm = fv.at("tolerance_mm").as_num();
+                if (fv.has("mat_mod")) f.mat_mod = str_to_mat_mod(fv.at("mat_mod").as_str());
+                if (fv.has("projected")) f.modifiers.projected = fv.at("projected").as_bool();
+                if (fv.has("projected_height_mm")) f.modifiers.projected_height_mm = fv.at("projected_height_mm").as_num();
+                if (fv.has("free_state")) f.modifiers.free_state = fv.at("free_state").as_bool();
+                if (fv.has("tangent_plane")) f.modifiers.tangent_plane = fv.at("tangent_plane").as_bool();
+                if (fv.has("unequal_bilateral")) f.modifiers.unequal_bilateral = fv.at("unequal_bilateral").as_bool();
+                if (fv.has("uz_mm")) f.modifiers.uz_mm = fv.at("uz_mm").as_num();
+                if (fv.has("all_around")) f.modifiers.all_around = fv.at("all_around").as_bool();
+                if (fv.has("common_zone")) f.modifiers.common_zone = fv.at("common_zone").as_bool();
+                if (fv.has("has_lower_segment")) f.has_lower_segment = fv.at("has_lower_segment").as_bool();
+                if (fv.has("lower_tolerance_mm")) f.lower_tolerance_mm = fv.at("lower_tolerance_mm").as_num();
+                if (fv.has("lower_mat_mod")) f.lower_mat_mod = str_to_mat_mod(fv.at("lower_mat_mod").as_str());
+                if (fv.has("datums") && fv.at("datums").is_arr()) {
+                    for (const auto& drv : fv.at("datums").as_arr()) {
+                        DatumRef dr;
+                        if (drv.is_obj()) {
+                            if (drv.has("label")) dr.label = drv.at("label").as_str();
+                            if (drv.has("boundary_mod")) dr.boundary_mod = str_to_mat_mod(drv.at("boundary_mod").as_str());
+                        } else {
+                            dr.label = drv.as_str();
+                        }
+                        f.datums.push_back(std::move(dr));
+                    }
+                }
+                if (fv.has("lower_datums") && fv.at("lower_datums").is_arr()) {
+                    for (const auto& drv : fv.at("lower_datums").as_arr()) {
+                        DatumRef dr;
+                        if (drv.is_obj()) {
+                            if (drv.has("label")) dr.label = drv.at("label").as_str();
+                            if (drv.has("boundary_mod")) dr.boundary_mod = str_to_mat_mod(drv.at("boundary_mod").as_str());
+                        } else {
+                            dr.label = drv.as_str();
+                        }
+                        f.lower_datums.push_back(std::move(dr));
+                    }
+                }
+                if (fv.has("host_face_tag")) f.host_face_tag = fv.at("host_face_tag").as_str();
+                if (fv.has("feature_id")) f.feature_id = static_cast<std::uint32_t>(fv.at("feature_id").as_num());
+                if (fv.has("is_feature_of_size")) f.is_feature_of_size = fv.at("is_feature_of_size").as_bool();
+                if (fv.has("is_internal_fos")) f.is_internal_fos = fv.at("is_internal_fos").as_bool();
+                if (fv.has("nominal_size_mm")) f.nominal_size_mm = fv.at("nominal_size_mm").as_num();
+                if (fv.has("tol_plus_mm")) f.tol_plus_mm = fv.at("tol_plus_mm").as_num();
+                if (fv.has("tol_minus_mm")) f.tol_minus_mm = fv.at("tol_minus_mm").as_num();
+                if (fv.has("actual_size_mm")) f.actual_size_mm = fv.at("actual_size_mm").as_num();
+                if (fv.has("anchor_pt")) f.anchor_pt = read_v3(fv.at("anchor_pt"));
+                if (fv.has("anchor_normal")) f.anchor_normal = read_v3(fv.at("anchor_normal"));
+                if (fv.has("text_offset")) f.text_offset = read_v3(fv.at("text_offset"));
+                doc.pmi.fcfs.push_back(std::move(f));
+            }
+        }
+        if (pv.has("dimensions") && pv.at("dimensions").is_arr()) {
+            for (const auto& dv : pv.at("dimensions").as_arr()) {
+                PmiDimension d;
+                if (dv.has("id")) d.id = static_cast<std::uint32_t>(dv.at("id").as_num());
+                if (dv.has("name")) d.name = dv.at("name").as_str();
+                if (dv.has("kind")) d.kind = str_to_dim_kind(dv.at("kind").as_str());
+                if (dv.has("tol_mode")) d.tol_mode = str_to_dim_tol_mode(dv.at("tol_mode").as_str());
+                if (dv.has("nominal_mm")) d.nominal_mm = dv.at("nominal_mm").as_num();
+                if (dv.has("tol_plus_mm")) d.tol_plus_mm = dv.at("tol_plus_mm").as_num();
+                if (dv.has("tol_minus_mm")) d.tol_minus_mm = dv.at("tol_minus_mm").as_num();
+                if (dv.has("iso_fit_class")) d.iso_fit_class = dv.at("iso_fit_class").as_str();
+                if (dv.has("count_x")) d.count_x = static_cast<std::uint32_t>(dv.at("count_x").as_num());
+                if (dv.has("thru")) d.thru = dv.at("thru").as_bool();
+                if (dv.has("depth_mm")) d.depth_mm = dv.at("depth_mm").as_num();
+                if (dv.has("cbore_dia_mm")) d.cbore_dia_mm = dv.at("cbore_dia_mm").as_num();
+                if (dv.has("cbore_depth_mm")) d.cbore_depth_mm = dv.at("cbore_depth_mm").as_num();
+                if (dv.has("csink_dia_mm")) d.csink_dia_mm = dv.at("csink_dia_mm").as_num();
+                if (dv.has("csink_angle_deg")) d.csink_angle_deg = dv.at("csink_angle_deg").as_num();
+                if (dv.has("thread_spec")) d.thread_spec = dv.at("thread_spec").as_str();
+                if (dv.has("host_face_tag")) d.host_face_tag = dv.at("host_face_tag").as_str();
+                if (dv.has("anchor_pt")) d.anchor_pt = read_v3(dv.at("anchor_pt"));
+                if (dv.has("text_offset")) d.text_offset = read_v3(dv.at("text_offset"));
+                doc.pmi.dimensions.push_back(std::move(d));
+            }
+        }
+        if (pv.has("surface_finishes") && pv.at("surface_finishes").is_arr()) {
+            for (const auto& sv : pv.at("surface_finishes").as_arr()) {
+                SurfaceFinishPmi sf;
+                if (sv.has("id")) sf.id = static_cast<std::uint32_t>(sv.at("id").as_num());
+                if (sv.has("host_face_tag")) sf.host_face_tag = sv.at("host_face_tag").as_str();
+                if (sv.has("ra_um")) sf.ra_um = sv.at("ra_um").as_num();
+                if (sv.has("rz_um")) sf.rz_um = sv.at("rz_um").as_num();
+                if (sv.has("process")) sf.process = sv.at("process").as_str();
+                if (sv.has("lay")) sf.lay = sv.at("lay").as_str();
+                if (sv.has("anchor_pt")) sf.anchor_pt = read_v3(sv.at("anchor_pt"));
+                if (sv.has("text_offset")) sf.text_offset = read_v3(sv.at("text_offset"));
+                doc.pmi.surface_finishes.push_back(std::move(sf));
+            }
+        }
+        if (pv.has("saved_views") && pv.at("saved_views").is_arr()) {
+            for (const auto& vv : pv.at("saved_views").as_arr()) {
+                MbdSavedView v;
+                if (vv.has("id")) v.id = static_cast<std::uint32_t>(vv.at("id").as_num());
+                if (vv.has("name")) v.name = vv.at("name").as_str();
+                if (vv.has("yaw_deg")) v.yaw_deg = vv.at("yaw_deg").as_num();
+                if (vv.has("pitch_deg")) v.pitch_deg = vv.at("pitch_deg").as_num();
+                if (vv.has("zoom")) v.zoom = vv.at("zoom").as_num();
+                if (vv.has("section_enabled")) v.section_enabled = vv.at("section_enabled").as_bool();
+                if (vv.has("section_z_mm")) v.section_z_mm = vv.at("section_z_mm").as_num();
+                if (vv.has("show_datums")) v.show_datums = vv.at("show_datums").as_bool();
+                if (vv.has("show_fcfs")) v.show_fcfs = vv.at("show_fcfs").as_bool();
+                if (vv.has("show_dimensions")) v.show_dimensions = vv.at("show_dimensions").as_bool();
+                if (vv.has("show_surface_finish")) v.show_surface_finish = vv.at("show_surface_finish").as_bool();
+                if (vv.has("visible_fcf_ids") && vv.at("visible_fcf_ids").is_arr()) {
+                    for (const auto& iv : vv.at("visible_fcf_ids").as_arr())
+                        v.visible_fcf_ids.push_back(static_cast<std::uint32_t>(iv.as_num()));
+                }
+                doc.pmi.saved_views.push_back(std::move(v));
+            }
         }
     }
     return doc;

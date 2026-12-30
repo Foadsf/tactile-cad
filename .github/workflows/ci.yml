@@ -37,12 +37,12 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev libocct-data-exchange-dev
+            libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev libocct-data-exchange-dev libocct-ocaf-dev
       - name: Build & verify OpenCASCADE general feature-graph evaluator (Wave 3/4 Suite)
         run: |
           set -euo pipefail
           mkdir -p build
-          OCCT_LIBS="-lTKSTEP -lTKSTEPAttr -lTKSTEPBase -lTKSTEP209 -lTKXSBase -lTKHLR -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
+          OCCT_LIBS="-lTKXDESTEP -lTKXCAF -lTKCAF -lTKLCAF -lTKCDF -lTKSTEP -lTKSTEPAttr -lTKSTEPBase -lTKSTEP209 -lTKXSBase -lTKHLR -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
           g++ -std=c++20 -O2 -Wall -Wextra -Iadapters/occt/include -I/usr/include/opencascade -c adapters/occt/src/occt_bridge.cpp -o build/occt_bridge.o
           g++ -std=c++20 -O2 -Wall -Wextra -Iadapters/occt/include -I/usr/include/opencascade adapters/occt/tests/test_occt_bridge.cpp build/occt_bridge.o $OCCT_LIBS -o build/test_occt_bridge
           ./build/test_occt_bridge

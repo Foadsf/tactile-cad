@@ -190,6 +190,48 @@ int main(int argc, char** argv) {
                   << " B, visible_edges=" << vis_e << ", hidden_dashed_edges=" << hid_e << ")\n";
     }
 
+    // 4d. MBD / PMI / GD&T ISO 10303-242 (STEP AP242) XCAF Semantic PMI Export & STEPCAFControl_Reader Round-Trip
+    {
+        const char* pmi_tcad = R"JSON({
+          "name": "PmiGdtSensorHousing",
+          "features": [
+            {"id": 1, "type": "BaseExtrude", "profile_pts": [[0,0],[80,0],[80,50],[0,50]], "height_or_depth": 18.0},
+            {"id": 2, "type": "ThroughHole", "circle_center": [12.0, 25.0], "radius": 4.0},
+            {"id": 3, "type": "ThroughHole", "circle_center": [68.0, 25.0], "radius": 4.0}
+          ],
+          "pmi": {
+            "datums": [
+              {"id": 1, "label": "A", "host_face_tag": "CapBottom", "anchor_pt": [40,25,0], "anchor_normal": [0,0,-1]},
+              {"id": 2, "label": "B", "host_face_tag": "SidePlane:0", "anchor_pt": [40,0,9], "anchor_normal": [0,-1,0]},
+              {"id": 3, "label": "C", "host_face_tag": "SidePlane:3", "anchor_pt": [0,25,9], "anchor_normal": [-1,0,0]}
+            ],
+            "fcfs": [
+              {"id": 1, "name": "BaseFlatness", "characteristic": "Flatness", "tolerance_mm": 0.05, "anchor_pt": [40,25,0], "anchor_normal": [0,0,-1]},
+              {"id": 2, "name": "TopParallelism", "characteristic": "Parallelism", "tolerance_mm": 0.08, "datums": [{"label": "A"}], "anchor_pt": [40,25,18], "anchor_normal": [0,0,1]},
+              {"id": 3, "name": "MountBorePos", "characteristic": "Position", "zone_shape": "Diameter", "tolerance_mm": 0.15, "mat_mod": "MMC", "is_feature_of_size": true, "datums": [{"label": "A"},{"label": "B"},{"label": "C"}], "anchor_pt": [12,25,9], "anchor_normal": [0,0,1]}
+            ],
+            "dimensions": [
+              {"id": 1, "name": "MountBoreDia", "kind": "HoleCallout", "nominal_mm": 8.0, "tol_plus_mm": 0.015, "tol_minus_mm": 0.0, "anchor_pt": [12,25,9]},
+              {"id": 2, "name": "HousingHeight", "kind": "Linear", "nominal_mm": 18.0, "tol_plus_mm": 0.05, "tol_minus_mm": -0.05, "anchor_pt": [80,25,9]}
+            ],
+            "saved_views": [
+              {"id": 1, "name": "All PMI", "yaw_deg": 38.0, "pitch_deg": 28.0, "zoom": 1.0},
+              {"id": 2, "name": "Datums A|B|C", "yaw_deg": 30.0, "pitch_deg": 20.0, "zoom": 1.1}
+            ]
+          }
+        })JSON";
+        tcad_occt_pmi_report_t wrep{}, rrep{};
+        const int32_t wrc = tcad_occt_export_pmi_step_ap242(pmi_tcad, "occt_pmi_ap242.step", &wrep);
+        if (wrc != 0) std::cerr << "[PMI TEST] export rc=" << wrc << "\n";
+        REQUIRE(wrc == 0);
+        REQUIRE(wrep.valid == 1 && wrep.datum_count == 3 && wrep.geom_tol_count == 3 && wrep.dimension_count == 2 && wrep.view_count == 2);
+        REQUIRE(tcad_occt_verify_pmi_step_file("occt_pmi_ap242.step", &rrep) == 0);
+        REQUIRE(rrep.valid == 1 && rrep.datum_count >= 3 && rrep.geom_tol_count >= 3 && rrep.dimension_count >= 2);
+        std::cout << "[PASS] OCCT 7.9.2 XCAF STEP AP242 Semantic PMI Export & STEPCAFControl_Reader Round-Trip "
+                  << "(wrote D=" << wrep.datum_count << " FCF=" << wrep.geom_tol_count << " Dim=" << wrep.dimension_count << " Views=" << wrep.view_count
+                  << " -> read back D=" << rrep.datum_count << " FCF=" << rrep.geom_tol_count << " Dim=" << rrep.dimension_count << " Views=" << rrep.view_count << ")\n";
+    }
+
     // 5. Optional Independent Cross-Oracle: Import external STEP files produced by pure C++20 core!
     for (int i = 1; i < argc; ++i) {
         tcad_occt_report_t ext{};

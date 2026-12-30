@@ -152,6 +152,7 @@ static ProjectDocument make_demo_housing() {
     pin.circle_center = {40.0, 25.0}; pin.radius = 3.5;
     pin.height_or_depth = 5.0;
     doc.features.push_back(pin);
+    doc.pmi = make_default_pmi_sensor_housing();
 
     return doc;
 }
@@ -167,6 +168,7 @@ static ProjectDocument make_demo_flange() {
         {22.0, 6.0}, {18.0, 22.0}, {10.0, 22.0}
     };
     doc.features.push_back(rev);
+    doc.pmi = make_default_pmi_turned_flange();
     return doc;
 }
 
@@ -189,6 +191,7 @@ static ProjectDocument make_demo_enclosure() {
     sh.id = 3; sh.type = FeatureType::Shell; sh.name = "Shell Wall 2.5mm";
     sh.wall_thickness = 2.5;
     doc.features.push_back(sh);
+    doc.pmi = make_default_pmi_shelled_enclosure();
 
     return doc;
 }
@@ -247,8 +250,9 @@ int main(int argc, char** argv) {
                       << "  Triangles     : " << (built.mesh.triangle_indices.size() / 3) << "\n";
             if (!built.manifold.valid) return 2;
 
+            const PmiModel* pmi_ptr = doc.pmi.empty() ? nullptr : &doc.pmi;
             if (!step_out.empty()) {
-                const auto step = export_step_ap242_full(built.solid, doc.name);
+                const auto step = export_project_step_ap242(built, doc.name, pmi_ptr);
                 const auto v = validate_step_ap242(step);
                 if (!v.valid) throw std::runtime_error("STEP validation failed: " + v.message);
                 write_text(step_out, step);
@@ -265,12 +269,12 @@ int main(int argc, char** argv) {
                 std::cout << "  Wrote STL     : " << stl_out << " (" << bytes.size() << " bytes)\n";
             }
             if (!dxf_out.empty()) {
-                const auto dxf = export_dxf_2d(built.mesh, doc.name);
+                const auto dxf = export_dxf_2d(built.mesh, doc.name, pmi_ptr);
                 write_text(dxf_out, dxf);
                 std::cout << "  Wrote DXF     : " << dxf_out << " (" << dxf.size() << " bytes)\n";
             }
             if (!svg_out.empty()) {
-                const auto svg = export_svg_2d(built.mesh, doc.name);
+                const auto svg = export_svg_2d(built.mesh, doc.name, pmi_ptr);
                 write_text(svg_out, svg);
                 std::cout << "  Wrote SVG     : " << svg_out << " (" << svg.size() << " bytes)\n";
             }
@@ -279,7 +283,7 @@ int main(int argc, char** argv) {
                 std::cout << "  Wrote MeshJSON: " << mesh_json_out << "\n";
             }
             if (!tcad_zip_out.empty()) {
-                const auto step = export_step_ap242_full(built.solid, doc.name);
+                const auto step = export_project_step_ap242(built, doc.name, pmi_ptr);
                 const auto mjson = mesh_to_json(built, doc);
                 const auto zbytes = export_tcad_zip_bytes(doc, step, mjson);
                 write_bytes(tcad_zip_out, zbytes);
@@ -420,6 +424,28 @@ int main(int argc, char** argv) {
             std::cout << "\"loupe\":"; print_rect_json(std::cout, out.loupe); std::cout << ",\"loupe_visible\":" << (out.loupe_visible ? "true" : "false");
             std::cout << "}\n";
             return out.invariants_valid ? 0 : 2;
+        }
+
+        if (cmd == "pmi-audit") {
+            if (argc < 3) throw std::runtime_error("Missing input .tcad path");
+            const std::string raw = read_file(argv[2]);
+            const size_t need = tcad_analyze_pmi_json(raw.c_str(), 0.04, nullptr, 0);
+            if (need == 0) throw std::runtime_error("tcad_analyze_pmi_json failed");
+            std::string out(need + 1, '\0');
+            tcad_analyze_pmi_json(raw.c_str(), 0.04, out.data(), out.size());
+            std::cout << out.c_str() << "\n";
+            return 0;
+        }
+
+        if (cmd == "iso286") {
+            if (argc < 4) throw std::runtime_error("Usage: tcad-cli iso286 <nominal_mm> <fit_spec>");
+            const double nom = std::stod(argv[2]);
+            const size_t need = tcad_compute_iso286_json(nom, argv[3], nullptr, 0);
+            if (need == 0) throw std::runtime_error("tcad_compute_iso286_json failed");
+            std::string out(need + 1, '\0');
+            tcad_compute_iso286_json(nom, argv[3], out.data(), out.size());
+            std::cout << out.c_str() << "\n";
+            return 0;
         }
 
         throw std::runtime_error("Unknown command: " + cmd);

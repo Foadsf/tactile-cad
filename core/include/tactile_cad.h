@@ -152,6 +152,22 @@ size_t tcad_export_project_artifact(
     uint8_t* out_buf,
     size_t out_buf_cap);
 
+/* Evaluates full MBD / PMI / GD&T semantic rule validation (ASME Y14.5-2018 / ISO 1101),
+ * 3-2-1 DRF DOF analysis, Virtual Condition / Bonus Tolerance, ISO 286 fits, Fischer 2e
+ * Worst-Case/RSS/1.5xRSS stackup, and live B-Rep geometric conformance as JSON. */
+size_t tcad_analyze_pmi_json(
+    const char* tcad_json,
+    double chord_tol_mm,
+    char* out_buf,
+    size_t out_buf_cap);
+
+/* Evaluates an ISO 286-2 tolerance class ("H7", "g6") or mating fit pair ("H7/g6") as JSON. */
+size_t tcad_compute_iso286_json(
+    double nominal_mm,
+    const char* fit_spec,
+    char* out_buf,
+    size_t out_buf_cap);
+
 #ifdef __cplusplus
 }
 #endif

@@ -117,7 +117,8 @@ def main():
     occt_lib = pathlib.Path(r"C:\msys64\ucrt64\lib")
     if occt_inc.exists():
         tk = [
-            "-lTKDESTEP", "-lTKXSBase", "-lTKHLR", "-lTKFillet", "-lTKOffset", "-lTKBO", "-lTKBool",
+            "-lTKDESTEP", "-lTKXCAF", "-lTKCAF", "-lTKLCAF", "-lTKCDF", "-lTKXSBase", "-lTKHLR",
+            "-lTKFillet", "-lTKOffset", "-lTKBO", "-lTKBool",
             "-lTKPrim", "-lTKMesh", "-lTKTopAlgo", "-lTKGeomAlgo", "-lTKBRep",
             "-lTKGeomBase", "-lTKG3d", "-lTKG2d", "-lTKMath", "-lTKernel",
         ]

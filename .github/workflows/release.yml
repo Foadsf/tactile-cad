@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.8.1)"
+        description: "Release tag (e.g. v0.9.0)"
         required: true
-        default: "v0.8.1"
+        default: "v0.9.0"
 
 permissions:
   contents: write
@@ -93,7 +93,7 @@ jobs:
           set -euo pipefail
           VER="${{ needs.meta.outputs.version }}"
           cd apps/android
-          gradle --no-daemon assembleRelease "-PTCAD_VERSION=$VER" -PTCAD_VERSION_CODE=81
+          gradle --no-daemon assembleRelease "-PTCAD_VERSION=$VER" -PTCAD_VERSION_CODE=90
           cd ../..
           mkdir -p dist/android
           for apk in apps/android/app/build/outputs/apk/release/*.apk; do
@@ -181,14 +181,14 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             build-essential pkg-config clang lld zip patchelf file gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
             qt6-base-dev libglew-dev libgl1-mesa-dev libxkbcommon-dev \
-            libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev libocct-data-exchange-dev
+            libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev libocct-data-exchange-dev libocct-ocaf-dev
 
       - name: Build native Linux x86_64 Qt6 + OpenCASCADE GUI Studio and Rust wgpu Desktop GUIs (x86_64 + aarch64)
         run: |
           set -euo pipefail
           VER="${{ needs.meta.outputs.version }}"
           mkdir -p build dist/linux dist/web
-          OCCT_LIBS="-lTKSTEP -lTKSTEPAttr -lTKSTEPBase -lTKSTEP209 -lTKXSBase -lTKHLR -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
+          OCCT_LIBS="-lTKXDESTEP -lTKXCAF -lTKCAF -lTKLCAF -lTKCDF -lTKSTEP -lTKSTEPAttr -lTKSTEPBase -lTKSTEP209 -lTKXSBase -lTKHLR -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
           g++ -std=c++20 -O2 -fPIC -Icore/include -c core/src/c_api.cpp -o build/c_api.o
           ar rcs build/libtactile_cad.a build/c_api.o
           g++ -std=c++20 -O2 -fPIC -Iadapters/occt/include -I/usr/include/opencascade -c adapters/occt/src/occt_bridge.cpp -o build/occt_bridge.o
@@ -336,7 +336,7 @@ jobs:
 
           g++ -std=c++20 -O2 -Icore/include -c core/src/c_api.cpp -o build/c_api.o
           ar rcs build/libtactile_cad.a build/c_api.o
-          OCCT_LIBS="-lTKDESTEP -lTKXSBase -lTKHLR -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
+          OCCT_LIBS="-lTKDESTEP -lTKXCAF -lTKCAF -lTKLCAF -lTKCDF -lTKXSBase -lTKHLR -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKShHealing -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel"
           g++ -std=c++20 -O2 -Iadapters/occt/include -I/ucrt64/include/opencascade -c adapters/occt/src/occt_bridge.cpp -o build/occt_bridge.o
 
           QT_CFLAGS="$(pkg-config --cflags Qt6Widgets Qt6OpenGLWidgets Qt6Gui Qt6Core)"

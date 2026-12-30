@@ -290,6 +290,30 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                     "step": step_f.read_text(encoding="utf-8"),
                 })
 
+        if parsed.path == "/api/pmi/audit":
+            cli = find_exe("tcad-cli")
+            if not cli:
+                return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})
+            tcad_json = body.get("tcad_json") or json.dumps(body.get("project", body), indent=2)
+            with tempfile.TemporaryDirectory() as td:
+                in_f = pathlib.Path(td) / "part.tcad"
+                in_f.write_text(tcad_json, encoding="utf-8")
+                p = subprocess.run([str(cli), "pmi-audit", str(in_f)], env=make_env(), capture_output=True, text=True, timeout=20)
+                if p.returncode != 0:
+                    return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
+                return self._send_json(200, {"ok": True, "audit": json.loads(p.stdout)})
+
+        if parsed.path == "/api/pmi/iso286":
+            cli = find_exe("tcad-cli")
+            if not cli:
+                return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})
+            nom = float(body.get("nominal_mm", 8.0))
+            fit = str(body.get("fit_spec", "H7/g6"))
+            p = subprocess.run([str(cli), "iso286", str(nom), fit], env=make_env(), capture_output=True, text=True, timeout=10)
+            if p.returncode != 0:
+                return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
+            return self._send_json(200, {"ok": True, "fit": json.loads(p.stdout)})
+
         return self._send_json(404, {"ok": False, "error": f"Unknown route: {parsed.path}"})
 
 

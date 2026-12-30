@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tcad/brep.hpp"
+#include "tcad/pmi.hpp"
 
 #include <algorithm>
 #include <array>
@@ -92,7 +93,8 @@ inline std::string emit_step_bspline_curve_with_knots(
 // ---------------------------------------------------------------------------
 inline std::string export_step_ap242_multi(
     const std::vector<std::pair<std::string, Solid>>& solids,
-    const std::string& part_name)
+    const std::string& part_name,
+    const PmiModel* pmi = nullptr)
 {
     if (solids.empty()) throw std::runtime_error("export_step_ap242_multi requires at least one solid");
     std::ostringstream s;
@@ -266,12 +268,15 @@ inline std::string export_step_ap242_multi(
     s << "),#" << geom_ctx << ");\n";
     const auto sdr = alloc();
     s << "#" << sdr << "=SHAPE_DEFINITION_REPRESENTATION(#" << pds << ",#" << rep << ");\n";
+    if (pmi && !pmi->empty()) {
+        s << emit_step_ap242_semantic_pmi_block(*pmi, pds, len_unit, geom_ctx, next_id);
+    }
     s << "ENDSEC;\nEND-ISO-10303-21;\n";
     return s.str();
 }
 
-inline std::string export_step_ap242_full(const Solid& solid, const std::string& part_name) {
-    return export_step_ap242_multi({{part_name, solid}}, part_name);
+inline std::string export_step_ap242_full(const Solid& solid, const std::string& part_name, const PmiModel* pmi = nullptr) {
+    return export_step_ap242_multi({{part_name, solid}}, part_name, pmi);
 }
 
 // ---------------------------------------------------------------------------
@@ -742,7 +747,7 @@ inline std::vector<std::uint8_t> export_stl_binary(const TessellatedBody& mesh, 
 // 2D Engineering Blueprint Exporters (3-View AutoCAD R12 DXF & Dimensioned SVG)
 // Third-Angle Orthographic Projection: Top (XY), Front (XZ), Right (YZ)
 // ---------------------------------------------------------------------------
-inline std::string export_dxf_2d(const TessellatedBody& mesh, const std::string& label = "TactileCAD") {
+inline std::string export_dxf_2d(const TessellatedBody& mesh, const std::string& label = "TactileCAD", const PmiModel* pmi = nullptr) {
     double x0 = 1e18, y0 = 1e18, z0 = 1e18, x1 = -1e18, y1 = -1e18, z1 = -1e18;
     for (const auto& v : mesh.edge_line_vertices) {
         x0 = std::min<double>(x0, v.position[0]); x1 = std::max<double>(x1, v.position[0]);
@@ -808,11 +813,32 @@ inline std::string export_dxf_2d(const TessellatedBody& mesh, const std::string&
         emit_text("DIMENSIONS", -18.0, H + gap + D * 0.45, th, t.str());
     }
     emit_text("TITLE", 0.0, H + gap + D + 5.0, th, label + " | 3-VIEW ORTHOGRAPHIC (MM)");
+    if (pmi && !pmi->empty()) {
+        double py = H + gap + D;
+        const double px = W + gap + D + 14.0;
+        emit_text("PMI_GDT", px, py, th * 0.9, "MBD / PMI / GD&T TABLE (ASME Y14.5 / ISO 1101)");
+        py -= th * 1.6;
+        for (const auto& d : pmi->datums) {
+            emit_text("PMI_DATUMS", px, py, th * 0.78, "DATUM [" + d.label + "] -> " + d.host_face_tag);
+            py -= th * 1.3;
+        }
+        for (const auto& f : pmi->fcfs) {
+            emit_text("PMI_GDT", px, py, th * 0.78, f.name + ": " + f.format_fcf());
+            py -= th * 1.3;
+        }
+        for (const auto& dm : pmi->dimensions) {
+            emit_text("PMI_DIMS", px, py, th * 0.78, dm.name + ": " + dm.format_callout());
+            py -= th * 1.3;
+        }
+        emit_text("PMI_NOTES", px, py - th * 0.4, th * 0.72,
+                  "GEN TOL: ISO 2768-" + pmi->general.iso2768_linear + pmi->general.iso2768_geometric +
+                  " | MAT: " + pmi->general.material);
+    }
     os << "0\nENDSEC\n0\nEOF\n";
     return os.str();
 }
 
-inline std::string export_svg_2d(const TessellatedBody& mesh, const std::string& label = "TactileCAD") {
+inline std::string export_svg_2d(const TessellatedBody& mesh, const std::string& label = "TactileCAD", const PmiModel* pmi = nullptr) {
     double x0 = 1e18, y0 = 1e18, z0 = 1e18, x1 = -1e18, y1 = -1e18, z1 = -1e18;
     for (const auto& v : mesh.edge_line_vertices) {
         x0 = std::min<double>(x0, v.position[0]); x1 = std::max<double>(x1, v.position[0]);
@@ -830,9 +856,10 @@ inline std::string export_svg_2d(const TessellatedBody& mesh, const std::string&
     // Top view (XY):    x in [pad, pad+W],              y in [pad, pad+D]
     // Front view (XZ):  x in [pad, pad+W],              y in [pad+D+gap, pad+D+gap+H]
     // Right view (YZ):  x in [pad+W+gap, pad+W+gap+D],  y in [pad+D+gap, pad+D+gap+H]
-    const double total_w = 2.0 * pad + W + gap + D;
+    const double pmi_panel_w = (pmi && !pmi->empty()) ? std::max(72.0, W * 0.92) : 0.0;
+    const double total_w = 2.0 * pad + W + gap + D + (pmi_panel_w > 0.0 ? (pmi_panel_w + 10.0) : 0.0);
     const double total_h = 2.0 * pad + D + gap + H + 12.0;
-    const double fs = std::max(2.6, total_w * 0.022);
+    const double fs = std::max(2.6, (2.0 * pad + W + gap + D) * 0.022);
 
     std::ostringstream os;
     os << std::fixed << std::setprecision(3);
@@ -918,8 +945,61 @@ inline std::string export_svg_2d(const TessellatedBody& mesh, const std::string&
        << "    <text x=\"" << (pad - 13.0) << "\" y=\"" << (pad + D + gap + H * 0.55) << "\">H=" << H << "</text>\n"
        << "    <text x=\"" << pad << "\" y=\"" << (total_h - 6.0) << "\" fill=\"#123a63\">" << label
        << " | 3rd-Angle Orthographic (" << W << " x " << D << " x " << H << " mm)</text>\n"
-       << "  </g>\n"
-       << "</svg>\n";
+       << "  </g>\n";
+    if (pmi && !pmi->empty()) {
+        const double px = pad + W + gap + D + 8.0;
+        const double pw = pmi_panel_w;
+        os << "  <g id=\"pmi-gdt-table\" font-family=\"sans-serif\">\n"
+           << "    <rect x=\"" << px << "\" y=\"" << pad << "\" width=\"" << pw << "\" height=\"" << (D + gap + H)
+           << "\" rx=\"2.5\" fill=\"#ffffff\" stroke=\"#123a63\" stroke-width=\"0.4\"/>\n"
+           << "    <rect x=\"" << px << "\" y=\"" << pad << "\" width=\"" << pw << "\" height=\"7.2\" rx=\"2.0\" fill=\"#123a63\"/>\n"
+           << "    <text x=\"" << (px + 2.5) << "\" y=\"" << (pad + 5.0) << "\" font-size=\"" << (fs * 0.85)
+           << "\" font-weight=\"bold\" fill=\"#ffffff\">MBD / PMI / GD&amp;T (ASME Y14.5 / ISO 1101)</text>\n";
+        double cy = pad + 11.8;
+        const double step = std::max(4.4, fs * 1.45);
+        os << "    <text x=\"" << (px + 2.5) << "\" y=\"" << cy << "\" font-size=\"" << (fs * 0.72)
+           << "\" font-weight=\"bold\" fill=\"#0c7a6b\">DATUMS (3-2-1 DRF)</text>\n";
+        cy += step * 0.9;
+        for (const auto& d : pmi->datums) {
+            os << "    <rect x=\"" << (px + 2.5) << "\" y=\"" << (cy - 3.0) << "\" width=\"5.0\" height=\"4.0\" fill=\"#123a63\"/>\n"
+               << "    <text x=\"" << (px + 5.0) << "\" y=\"" << (cy - 0.1) << "\" text-anchor=\"middle\" font-size=\"" << (fs * 0.68)
+               << "\" font-weight=\"bold\" fill=\"#ffffff\">" << d.label << "</text>\n"
+               << "    <text x=\"" << (px + 9.2) << "\" y=\"" << (cy - 0.1) << "\" font-size=\"" << (fs * 0.66)
+               << "\" fill=\"#1e293b\">" << d.host_face_tag << (d.targets.empty() ? "" : " (3 Targets)") << "</text>\n";
+            cy += step * 0.9;
+        }
+        cy += 1.2;
+        os << "    <text x=\"" << (px + 2.5) << "\" y=\"" << cy << "\" font-size=\"" << (fs * 0.72)
+           << "\" font-weight=\"bold\" fill=\"#0c7a6b\">FEATURE CONTROL FRAMES</text>\n";
+        cy += step * 0.9;
+        for (const auto& f : pmi->fcfs) {
+            os << "    <rect x=\"" << (px + 2.5) << "\" y=\"" << (cy - 3.2) << "\" width=\"" << (pw - 5.0) << "\" height=\"4.2\" fill=\"#f1f5f9\" stroke=\"#123a63\" stroke-width=\"0.25\"/>\n"
+               << "    <text x=\"" << (px + 4.0) << "\" y=\"" << (cy - 0.2) << "\" font-size=\"" << (fs * 0.62)
+               << "\" fill=\"#0f172a\">" << f.name << ": " << f.format_fcf() << "</text>\n";
+            cy += step * 0.95;
+        }
+        cy += 1.2;
+        os << "    <text x=\"" << (px + 2.5) << "\" y=\"" << cy << "\" font-size=\"" << (fs * 0.72)
+           << "\" font-weight=\"bold\" fill=\"#0c7a6b\">DIMENSIONS &amp; SURFACE</text>\n";
+        cy += step * 0.9;
+        for (const auto& dm : pmi->dimensions) {
+            if (cy > pad + D + gap + H - 10.0) break;
+            os << "    <text x=\"" << (px + 3.0) << "\" y=\"" << cy << "\" font-size=\"" << (fs * 0.62)
+               << "\" fill=\"#1e293b\">" << dm.name << ": " << dm.format_callout() << "</text>\n";
+            cy += step * 0.82;
+        }
+        for (const auto& sf : pmi->surface_finishes) {
+            if (cy > pad + D + gap + H - 6.0) break;
+            os << "    <text x=\"" << (px + 3.0) << "\" y=\"" << cy << "\" font-size=\"" << (fs * 0.60)
+               << "\" fill=\"#475569\">Ra " << sf.ra_um << " um (" << sf.process << ") @ " << sf.host_face_tag << "</text>\n";
+            cy += step * 0.8;
+        }
+        os << "    <text x=\"" << (px + 2.5) << "\" y=\"" << (pad + D + gap + H - 2.0) << "\" font-size=\"" << (fs * 0.56)
+           << "\" fill=\"#475569\">ISO 2768-" << pmi->general.iso2768_linear << pmi->general.iso2768_geometric
+           << " | Mat: " << pmi->general.material << "</text>\n"
+           << "  </g>\n";
+    }
+    os << "</svg>\n";
     return os.str();
 }
 

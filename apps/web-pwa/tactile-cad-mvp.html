@@ -394,6 +394,7 @@
   <div class="sm-row"><span>Push/Pull Snap</span><button class="sm-chip" id="btn-snap-cycle">1.0 mm</button></div>
   <div class="sm-row"><span>Studio Theme</span><button class="sm-chip" id="btn-theme">Light</button></div>
   <div class="sm-row"><span>Section Cut</span><button class="sm-chip" id="btn-section">Off</button></div>
+  <div class="sm-row"><span>MBD / PMI 3D</span><button class="sm-chip" id="btn-pmi-toggle">Off</button></div>
   <div class="sm-row"><span>Edge Chamfer</span><button class="sm-chip" id="btn-chamfer">Fillet</button></div>
   <div class="sm-row"><span>Add Primitive</span><div style="display:flex;gap:4px;"><button class="sm-chip" id="btn-prim-cyl">+Cyl</button><button class="sm-chip" id="btn-prim-cone">+Cone</button></div></div>
   <div class="sm-row" style="flex-direction:column;align-items:stretch;gap:6px;">
@@ -472,6 +473,38 @@
       <input id="section-slider" type="range" min="0" max="100" value="100" />
     </div>
     <div id="feature-list" style="display:flex;flex-direction:column;gap:5px;"></div>
+    <div id="pmi-section" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--glass-border);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <span style="font-size:11.5px;font-weight:700;color:var(--accent);">MBD / PMI / GD&amp;T</span>
+        <button class="btn pill-soft" id="btn-insp-pmi" style="min-height:26px;padding:0 10px;">3D PMI: Off</button>
+      </div>
+      <div style="display:flex;gap:4px;align-items:center;">
+        <select class="btn pill-soft" id="pmi-view-select" style="flex:1;min-height:28px;font-size:11px;"></select>
+        <select class="btn pill-soft" id="pmi-iso-fit-select" style="width:86px;min-height:28px;font-size:11px;" title="ISO 286-2 Fit Class">
+          <option value="H7/g6">H7/g6</option>
+          <option value="H7/k6">H7/k6</option>
+          <option value="H7/p6">H7/p6</option>
+          <option value="H7/f7">H7/f7</option>
+        </select>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+        <select class="btn pill-soft" id="pmi-char-select" style="flex:1;min-width:120px;min-height:28px;font-size:11px;"></select>
+        <input id="pmi-tol-input" type="number" step="0.01" min="0.01" max="5.0" value="0.05" style="width:54px;height:28px;border:1px solid var(--glass-border);border-radius:8px;padding:0 6px;font-size:11px;background:var(--glass-solid);color:var(--ink);" title="Tolerance (mm)" />
+        <select class="btn pill-soft" id="pmi-mat-select" style="width:58px;min-height:28px;font-size:11px;">
+          <option value="RFS">RFS</option>
+          <option value="MMC">Ⓜ</option>
+          <option value="LMC">Ⓛ</option>
+        </select>
+        <select class="btn pill-soft" id="pmi-drf-select" style="width:68px;min-height:28px;font-size:11px;">
+          <option value="None">No DRF</option>
+          <option value="A">A</option>
+          <option value="A|B">A|B</option>
+          <option value="A|B|C" selected>A|B|C</option>
+        </select>
+        <button class="btn teal" id="btn-add-fcf" style="min-height:28px;padding:0 10px;">+FCF</button>
+      </div>
+      <div id="pmi-audit-card" class="metric-card" style="font-size:10.5px;line-height:1.45;"></div>
+    </div>
     <div style="display:flex;flex-wrap:wrap;gap:5px;padding-top:6px;border-top:1px solid var(--glass-border);">
       <button class="btn primary" id="btn-exp-step" style="min-height:30px;border-radius:999px;">STEP</button>
       <button class="btn primary" id="btn-exp-3mf" style="min-height:30px;border-radius:999px;">3MF</button>
@@ -999,30 +1032,139 @@ function buildBinaryStl(mesh) {
 /* ============================================================================
  * 4. PROJECT MODEL (.tcad JSON) + OFFLINE FALLBACK MESH ENGINE
  * ============================================================================ */
-function makePreset(kind) {
+const GDT_CHARS = [
+  { id: "Straightness", glyph: "⏤", cat: "Form" },
+  { id: "Flatness", glyph: "⏥", cat: "Form" },
+  { id: "Circularity", glyph: "○", cat: "Form" },
+  { id: "Cylindricity", glyph: "⌭", cat: "Form" },
+  { id: "ProfileOfLine", glyph: "⌒", cat: "Profile" },
+  { id: "ProfileOfSurface", glyph: "⌓", cat: "Profile" },
+  { id: "Perpendicularity", glyph: "⊥", cat: "Orientation" },
+  { id: "Angularity", glyph: "∠", cat: "Orientation" },
+  { id: "Parallelism", glyph: "∥", cat: "Orientation" },
+  { id: "Position", glyph: "⌖", cat: "Location" },
+  { id: "Concentricity", glyph: "◎", cat: "Location" },
+  { id: "Coaxiality", glyph: "◎", cat: "Location" },
+  { id: "Symmetry", glyph: "⌯", cat: "Location" },
+  { id: "CircularRunout", glyph: "↗", cat: "Runout" },
+  { id: "TotalRunout", glyph: "⌰", cat: "Runout" },
+];
+const GDT_GLYPH = Object.fromEntries(GDT_CHARS.map(c => [c.id, c.glyph]));
+const GDT_CAT = Object.fromEntries(GDT_CHARS.map(c => [c.id, c.cat]));
+
+function makeDefaultPmi(kind) {
   if (kind === "flange") {
     return {
-      format: "tactile-cad-project", version: 1, name: "TurnedFlange_MVP", rollback_count: 999,
-      features: [
-        { id: 1, type: "BaseRevolve", name: "Stepped Flange Revolve", suppressed: false,
-          profile_pts: [[10, 0], [32, 0], [32, 6], [22, 6], [18, 22], [10, 22]] }
-      ]
+      standard: "ASME_Y14.5_2018", iso2768_linear: "m", iso2768_geometric: "K", material: "SS 316L",
+      datums: [
+        { id: 1, label: "A", host_face_tag: "CapBottom", anchor_pt: [0,0,0], anchor_normal: [0,0,-1], text_offset: [22,0,-8] },
+        { id: 2, label: "B", host_face_tag: "BoreAxis", is_feature_of_size: true, is_internal_fos: true, nominal_size_mm: 20, tol_plus_mm: 0.021, tol_minus_mm: 0, anchor_pt: [0,0,11], anchor_normal: [0,0,1], text_offset: [-20,10,12] },
+      ],
+      fcfs: [
+        { id: 1, name: "Bore Cylindricity", characteristic: "Cylindricity", zone_shape: "None", tolerance_mm: 0.015, mat_mod: "RFS", datums: [], is_feature_of_size: true, is_internal_fos: true, nominal_size_mm: 20, tol_plus_mm: 0.021, tol_minus_mm: 0, host_face_tag: "BoreAxis", anchor_pt: [10,0,22], anchor_normal: [0,0,1], text_offset: [14,12,10] },
+        { id: 2, name: "OD Total Runout", characteristic: "TotalRunout", zone_shape: "None", tolerance_mm: 0.04, mat_mod: "RFS", datums: [{label:"B",boundary_mod:"RFS"},{label:"A",boundary_mod:"RFS"}], host_face_tag: "OuterOD", anchor_pt: [32,0,3], anchor_normal: [1,0,0], text_offset: [16,0,12] },
+        { id: 3, name: "Neck Coaxiality", characteristic: "Coaxiality", zone_shape: "Diameter", tolerance_mm: 0.03, mat_mod: "RFS", datums: [{label:"B",boundary_mod:"RFS"}], host_face_tag: "NeckOD", anchor_pt: [18,0,22], anchor_normal: [0,0,1], text_offset: [-16,-14,12] },
+      ],
+      dimensions: [
+        { id: 1, name: "Bore Diameter", kind: "Diameter", tol_mode: "IsoFit", nominal_mm: 20, tol_plus_mm: 0.021, tol_minus_mm: 0, iso_fit_class: "H7", host_face_tag: "BoreAxis", anchor_pt: [0,10,22], text_offset: [0,16,10] },
+      ],
+      surface_finishes: [
+        { id: 1, host_face_tag: "CapBottom", ra_um: 0.8, rz_um: 3.2, process: "Turned", lay: "C", anchor_pt: [22,0,0], text_offset: [10,-10,-8] },
+      ],
+      saved_views: [
+        { id: 1, name: "All PMI", yaw_deg: 38, pitch_deg: 28, zoom: 1.0, section_enabled: false, section_z_mm: 11, show_datums: true, show_fcfs: true, show_dimensions: true, show_surface_finish: true, visible_fcf_ids: [] },
+        { id: 2, name: "Runout/Axis", yaw_deg: 20, pitch_deg: 15, zoom: 1.1, section_enabled: false, section_z_mm: 11, show_datums: true, show_fcfs: true, show_dimensions: true, show_surface_finish: false, visible_fcf_ids: [] },
+        { id: 3, name: "Clean Model", yaw_deg: 38, pitch_deg: 28, zoom: 1.0, section_enabled: false, section_z_mm: 11, show_datums: false, show_fcfs: false, show_dimensions: false, show_surface_finish: false, visible_fcf_ids: [] },
+      ],
     };
   }
   if (kind === "enclosure") {
     return {
-      format: "tactile-cad-project", version: 1, name: "ShelledEnclosure_MVP", rollback_count: 999,
+      standard: "ASME_Y14.5_2018", iso2768_linear: "m", iso2768_geometric: "K", material: "Al 6082-T6",
+      datums: [
+        { id: 1, label: "A", host_face_tag: "CapBottom", anchor_pt: [30,20,0], anchor_normal: [0,0,-1], text_offset: [0,-12,-8] },
+        { id: 2, label: "B", host_face_tag: "SidePlane:0", anchor_pt: [30,0,10], anchor_normal: [0,-1,0], text_offset: [0,-12,6] },
+        { id: 3, label: "C", host_face_tag: "SidePlane:3", anchor_pt: [0,20,10], anchor_normal: [-1,0,0], text_offset: [-14,0,6] },
+      ],
+      fcfs: [
+        { id: 1, name: "Rim Flatness", characteristic: "Flatness", zone_shape: "None", tolerance_mm: 0.06, mat_mod: "RFS", datums: [], host_face_tag: "CapTop", anchor_pt: [30,40,20], anchor_normal: [0,0,1], text_offset: [12,12,10] },
+        { id: 2, name: "Shell Profile", characteristic: "ProfileOfSurface", zone_shape: "None", tolerance_mm: 0.15, mat_mod: "RFS", all_around: true, unequal_bilateral: true, uz_mm: 0.05, datums: [{label:"A",boundary_mod:"RFS"},{label:"B",boundary_mod:"RFS"},{label:"C",boundary_mod:"RFS"}], host_face_tag: "SidePlane:1", anchor_pt: [60,20,10], anchor_normal: [1,0,0], text_offset: [16,6,8] },
+      ],
+      dimensions: [
+        { id: 1, name: "Wall Thickness", kind: "Linear", tol_mode: "PlusMinus", nominal_mm: 2.5, tol_plus_mm: 0.08, tol_minus_mm: -0.08, host_face_tag: "CapTop", anchor_pt: [30,1.25,20], text_offset: [-12,-10,10] },
+      ],
+      surface_finishes: [
+        { id: 1, host_face_tag: "CapTop", ra_um: 1.6, rz_um: 6.3, process: "Machined", lay: "=", anchor_pt: [50,38,20], text_offset: [10,10,10] },
+      ],
+      saved_views: [
+        { id: 1, name: "All PMI", yaw_deg: 38, pitch_deg: 28, zoom: 1.0, section_enabled: false, section_z_mm: 10, show_datums: true, show_fcfs: true, show_dimensions: true, show_surface_finish: true, visible_fcf_ids: [] },
+        { id: 2, name: "Wall Section", yaw_deg: 42, pitch_deg: 26, zoom: 1.05, section_enabled: true, section_z_mm: 10, show_datums: true, show_fcfs: true, show_dimensions: true, show_surface_finish: false, visible_fcf_ids: [] },
+        { id: 3, name: "Clean Model", yaw_deg: 38, pitch_deg: 28, zoom: 1.0, section_enabled: false, section_z_mm: 10, show_datums: false, show_fcfs: false, show_dimensions: false, show_surface_finish: false, visible_fcf_ids: [] },
+      ],
+    };
+  }
+  return {
+    standard: "ASME_Y14.5_2018", iso2768_linear: "m", iso2768_geometric: "K", material: "Al 6061-T6",
+    datums: [
+      { id: 1, label: "A", host_face_tag: "CapBottom", anchor_pt: [40,25,0], anchor_normal: [0,0,-1], text_offset: [0,-14,-10], targets: [{label:"A1",kind:3,pos:[12,10,0],size_a:6},{label:"A2",kind:3,pos:[68,10,0],size_a:6},{label:"A3",kind:3,pos:[40,42,0],size_a:6}] },
+      { id: 2, label: "B", host_face_tag: "SidePlane:0", anchor_pt: [40,0,9], anchor_normal: [0,-1,0], text_offset: [0,-14,4] },
+      { id: 3, label: "C", host_face_tag: "SidePlane:3", anchor_pt: [0,25,9], anchor_normal: [-1,0,0], text_offset: [-16,0,4] },
+    ],
+    fcfs: [
+      { id: 1, name: "Base Flatness", characteristic: "Flatness", zone_shape: "None", tolerance_mm: 0.05, mat_mod: "RFS", datums: [], host_face_tag: "CapBottom", anchor_pt: [40,25,0], anchor_normal: [0,0,-1], text_offset: [18,-10,-10] },
+      { id: 2, name: "Front Wall Perp", characteristic: "Perpendicularity", zone_shape: "None", tolerance_mm: 0.05, mat_mod: "RFS", datums: [{label:"A",boundary_mod:"RFS"}], host_face_tag: "SidePlane:0", anchor_pt: [40,0,9], anchor_normal: [0,-1,0], text_offset: [14,-14,6] },
+      { id: 3, name: "Top Cap Parallelism", characteristic: "Parallelism", zone_shape: "None", tolerance_mm: 0.08, mat_mod: "RFS", datums: [{label:"A",boundary_mod:"RFS"}], host_face_tag: "CapTop", anchor_pt: [62,38,18], anchor_normal: [0,0,1], text_offset: [14,12,12] },
+      { id: 4, name: "2X Mount Bore Position", characteristic: "Position", zone_shape: "Diameter", tolerance_mm: 0.15, mat_mod: "MMC", datums: [{label:"A",boundary_mod:"RFS"},{label:"B",boundary_mod:"RFS"},{label:"C",boundary_mod:"RFS"}], has_lower_segment: true, lower_tolerance_mm: 0.05, lower_mat_mod: "MMC", lower_datums: [{label:"A",boundary_mod:"RFS"}], host_face_tag: "Hole:3", is_feature_of_size: true, is_internal_fos: true, nominal_size_mm: 8.0, tol_plus_mm: 0.015, tol_minus_mm: 0.0, actual_size_mm: 8.008, anchor_pt: [12,25,18], anchor_normal: [0,0,1], text_offset: [-20,14,14] },
+      { id: 5, name: "PCB Pin Cylindricity", characteristic: "Cylindricity", zone_shape: "None", tolerance_mm: 0.03, mat_mod: "RFS", datums: [], host_face_tag: "BossCap:6", is_feature_of_size: true, is_internal_fos: false, nominal_size_mm: 7.0, tol_plus_mm: -0.005, tol_minus_mm: -0.014, actual_size_mm: 6.990, anchor_pt: [40,25,15], anchor_normal: [0,0,1], text_offset: [0,18,16] },
+      { id: 6, name: "PCB Cavity Profile", characteristic: "ProfileOfSurface", zone_shape: "None", tolerance_mm: 0.12, mat_mod: "RFS", all_around: true, datums: [{label:"A",boundary_mod:"RFS"},{label:"B",boundary_mod:"RFS"},{label:"C",boundary_mod:"RFS"}], host_face_tag: "PocketFloor:5", anchor_pt: [40,12,10], anchor_normal: [0,0,1], text_offset: [18,-14,14] },
+    ],
+    dimensions: [
+      { id: 1, name: "Overall Length", kind: "Linear", tol_mode: "PlusMinus", nominal_mm: 80, tol_plus_mm: 0.10, tol_minus_mm: -0.10, host_face_tag: "CapTop", anchor_pt: [40,50,18], text_offset: [0,12,6] },
+      { id: 2, name: "Housing Height", kind: "Linear", tol_mode: "PlusMinus", nominal_mm: 18, tol_plus_mm: 0.05, tol_minus_mm: -0.05, host_face_tag: "SidePlane:1", anchor_pt: [80,25,9], text_offset: [14,0,4] },
+      { id: 3, name: "Mount Bore Callout", kind: "HoleCallout", tol_mode: "IsoFit", nominal_mm: 8, tol_plus_mm: 0.015, tol_minus_mm: 0, iso_fit_class: "H7", count_x: 2, thru: true, host_face_tag: "Hole:4", anchor_pt: [68,25,18], text_offset: [16,12,12] },
+      { id: 4, name: "Bore Pitch Basic", kind: "Linear", tol_mode: "Basic", nominal_mm: 56, tol_plus_mm: 0, tol_minus_mm: 0, host_face_tag: "CapTop", anchor_pt: [40,25,18], text_offset: [0,-14,10] },
+      { id: 5, name: "Standoff Pin Fit", kind: "Diameter", tol_mode: "IsoFit", nominal_mm: 7, tol_plus_mm: -0.005, tol_minus_mm: -0.014, iso_fit_class: "g6", host_face_tag: "BossCap:6", anchor_pt: [40,25,15], text_offset: [-16,-12,12] },
+    ],
+    surface_finishes: [
+      { id: 1, host_face_tag: "CapTop", ra_um: 1.6, rz_um: 6.3, process: "Machined", lay: "=", anchor_pt: [20,42,18], text_offset: [-10,10,10] },
+      { id: 2, host_face_tag: "CapBottom", ra_um: 0.8, rz_um: 3.2, process: "Ground", lay: "X", anchor_pt: [60,10,0], text_offset: [10,-10,-8] },
+    ],
+    saved_views: [
+      { id: 1, name: "All PMI", yaw_deg: 38, pitch_deg: 28, zoom: 1.0, section_enabled: false, section_z_mm: 11.5, show_datums: true, show_fcfs: true, show_dimensions: true, show_surface_finish: true, visible_fcf_ids: [] },
+      { id: 2, name: "Datums A|B|C", yaw_deg: 32, pitch_deg: 18, zoom: 1.05, section_enabled: false, section_z_mm: 11.5, show_datums: true, show_fcfs: true, show_dimensions: false, show_surface_finish: false, visible_fcf_ids: [1,2,3] },
+      { id: 3, name: "Critical Holes", yaw_deg: 0, pitch_deg: 88, zoom: 1.15, section_enabled: false, section_z_mm: 11.5, show_datums: true, show_fcfs: true, show_dimensions: true, show_surface_finish: false, visible_fcf_ids: [4,5] },
+      { id: 4, name: "Section & Surf", yaw_deg: 45, pitch_deg: 24, zoom: 1.05, section_enabled: true, section_z_mm: 12.0, show_datums: false, show_fcfs: true, show_dimensions: false, show_surface_finish: true, visible_fcf_ids: [3,6] },
+      { id: 5, name: "Clean Model", yaw_deg: 38, pitch_deg: 28, zoom: 1.0, section_enabled: false, section_z_mm: 11.5, show_datums: false, show_fcfs: false, show_dimensions: false, show_surface_finish: false, visible_fcf_ids: [] },
+    ],
+  };
+}
+
+function makePreset(kind) {
+  if (kind === "flange") {
+    return {
+      format: "tactile-cad-project", version: 1, schema_version: "1.2", name: "TurnedFlange_MVP", rollback_count: 999,
+      features: [
+        { id: 1, type: "BaseRevolve", name: "Stepped Flange Revolve", suppressed: false,
+          profile_pts: [[10, 0], [32, 0], [32, 6], [22, 6], [18, 22], [10, 22]] }
+      ],
+      pmi: makeDefaultPmi("flange"),
+    };
+  }
+  if (kind === "enclosure") {
+    return {
+      format: "tactile-cad-project", version: 1, schema_version: "1.2", name: "ShelledEnclosure_MVP", rollback_count: 999,
       features: [
         { id: 1, type: "BaseExtrude", name: "Box 60x40x20", suppressed: false,
           profile_pts: [[0, 0], [60, 0], [60, 40], [0, 40]], height_or_depth: 20.0 },
         { id: 2, type: "CornerFillet", name: "Fillets R6", suppressed: false,
           corner_radii: [[0, 6], [1, 6], [2, 6], [3, 6]] },
         { id: 3, type: "Shell", name: "Shell Wall 2.5mm", suppressed: false, wall_thickness: 2.5 }
-      ]
+      ],
+      pmi: makeDefaultPmi("enclosure"),
     };
   }
   return {
-    format: "tactile-cad-project", version: 1, name: "SensorHousing_MVP", rollback_count: 999,
+    format: "tactile-cad-project", version: 1, schema_version: "1.2", name: "SensorHousing_MVP", rollback_count: 999,
     features: [
       { id: 1, type: "BaseExtrude", name: "Base Plate 80x50x18", suppressed: false,
         profile_pts: [[0, 0], [80, 0], [80, 50], [0, 50]], height_or_depth: 18.0 },
@@ -1038,7 +1180,8 @@ function makePreset(kind) {
       { id: 6, type: "FaceBoss", name: "PCB Standoff Pin", suppressed: false,
         host_face_tag: "PocketFloor:5", is_circle_profile: true,
         circle_center: [40, 25], radius: 3.5, height_or_depth: 5.0 }
-    ]
+    ],
+    pmi: makeDefaultPmi("housing"),
   };
 }
 
@@ -1466,6 +1609,11 @@ const state = {
   snapStepMm: 1.0, // cycles 1.0 -> 0.5 -> 0.1
   sectionEnabled: false,
   sectionZ: 11.5,
+  pmiVisible: false,
+  pmiViewIdx: 0,
+  pmiAudit: null,
+  pmiFitSpec: "H7/g6",
+  pmiFitResult: null,
   sketchConstraintMode: 0, // 0=FullyConstrained (DOF=0), 1=UnderConstrained, 2=OverConstrained
   sketchDof: null,
   sketchPlane: { origin: [0, 0, 18], normal: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0], custom: false },
@@ -1898,6 +2046,124 @@ function drawOverlay(vp, dpr) {
       ovCtx.strokeStyle = "rgba(255,255,255,0.55)"; ovCtx.lineWidth = 1; ovCtx.stroke();
       ovCtx.fillStyle = "#fff"; ovCtx.font = "bold 11px ui-monospace, Consolas, monospace";
       ovCtx.fillText(dTxt, px + pw * 0.5, py + ph * 0.5 + 0.5);
+    }
+  }
+
+  // 1b. 3D On-Model MBD / PMI / GD&T Annotations (ASME Y14.5-2018 / ISO 1101 / ISO 16792)
+  if (state.pmiVisible && state.doc.pmi && state.fsmState !== CadState.SketchActive) {
+    const pmi = state.doc.pmi;
+    const sv = (pmi.saved_views && pmi.saved_views[state.pmiViewIdx]) || {
+      show_datums: true, show_fcfs: true, show_dimensions: true, show_surface_finish: true, visible_fcf_ids: []
+    };
+    const isDark = state.theme === "dark";
+    const ink = isDark ? "#e8f0f7" : "#123a63";
+    const cardBg = isDark ? "rgba(20, 30, 42, 0.92)" : "rgba(255, 255, 255, 0.94)";
+    const teal = "#0c7a6b", amber = "#b86e18";
+    const W = window.innerWidth, H = window.innerHeight;
+    const add3 = (a, b) => [a[0] + (b?.[0] || 0), a[1] + (b?.[1] || 0), a[2] + (b?.[2] || 0)];
+
+    // Datums ([A], [B], [C]) with filled datum triangle
+    if (sv.show_datums && pmi.datums) {
+      for (const d of pmi.datums) {
+        const pa = project3D(d.anchor_pt, vp, W, H);
+        const pb = project3D(add3(d.anchor_pt, d.text_offset), vp, W, H);
+        if (!pa || !pb) continue;
+        ovCtx.strokeStyle = ink; ovCtx.lineWidth = 1.7;
+        ovCtx.beginPath(); ovCtx.moveTo(pa.x, pa.y); ovCtx.lineTo(pb.x, pb.y); ovCtx.stroke();
+        ovCtx.fillStyle = ink;
+        ovCtx.beginPath(); ovCtx.moveTo(pa.x, pa.y); ovCtx.lineTo(pa.x - 5, pa.y - 7); ovCtx.lineTo(pa.x + 5, pa.y - 7); ovCtx.closePath(); ovCtx.fill();
+        ovCtx.beginPath(); ovCtx.roundRect(pb.x - 13, pb.y - 13, 26, 26, 5); ovCtx.fill();
+        ovCtx.strokeStyle = "#fff"; ovCtx.lineWidth = 1.3; ovCtx.stroke();
+        ovCtx.fillStyle = "#fff"; ovCtx.font = "bold 11px sans-serif"; ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
+        ovCtx.fillText(d.label, pb.x, pb.y + 0.5);
+      }
+    }
+
+    // ASME Y14.5 / ISO 1101 Compartmented Feature Control Frames
+    if (sv.show_fcfs && pmi.fcfs) {
+      ovCtx.font = "bold 10.5px ui-monospace, Consolas, monospace";
+      for (const f of pmi.fcfs) {
+        if (sv.visible_fcf_ids && sv.visible_fcf_ids.length && !sv.visible_fcf_ids.includes(f.id)) continue;
+        const pa = project3D(f.anchor_pt, vp, W, H);
+        const pb = project3D(add3(f.anchor_pt, f.text_offset), vp, W, H);
+        if (!pa || !pb) continue;
+        ovCtx.strokeStyle = teal; ovCtx.lineWidth = 1.7;
+        ovCtx.beginPath(); ovCtx.moveTo(pa.x, pa.y); ovCtx.lineTo(pb.x, pb.y); ovCtx.stroke();
+        ovCtx.fillStyle = teal; ovCtx.beginPath(); ovCtx.arc(pa.x, pa.y, 3.8, 0, Math.PI * 2); ovCtx.fill();
+        const cells = [GDT_GLYPH[f.characteristic] || "⏥"];
+        const zpre = f.zone_shape === "Diameter" ? "⌀" : (f.zone_shape === "SphericalDiameter" ? "S⌀" : "");
+        const msym = f.mat_mod === "MMC" ? " Ⓜ" : (f.mat_mod === "LMC" ? " Ⓛ" : "");
+        cells.push(`${zpre}${Number(f.tolerance_mm).toFixed(2)}${msym}`);
+        for (const dr of (f.datums || [])) {
+          const dlbl = typeof dr === "string" ? dr : dr.label;
+          const dmod = dr.boundary_mod === "MMC" ? "Ⓜ" : (dr.boundary_mod === "LMC" ? "Ⓛ" : "");
+          cells.push(dlbl + dmod);
+        }
+        const cws = cells.map(c => Math.max(22, Math.ceil(ovCtx.measureText(c).width) + 12));
+        const totW = cws.reduce((a, b) => a + b, 0), boxH = 24;
+        const bx = Math.max(10, Math.min(W - totW - 10, pb.x - totW * 0.5));
+        const by = Math.max(54, Math.min(H - boxH - 10, pb.y - boxH * 0.5));
+        ovCtx.fillStyle = cardBg; ovCtx.strokeStyle = ink; ovCtx.lineWidth = 1.3;
+        ovCtx.beginPath(); ovCtx.roundRect(bx, by, totW, boxH, 5); ovCtx.fill(); ovCtx.stroke();
+        let cx = bx;
+        ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
+        cells.forEach((c, ci) => {
+          if (ci > 0) {
+            ovCtx.strokeStyle = ink; ovCtx.lineWidth = 1;
+            ovCtx.beginPath(); ovCtx.moveTo(cx, by + 2); ovCtx.lineTo(cx, by + boxH - 2); ovCtx.stroke();
+          }
+          ovCtx.fillStyle = ci === 0 ? teal : ink;
+          ovCtx.fillText(c, cx + cws[ci] * 0.5, by + boxH * 0.5 + 0.5);
+          cx += cws[ci];
+        });
+      }
+    }
+
+    // Dimensional PMI & Hole Callouts
+    if (sv.show_dimensions && pmi.dimensions) {
+      ovCtx.font = "bold 10px ui-monospace, Consolas, monospace";
+      for (const dm of pmi.dimensions) {
+        const pa = project3D(dm.anchor_pt, vp, W, H);
+        const pb = project3D(add3(dm.anchor_pt, dm.text_offset), vp, W, H);
+        if (!pa || !pb) continue;
+        ovCtx.save(); ovCtx.setLineDash([4, 3]); ovCtx.strokeStyle = amber; ovCtx.lineWidth = 1.3;
+        ovCtx.beginPath(); ovCtx.moveTo(pa.x, pa.y); ovCtx.lineTo(pb.x, pb.y); ovCtx.stroke(); ovCtx.restore();
+        ovCtx.fillStyle = amber; ovCtx.beginPath(); ovCtx.arc(pa.x, pa.y, 3, 0, Math.PI * 2); ovCtx.fill();
+        const cnt = dm.count_x > 1 ? `${dm.count_x}X ` : "";
+        const pre = (dm.kind === "Diameter" || dm.kind === "HoleCallout") ? "⌀" : (dm.kind === "Radius" ? "R" : "");
+        const bodyTxt = dm.tol_mode === "Basic" ? `[${dm.nominal_mm.toFixed(2)}]`
+          : (dm.tol_mode === "IsoFit" ? `${dm.nominal_mm.toFixed(2)} ${dm.iso_fit_class || ""}`
+            : `${dm.nominal_mm.toFixed(2)} ±${Math.abs(dm.tol_plus_mm).toFixed(2)}`);
+        const txt = `${cnt}${pre}${bodyTxt}${dm.thru ? " THRU" : ""}`;
+        const tw = Math.ceil(ovCtx.measureText(txt).width) + 14;
+        const bx = Math.max(10, Math.min(W - tw - 10, pb.x - tw * 0.5));
+        const by = Math.max(54, Math.min(H - 26, pb.y - 11));
+        ovCtx.fillStyle = cardBg; ovCtx.strokeStyle = dm.tol_mode === "Basic" ? ink : amber;
+        ovCtx.lineWidth = dm.tol_mode === "Basic" ? 1.8 : 1.1;
+        ovCtx.beginPath(); ovCtx.roundRect(bx, by, tw, 22, dm.tol_mode === "Basic" ? 2 : 9); ovCtx.fill(); ovCtx.stroke();
+        ovCtx.fillStyle = ink; ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
+        ovCtx.fillText(txt, bx + tw * 0.5, by + 11.5);
+      }
+    }
+
+    // Surface Finish Callouts (ISO 1302)
+    if (sv.show_surface_finish && pmi.surface_finishes) {
+      ovCtx.font = "bold 9.5px ui-monospace, Consolas, monospace";
+      for (const sf of pmi.surface_finishes) {
+        const pa = project3D(sf.anchor_pt, vp, W, H);
+        const pb = project3D(add3(sf.anchor_pt, sf.text_offset), vp, W, H);
+        if (!pa || !pb) continue;
+        ovCtx.strokeStyle = "#5b6e82"; ovCtx.lineWidth = 1.2;
+        ovCtx.beginPath(); ovCtx.moveTo(pa.x, pa.y); ovCtx.lineTo(pb.x, pb.y); ovCtx.stroke();
+        const txt = `Ra ${sf.ra_um.toFixed(1)} µm (${sf.process})`;
+        const tw = Math.ceil(ovCtx.measureText(txt).width) + 12;
+        const bx = Math.max(10, Math.min(W - tw - 10, pb.x - tw * 0.5));
+        const by = Math.max(54, Math.min(H - 24, pb.y - 10));
+        ovCtx.fillStyle = cardBg; ovCtx.strokeStyle = "#5b6e82"; ovCtx.lineWidth = 1.1;
+        ovCtx.beginPath(); ovCtx.roundRect(bx, by, tw, 20, 6); ovCtx.fill(); ovCtx.stroke();
+        ovCtx.fillStyle = ink; ovCtx.textAlign = "center"; ovCtx.textBaseline = "middle";
+        ovCtx.fillText(txt, bx + tw * 0.5, by + 10.5);
+      }
     }
   }
 
@@ -3035,6 +3301,185 @@ function renderInspector() {
     row.appendChild(btn);
     list.appendChild(row);
   });
+  renderPmiPanel();
+}
+
+function localIso286Fallback(nom, fitSpec) {
+  const bands = [[1,3],[3,6],[6,10],[10,18],[18,30],[30,50],[50,80],[80,120],[120,180],[180,250],[250,315],[315,400],[400,500]];
+  const d = Math.max(1, Math.min(500, nom));
+  let D = Math.sqrt(6 * 10);
+  for (const [lo, hi] of bands) if (d <= hi) { D = Math.sqrt(lo * hi); break; }
+  const mult = { 5: 7, 6: 10, 7: 16, 8: 25, 9: 40, 10: 64, 11: 100 };
+  const i = 0.45 * Math.cbrt(D) + 0.001 * D;
+  const it = (g) => Math.round((mult[g] || 16) * i);
+  const single = (code) => {
+    const m = /^([A-Za-z]+)(\d+)$/.exec(code || "");
+    if (!m) return null;
+    const L = m[1], g = parseInt(m[2], 10), isH = L[0] === L[0].toUpperCase(), lo = L.toLowerCase(), t = it(g);
+    let es = 0, ei = -t;
+    if (lo === "g") { es = -Math.round(2.5 * Math.pow(D, 0.34)); ei = es - t; }
+    else if (lo === "f") { es = -Math.round(5.5 * Math.pow(D, 0.41)); ei = es - t; }
+    else if (lo === "k") { ei = Math.round(0.6 * Math.cbrt(D)); es = ei + t; }
+    else if (lo === "p") { ei = it(7) + Math.round(Math.pow(D, 0.34)); es = ei + t; }
+    return isH ? { code, es_mm: -ei * 1e-3, ei_mm: -es * 1e-3 } : { code, es_mm: es * 1e-3, ei_mm: ei * 1e-3 };
+  };
+  const [hc, sc] = String(fitSpec || "H7/g6").split("/");
+  const h = single(hc), s = single(sc);
+  if (!h || !s) return { valid: false, fit_spec: fitSpec, fit_type: "Invalid", min_clearance_mm: 0, max_clearance_mm: 0 };
+  const minC = h.ei_mm - s.es_mm, maxC = h.es_mm - s.ei_mm;
+  const fitType = minC >= -1e-9 ? "Clearance" : (maxC <= 1e-9 ? "Interference" : "Transition");
+  return { valid: true, fit_spec: fitSpec, nominal_mm: nom, fit_type: fitType, min_clearance_mm: minC, max_clearance_mm: maxC, hole: h, shaft: s };
+}
+
+async function computeIso286(nominalMm, fitSpec) {
+  try {
+    if (state.cppWasm) {
+      const raw = state.cppWasm.ccall("tcad_core_iso286", "string", ["number", "string"], [nominalMm, fitSpec]);
+      if (raw && raw.startsWith("{")) return JSON.parse(raw);
+    }
+    if (state.backend.cli) {
+      const r = await fetch("/api/pmi/iso286", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nominal_mm: nominalMm, fit_spec: fitSpec }) });
+      const j = await r.json();
+      if (j.ok && j.fit) return j.fit;
+    }
+  } catch {}
+  return localIso286Fallback(nominalMm, fitSpec);
+}
+
+async function refreshPmiAudit() {
+  const pmi = state.doc.pmi;
+  if (!pmi) return null;
+  let audit = null;
+  try {
+    const rawDoc = JSON.stringify(state.doc);
+    if (state.cppWasm) {
+      const raw = state.cppWasm.ccall("tcad_core_analyze_pmi", "string", ["string", "number"], [rawDoc, 0.04]);
+      if (raw && raw.startsWith("{")) audit = JSON.parse(raw);
+    } else if (state.backend.cli) {
+      const r = await fetch("/api/pmi/audit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tcad_json: rawDoc }) });
+      const j = await r.json();
+      if (j.ok && j.audit) audit = j.audit;
+    }
+  } catch {}
+  if (!audit) {
+    // Pure client-side ASME Y14.5 / ISO 1101 + Fischer 2e fallback
+    const errs = [];
+    const dset = new Set((pmi.datums || []).map(d => d.label));
+    for (const f of (pmi.fcfs || [])) {
+      const cat = GDT_CAT[f.characteristic] || "Form";
+      if (cat === "Form" && f.datums?.length) errs.push(`FCF#${f.id}: Form cannot cite datum`);
+      if (["Orientation","Location","Runout"].includes(cat) && !(f.datums?.length)) errs.push(`FCF#${f.id}: Missing datum`);
+      if (["MMC","LMC"].includes(f.mat_mod) && !f.is_feature_of_size) errs.push(`FCF#${f.id}: MMC/LMC needs FOS`);
+      for (const dr of (f.datums || [])) if (!dset.has(typeof dr === "string" ? dr : dr.label)) errs.push(`FCF#${f.id}: Undefined datum`);
+    }
+    let wc = 0, sq = 0;
+    for (const d of (pmi.dimensions || [])) {
+      if (d.tol_mode === "Basic" || d.tol_mode === "Reference") continue;
+      const hb = 0.5 * Math.abs((d.tol_plus_mm || 0) - (d.tol_minus_mm || 0));
+      wc += hb; sq += hb * hb;
+    }
+    const rss = Math.sqrt(sq);
+    audit = {
+      valid: errs.length === 0, error_count: errs.length, datum_count: (pmi.datums || []).length,
+      fcf_count: (pmi.fcfs || []).length, dim_count: (pmi.dimensions || []).length,
+      diagnostics: errs.map((m, i) => ({ severity: "error", code: `GDT_${i}`, message: m })),
+      conformance: [], fos_boundaries: [],
+      stackup: { worst_case_tol_mm: wc, rss_tol_mm: rss, adjusted_rss_tol_mm: 1.5 * rss }
+    };
+  }
+  state.pmiAudit = audit;
+  state.pmiFitResult = await computeIso286(8.0, state.pmiFitSpec || "H7/g6");
+  renderPmiPanel();
+  return audit;
+}
+
+function renderPmiPanel() {
+  const pmi = state.doc.pmi;
+  const charSel = document.getElementById("pmi-char-select");
+  if (charSel && charSel.options.length === 0) {
+    GDT_CHARS.forEach(c => {
+      const opt = document.createElement("option");
+      opt.value = c.id; opt.textContent = `${c.glyph} ${c.id}`;
+      if (c.id === "Position") opt.selected = true;
+      charSel.appendChild(opt);
+    });
+  }
+  const viewSel = document.getElementById("pmi-view-select");
+  if (viewSel && pmi?.saved_views) {
+    viewSel.innerHTML = "";
+    pmi.saved_views.forEach((v, i) => {
+      const opt = document.createElement("option");
+      opt.value = String(i); opt.textContent = `View: ${v.name}`;
+      if (i === state.pmiViewIdx) opt.selected = true;
+      viewSel.appendChild(opt);
+    });
+  }
+  const b1 = document.getElementById("btn-pmi-toggle");
+  const b2 = document.getElementById("btn-insp-pmi");
+  if (b1) { b1.textContent = state.pmiVisible ? "On" : "Off"; b1.classList.toggle("teal", state.pmiVisible); }
+  if (b2) { b2.textContent = state.pmiVisible ? "3D PMI: On" : "3D PMI: Off"; b2.classList.toggle("teal", state.pmiVisible); }
+  const card = document.getElementById("pmi-audit-card");
+  if (!card) return;
+  const a = state.pmiAudit;
+  const fit = state.pmiFitResult || localIso286Fallback(8.0, state.pmiFitSpec || "H7/g6");
+  const confPass = a?.conformance?.length ? `${a.conformance.filter(x => x.pass).length}/${a.conformance.length} PASS` : "Nominal";
+  const fb = a?.fos_boundaries?.[0];
+  const fbLine = fb ? `VC=${fb.vc_mm.toFixed(3)} mm | Bonus=+${fb.actual_bonus_mm.toFixed(3)} mm` : "3-2-1 DRF Active";
+  const st = a?.stackup || { worst_case_tol_mm: 0.162, rss_tol_mm: 0.112, adjusted_rss_tol_mm: 0.168 };
+  card.innerHTML = `
+    <div><b>ASME Y14.5 / ISO 1101:</b> <span style="color:${a?.valid === false ? "#dc2626" : "#0c7a6b"}">${a?.valid === false ? `${a.error_count} ERR` : "PASS"}</span> · D=${pmi?.datums?.length || 0} FCF=${pmi?.fcfs?.length || 0} Dim=${pmi?.dimensions?.length || 0} · Geom ${confPass}</div>
+    <div><b>ISO 286 8 ${fit.fit_spec}:</b> ${fit.fit_type} (${fit.min_clearance_mm >= 0 ? "+" : ""}${fit.min_clearance_mm.toFixed(3)}..${fit.max_clearance_mm >= 0 ? "+" : ""}${fit.max_clearance_mm.toFixed(3)} mm)</div>
+    <div><b>Cogorno FOS:</b> ${fbLine}</div>
+    <div><b>Fischer Stackup:</b> WC ±${st.worst_case_tol_mm.toFixed(3)} · RSS ±${st.rss_tol_mm.toFixed(3)} · 1.5x ±${st.adjusted_rss_tol_mm.toFixed(3)} mm</div>
+  `;
+}
+
+function setPmiVisible(vis) {
+  state.pmiVisible = Boolean(vis);
+  renderPmiPanel();
+  renderScene();
+  if (state.pmiVisible) refreshPmiAudit();
+}
+
+function applySavedView(idx) {
+  const views = state.doc.pmi?.saved_views || [];
+  if (idx < 0 || idx >= views.length) return;
+  state.pmiViewIdx = idx;
+  const sv = views[idx];
+  const anyVis = sv.show_datums || sv.show_fcfs || sv.show_dimensions || sv.show_surface_finish;
+  state.pmiVisible = anyVis;
+  setSectionCut(Boolean(sv.section_enabled), sv.section_z_mm || 11.5);
+  animateCameraTo(sv.yaw_deg * Math.PI / 180, sv.pitch_deg * Math.PI / 180,
+    Math.max(80, (state.meshBounds?.radius || 48) * 2.55 / Math.max(0.5, sv.zoom || 1.0)));
+  renderPmiPanel();
+  renderScene();
+  showGestureEcho(`MBD View: ${sv.name}`);
+}
+
+function addGdtFcf(spec = {}) {
+  if (!state.doc.pmi) state.doc.pmi = makeDefaultPmi(state.presetKind);
+  const ch = spec.characteristic || document.getElementById("pmi-char-select")?.value || "Position";
+  const tol = parseFloat(spec.tolerance_mm ?? document.getElementById("pmi-tol-input")?.value ?? "0.05") || 0.05;
+  const mat = spec.mat_mod || document.getElementById("pmi-mat-select")?.value || "RFS";
+  const drfTxt = spec.drf ?? document.getElementById("pmi-drf-select")?.value ?? "A|B|C";
+  const cat = GDT_CAT[ch] || "Form";
+  const datums = (cat === "Form" || drfTxt === "None" || !drfTxt) ? [] : drfTxt.split("|").filter(Boolean).map(l => ({ label: l, boundary_mod: "RFS" }));
+  const isFos = mat !== "RFS" || ch === "Position" || ch === "Cylindricity";
+  const c = state.meshBounds?.center || [40, 25, 9];
+  const zMax = state.meshBounds?.maxZ || 18;
+  const id = (state.doc.pmi.fcfs.reduce((m, x) => Math.max(m, x.id), 0)) + 1;
+  state.doc.pmi.fcfs.push({
+    id, name: spec.name || `${ch} #${id}`, characteristic: ch,
+    zone_shape: ["Position","Concentricity","Coaxiality"].includes(ch) ? "Diameter" : "None",
+    tolerance_mm: tol, mat_mod: cat === "Runout" ? "RFS" : mat, datums,
+    host_face_tag: "CapTop", is_feature_of_size: isFos, is_internal_fos: true,
+    nominal_size_mm: isFos ? 8.0 : 0.0, tol_plus_mm: isFos ? 0.015 : 0.0, tol_minus_mm: 0.0,
+    anchor_pt: [c[0], c[1], zMax], anchor_normal: [0, 0, 1], text_offset: [-14, -10, 14]
+  });
+  state.pmiVisible = true;
+  refreshPmiAudit();
+  renderScene();
+  showToast(`Added GD&T ${GDT_GLYPH[ch] || ""} ${tol.toFixed(2)} mm`);
 }
 
 // Full Multi-Finger Pointer Events Level 3 Engine:
@@ -3539,6 +3984,14 @@ document.getElementById("btn-section").onclick = () => {
   setSectionCut(!state.sectionEnabled, 0.55 * (b.minZ + b.maxZ));
   showGestureEcho(state.sectionEnabled ? "Section View" : "Section Off");
 };
+document.getElementById("btn-pmi-toggle").onclick = () => {
+  setPmiVisible(!state.pmiVisible);
+  showGestureEcho(state.pmiVisible ? "3D MBD / PMI On" : "3D MBD / PMI Off");
+};
+document.getElementById("btn-insp-pmi").onclick = () => setPmiVisible(!state.pmiVisible);
+document.getElementById("pmi-view-select").onchange = (e) => applySavedView(parseInt(e.target.value, 10));
+document.getElementById("pmi-iso-fit-select").onchange = (e) => { state.pmiFitSpec = e.target.value; refreshPmiAudit(); };
+document.getElementById("btn-add-fcf").onclick = () => addGdtFcf();
 function toggleChamferMode() {
   const fil = state.doc.features.find(f => f.type === "CornerFillet");
   if (!fil) return false;
@@ -3828,6 +4281,11 @@ window.__TACTILE_CAD__ = {
   switchKernel: async (k) => { state.kernelMode = k; await rebuild(); return window.__TACTILE_CAD__.getState(); },
   openNumpad: () => { state.fsmState = CadState.NumericEditOverlay; updateHud(); },
   setSection: (en, z = 11.5) => setSectionCut(en, z),
+  setPmiVisible: (vis) => setPmiVisible(vis),
+  applySavedView: (idx) => applySavedView(idx),
+  addGdtFcf: (spec) => addGdtFcf(spec),
+  getPmiAudit: () => refreshPmiAudit(),
+  computeIso286: (nom, fit) => computeIso286(nom, fit),
   selectEdgeDemo: () => {
     const ids = state.mesh?.edge_pick_ids;
     if (ids && ids.length) {

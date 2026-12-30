@@ -46,7 +46,7 @@ if(TCAD_WITH_OCCT)
     add_library(tactile_cad_occt STATIC adapters/occt/src/occt_bridge.cpp)
     target_include_directories(tactile_cad_occt PUBLIC adapters/occt/include ${OpenCASCADE_INCLUDE_DIR})
     target_link_libraries(tactile_cad_occt PUBLIC
-        TKDESTEP TKXSBase TKHLR TKFillet TKOffset TKBO TKBool TKPrim TKMesh
+        TKDESTEP TKXCAF TKCAF TKLCAF TKCDF TKXSBase TKHLR TKFillet TKOffset TKBO TKBool TKPrim TKMesh
         TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel
     )
 

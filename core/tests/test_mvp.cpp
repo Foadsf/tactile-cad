@@ -290,12 +290,115 @@ static void test_tcad_zip_container_and_wave3_schema() {
               << " B, Multi-Body STEP solids=" << msb_count << ", B-Spline ISO 10303-42 OK)\n";
 }
 
+static void test_comprehensive_mbd_pmi_gdt() {
+    // 1. Default Sensor Housing MBD/PMI model: 3-2-1 Datums, 6 FCFs (incl. Composite), 5 Dims, 2 Surf, 5 Saved Views
+    ProjectDocument doc;
+    doc.name = "SensorHousing_MBD";
+    FeatureNode base; base.id = 1; base.type = FeatureType::BaseExtrude;
+    base.profile_pts = {{0,0},{80,0},{80,50},{0,50}}; base.height_or_depth = 18.0;
+    doc.features.push_back(base);
+    FeatureNode fil; fil.id = 2; fil.type = FeatureType::CornerFillet;
+    fil.corner_radii = {{0,6},{1,6},{2,6},{3,6}};
+    doc.features.push_back(fil);
+    FeatureNode h1; h1.id = 3; h1.type = FeatureType::ThroughHole; h1.circle_center = {12, 25}; h1.radius = 4.0;
+    doc.features.push_back(h1);
+    FeatureNode h2; h2.id = 4; h2.type = FeatureType::ThroughHole; h2.circle_center = {68, 25}; h2.radius = 4.0;
+    doc.features.push_back(h2);
+    FeatureNode pkt; pkt.id = 5; pkt.type = FeatureType::FacePocket;
+    pkt.host_face_tag = "CapTop"; pkt.profile_pts = {{24,12},{56,12},{56,38},{24,38}};
+    pkt.corner_radius = 3.0; pkt.height_or_depth = 8.0;
+    doc.features.push_back(pkt);
+    FeatureNode pin; pin.id = 6; pin.type = FeatureType::FaceBoss;
+    pin.host_face_tag = "PocketFloor:5"; pin.is_circle_profile = true;
+    pin.circle_center = {40, 25}; pin.radius = 3.5; pin.height_or_depth = 5.0;
+    doc.features.push_back(pin);
+    doc.pmi = make_default_pmi_sensor_housing();
+
+    // 2. Semantic ASME Y14.5-2018 / ISO 1101 validation + 3-2-1 DRF 6-DOF check
+    const auto val = validate_pmi_model(doc.pmi);
+    REQUIRE(val.valid && val.error_count == 0 && val.datum_count == 3 && val.fcf_count == 6 && val.dim_count == 5);
+    bool found_6dof = false;
+    for (const auto& drf : val.drf_analyses) {
+        if (drf.drf_string == "A|B|C" && drf.constrained_dofs == 6 && drf.orthogonal_ok) found_6dof = true;
+    }
+    REQUIRE(found_6dof);
+
+    // 3. Cogorno 3e VC/RC/Inner/Outer/Bonus for Internal Hole (MMC) & External Pin (MMC & LMC)
+    const auto fb_hole = evaluate_fos_boundaries(true, 8.0, 0.015, 0.0, 0.15, MaterialModifier::MMC, 8.010);
+    REQUIRE(fb_hole.valid && std::abs(fb_hole.mmc_mm - 8.0) < 1e-9);
+    REQUIRE(std::abs(fb_hole.virtual_condition_mm - 7.85) < 1e-9);
+    REQUIRE(std::abs(fb_hole.resultant_condition_mm - 8.18) < 1e-9);
+    REQUIRE(std::abs(fb_hole.actual_bonus_mm - 0.010) < 1e-9 && std::abs(fb_hole.total_gdt_tol_mm - 0.160) < 1e-9);
+
+    const auto fb_pin = evaluate_fos_boundaries(false, 10.0, 0.0, -0.020, 0.10, MaterialModifier::MMC, 9.990);
+    REQUIRE(fb_pin.valid && std::abs(fb_pin.mmc_mm - 10.0) < 1e-9);
+    REQUIRE(std::abs(fb_pin.virtual_condition_mm - 10.10) < 1e-9);
+    REQUIRE(std::abs(fb_pin.resultant_condition_mm - 9.86) < 1e-9);
+    REQUIRE(std::abs(fb_pin.actual_bonus_mm - 0.010) < 1e-9);
+
+    // 4. ISO 286-2 Limits & Fits: Clearance (H7/g6), Transition (H7/k6), Interference (H7/p6)
+    const auto fit_clr = compute_iso286_fit_pair(20.0, "H7/g6");
+    const auto fit_trn = compute_iso286_fit_pair(20.0, "H7/k6");
+    const auto fit_int = compute_iso286_fit_pair(20.0, "H7/p6");
+    REQUIRE(fit_clr.valid && fit_clr.fit_type == "Clearance" && fit_clr.min_clearance_mm > 0.0);
+    REQUIRE(fit_trn.valid && fit_trn.fit_type == "Transition");
+    REQUIRE(fit_int.valid && fit_int.fit_type == "Interference" && fit_int.max_clearance_mm < 0.0);
+
+    // 5. Fischer 2e Worst-Case, RSS, Adjusted 1.5x RSS Stackup
+    const auto st = evaluate_tolerance_stackup({
+        {"Base", +1.0, 50.0, 0.10, -0.10, 0.0},
+        {"WallA", -1.0, 20.0, 0.05, -0.05, 0.0},
+        {"WallB", -1.0, 10.0, 0.05, -0.05, 0.0}
+    }, 19.75, 20.25);
+    REQUIRE(std::abs(st.nominal_mm - 20.0) < 1e-9);
+    REQUIRE(std::abs(st.worst_case_tol_mm - 0.20) < 1e-9);
+    REQUIRE(std::abs(st.rss_tol_mm - std::sqrt(0.01 + 0.0025 + 0.0025)) < 1e-9);
+    REQUIRE(std::abs(st.adjusted_rss_tol_mm - 1.5 * st.rss_tol_mm) < 1e-9);
+    REQUIRE(st.cpk_3sigma > 1.5);
+
+    // 6. Live B-Rep Mesh Geometric Conformance (all 6 nominal FCFs pass on nominal SensorHousing!)
+    const auto built = build_project(doc, 0.03);
+    const auto conf = evaluate_pmi_conformance(doc.pmi, built.mesh);
+    REQUIRE(conf.size() == 6);
+    for (const auto& c : conf) REQUIRE(c.pass);
+
+    // 7. Negative semantic rule tests (illegal Form+Datum, MMC on non-FOS, Runout+MMC, bad Composite)
+    PmiModel bad = doc.pmi;
+    FeatureControlFrame bad_f;
+    bad_f.id = 99; bad_f.characteristic = GdtCharacteristic::Flatness; bad_f.tolerance_mm = 0.05;
+    bad_f.zone_shape = ZoneShape::Diameter; bad_f.mat_mod = MaterialModifier::MMC;
+    bad_f.is_feature_of_size = false; bad_f.datums = {{"A", MaterialModifier::RFS}};
+    bad.fcfs.push_back(bad_f);
+    const auto bad_val = validate_pmi_model(bad);
+    REQUIRE(!bad_val.valid && bad_val.error_count >= 3);
+
+    // 8. .tcad JSON round-trip + STEP AP242 Semantic PMI + PMI-annotated DXF/SVG
+    const auto rt = deserialize_project_tcad(serialize_project_tcad(doc));
+    REQUIRE(rt.pmi.datums.size() == 3 && rt.pmi.fcfs.size() == 6 && rt.pmi.dimensions.size() == 5 && rt.pmi.saved_views.size() == 5);
+    const auto step_pmi = export_project_step_ap242(built, doc.name, &doc.pmi);
+    REQUIRE(validate_step_ap242(step_pmi).valid);
+    REQUIRE(step_pmi.find("DATUM_SYSTEM(") != std::string::npos);
+    REQUIRE(step_pmi.find("POSITION_TOLERANCE()") != std::string::npos);
+    REQUIRE(step_pmi.find("FLATNESS_TOLERANCE(") != std::string::npos);
+    REQUIRE(step_pmi.find("PLUS_MINUS_TOLERANCE(") != std::string::npos);
+    REQUIRE(step_pmi.find("CAMERA_MODEL_D3(") != std::string::npos);
+    const auto svg_pmi = export_svg_2d(built.mesh, doc.name, &doc.pmi);
+    const auto dxf_pmi = export_dxf_2d(built.mesh, doc.name, &doc.pmi);
+    REQUIRE(svg_pmi.find("id=\"pmi-gdt-table\"") != std::string::npos);
+    REQUIRE(dxf_pmi.find("PMI_GDT") != std::string::npos);
+
+    std::cout << "[PASS] Comprehensive MBD / PMI / GD&T Suite (15 Characteristics, 3-2-1 6-DOF DRF, Cogorno VC/Bonus, "
+              << "ISO 286 H7/g6+k6+p6, Fischer WC/RSS/1.5xRSS, 6/6 Live Conformance PASS, AP242 Semantic PMI STEP="
+              << step_pmi.size() << " B, PMI SVG/DXF OK)\n";
+}
+
 int main() {
     test_revolve_flange_and_step_roundtrip();
     test_multi_face_boss_pocket_sidewall_and_roundtrip();
     test_shell_hollowing_and_project_persistence_rollback();
     test_dxf_svg_2d_vector_export();
     test_tcad_zip_container_and_wave3_schema();
+    test_comprehensive_mbd_pmi_gdt();
     std::cout << "\nALL C++20 MVP END-TO-END TESTS PASSED.\n";
     return 0;
 }

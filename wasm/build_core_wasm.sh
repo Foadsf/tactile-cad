@@ -12,7 +12,7 @@ em++ -std=c++20 -O2 -fexceptions \
   -s MODULARIZE=1 \
   -s EXPORT_NAME="createTactileCadCore" \
   -s ALLOW_MEMORY_GROWTH=1 \
-  -s EXPORTED_FUNCTIONS='["_tcad_core_eval_project","_tcad_core_solve_sketch_graph","_tcad_core_solve_hud_layout","_tcad_core_export_artifact","_tcad_core_export_ptr","_tcad_core_export_len"]' \
+  -s EXPORTED_FUNCTIONS='["_tcad_core_eval_project","_tcad_core_solve_sketch_graph","_tcad_core_solve_hud_layout","_tcad_core_export_artifact","_tcad_core_export_ptr","_tcad_core_export_len","_tcad_core_analyze_pmi","_tcad_core_iso286"]' \
   -s EXPORTED_RUNTIME_METHODS='["ccall","UTF8ToString","HEAPU8"]' \
   -o "$OUT_DIR/tcad_core.js"
 ls -lh "$OUT_DIR/tcad_core.js" "$OUT_DIR/tcad_core.wasm"

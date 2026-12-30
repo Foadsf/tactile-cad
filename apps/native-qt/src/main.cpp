@@ -592,11 +592,13 @@ ProjectDocument make_preset(int idx) {
         pin.host_face_tag = "PocketFloor:5"; pin.is_circle_profile = true;
         pin.circle_center = {40.0, 25.0}; pin.radius = 3.5; pin.height_or_depth = 5.0;
         doc.features.push_back(pin);
+        doc.pmi = make_default_pmi_sensor_housing();
     } else if (idx == 1) {
         doc.name = "TurnedFlange_MVP";
         FeatureNode rev; rev.id = 1; rev.type = FeatureType::BaseRevolve; rev.name = "Stepped Flange Revolve";
         rev.profile_pts = {{10, 0}, {32, 0}, {32, 6}, {22, 6}, {18, 22}, {10, 22}};
         doc.features.push_back(rev);
+        doc.pmi = make_default_pmi_turned_flange();
     } else {
         doc.name = "ShelledEnclosure_MVP";
         FeatureNode base; base.id = 1; base.type = FeatureType::BaseExtrude; base.name = "Box 60x40x20";
@@ -608,6 +610,7 @@ ProjectDocument make_preset(int idx) {
         FeatureNode sh; sh.id = 3; sh.type = FeatureType::Shell; sh.name = "Shell Wall 2.5mm";
         sh.wall_thickness = 2.5;
         doc.features.push_back(sh);
+        doc.pmi = make_default_pmi_shelled_enclosure();
     }
     return doc;
 }
@@ -940,6 +943,9 @@ public:
     int sketch_constraint_mode = 0; // 0=FullyConstrained, 1=UnderConstrained, 2=OverConstrained
     bool section_enabled = false;
     double section_z = 11.0;
+    const PmiModel* pmi_model = nullptr;
+    bool pmi_visible = false;
+    int pmi_view_idx = 0;
     bool loupe_active = false;
     QPointF loupe_touch_px;
     QImage loupe_snapshot;
@@ -1702,6 +1708,145 @@ private:
             }
         }
 
+        // 1c. 3D On-Model MBD / PMI / GD&T Annotations (ASME Y14.5-2018 / ISO 1101 / ISO 16792)
+        if (pmi_visible && pmi_model && !pmi_model->empty() && !sketch_mode) {
+            bool show_dat = true, show_fcf = true, show_dim = true, show_sf = true;
+            std::vector<std::uint32_t> fcf_filter;
+            if (pmi_view_idx >= 0 && pmi_view_idx < static_cast<int>(pmi_model->saved_views.size())) {
+                const auto& sv = pmi_model->saved_views[static_cast<std::size_t>(pmi_view_idx)];
+                show_dat = sv.show_datums;
+                show_fcf = sv.show_fcfs;
+                show_dim = sv.show_dimensions;
+                show_sf  = sv.show_surface_finish;
+                fcf_filter = sv.visible_fcf_ids;
+            }
+            const QColor ink = dark_theme ? QColor("#e8f0f7") : QColor("#123a63");
+            const QColor card_bg = dark_theme ? QColor(20, 30, 42, 232) : QColor(255, 255, 255, 238);
+            const QColor teal("#0c7a6b");
+            const QColor amber("#b86e18");
+
+            QFont f_pmi("Segoe UI", 8, QFont::Bold);
+            QFont f_mono("Consolas", 8, QFont::Bold);
+            f_mono.setStyleHint(QFont::Monospace);
+
+            // A. Datum Flags ([A], [B], [C]) with filled datum triangle + leader
+            if (show_dat) {
+                for (const auto& d : pmi_model->datums) {
+                    const auto pa = project_3d(d.anchor_pt, vp, w, h);
+                    const auto pb = project_3d(d.anchor_pt + d.text_offset, vp, w, h);
+                    if (!pa || !pb) continue;
+                    p.setPen(QPen(ink, 1.8));
+                    p.drawLine(*pa, *pb);
+                    // Filled datum triangle at anchor
+                    QPolygonF tri;
+                    tri << *pa << QPointF(pa->x() - 5.0, pa->y() - 7.0) << QPointF(pa->x() + 5.0, pa->y() - 7.0);
+                    p.setBrush(ink); p.drawPolygon(tri);
+                    const QRectF box(pb->x() - 13.0, pb->y() - 13.0, 26.0, 26.0);
+                    p.setBrush(ink); p.setPen(QPen(Qt::white, 1.4));
+                    p.drawRoundedRect(box, 5.0, 5.0);
+                    p.setFont(f_pmi); p.setPen(Qt::white);
+                    p.drawText(box, Qt::AlignCenter, QString::fromStdString(d.label));
+                }
+            }
+
+            // B. ASME Y14.5 / ISO 1101 Compartmented Feature Control Frames (FCFs)
+            if (show_fcf) {
+                for (const auto& f : pmi_model->fcfs) {
+                    if (!fcf_filter.empty() && std::find(fcf_filter.begin(), fcf_filter.end(), f.id) == fcf_filter.end()) continue;
+                    const auto pa = project_3d(f.anchor_pt, vp, w, h);
+                    const auto pb = project_3d(f.anchor_pt + f.text_offset, vp, w, h);
+                    if (!pa || !pb) continue;
+                    p.setPen(QPen(teal, 1.7));
+                    p.drawLine(*pa, *pb);
+                    p.setBrush(teal); p.setPen(QPen(Qt::white, 1.2));
+                    p.drawEllipse(*pa, 3.8, 3.8);
+
+                    std::vector<QString> cells;
+                    cells.push_back(QString::fromUtf8(gdt_char_glyph(f.characteristic)));
+                    QString tol_s;
+                    if (f.zone_shape == ZoneShape::Diameter) tol_s += QString::fromUtf8("\xE2\x8C\x80");
+                    else if (f.zone_shape == ZoneShape::SphericalDiameter) tol_s += QString::fromUtf8("S\xE2\x8C\x80");
+                    tol_s += QString::number(f.tolerance_mm, 'f', 2);
+                    if (f.mat_mod != MaterialModifier::RFS) tol_s += " " + QString::fromUtf8(mat_mod_glyph(f.mat_mod));
+                    if (f.modifiers.all_around) tol_s += " AA";
+                    cells.push_back(tol_s);
+                    for (const auto& dr : f.datums) {
+                        QString ds = QString::fromStdString(dr.label);
+                        if (dr.boundary_mod != MaterialModifier::RFS) ds += QString::fromUtf8(mat_mod_glyph(dr.boundary_mod));
+                        cells.push_back(ds);
+                    }
+
+                    p.setFont(f_mono);
+                    const QFontMetrics fm(f_mono);
+                    std::vector<int> cws;
+                    int tot_w = 0;
+                    for (const auto& cs : cells) {
+                        const int cw = std::max(22, fm.horizontalAdvance(cs) + 12);
+                        cws.push_back(cw); tot_w += cw;
+                    }
+                    const int box_h = 24;
+                    const double bx = std::clamp(pb->x() - tot_w * 0.5, 10.0, w - tot_w - 10.0);
+                    const double by = std::clamp(pb->y() - box_h * 0.5, 54.0, h - box_h - 10.0);
+                    p.setBrush(card_bg); p.setPen(QPen(ink, 1.4));
+                    p.drawRoundedRect(QRectF(bx, by, tot_w, box_h), 5.0, 5.0);
+                    double cx = bx;
+                    for (std::size_t ci = 0; ci < cells.size(); ++ci) {
+                        if (ci > 0) {
+                            p.setPen(QPen(ink, 1.0));
+                            p.drawLine(QPointF(cx, by + 2.0), QPointF(cx, by + box_h - 2.0));
+                        }
+                        p.setPen(ci == 0 ? teal : ink);
+                        p.drawText(QRectF(cx, by, cws[ci], box_h), Qt::AlignCenter, cells[ci]);
+                        cx += cws[ci];
+                    }
+                }
+            }
+
+            // C. Dimensional PMI & Hole Callouts
+            if (show_dim) {
+                p.setFont(f_mono);
+                const QFontMetrics fm(f_mono);
+                for (const auto& dm : pmi_model->dimensions) {
+                    const auto pa = project_3d(dm.anchor_pt, vp, w, h);
+                    const auto pb = project_3d(dm.anchor_pt + dm.text_offset, vp, w, h);
+                    if (!pa || !pb) continue;
+                    p.setPen(QPen(amber, 1.3, Qt::DashLine));
+                    p.drawLine(*pa, *pb);
+                    p.setBrush(amber); p.setPen(Qt::NoPen);
+                    p.drawEllipse(*pa, 3.0, 3.0);
+                    const QString txt = QString::fromStdString(dm.format_callout());
+                    const int tw = fm.horizontalAdvance(txt) + 14;
+                    const double bx = std::clamp(pb->x() - tw * 0.5, 10.0, w - tw - 10.0);
+                    const double by = std::clamp(pb->y() - 11.0, 54.0, h - 26.0);
+                    p.setBrush(card_bg);
+                    p.setPen(QPen(dm.tol_mode == PmiDimTolMode::Basic ? ink : amber, dm.tol_mode == PmiDimTolMode::Basic ? 1.8 : 1.1));
+                    p.drawRoundedRect(QRectF(bx, by, tw, 22.0), dm.tol_mode == PmiDimTolMode::Basic ? 2.0 : 9.0, dm.tol_mode == PmiDimTolMode::Basic ? 2.0 : 9.0);
+                    p.setPen(ink);
+                    p.drawText(QRectF(bx, by, tw, 22.0), Qt::AlignCenter, txt);
+                }
+            }
+
+            // D. Surface Finish Callouts (ISO 1302)
+            if (show_sf) {
+                p.setFont(f_mono);
+                const QFontMetrics sfm(f_mono);
+                for (const auto& sf : pmi_model->surface_finishes) {
+                    const auto pa = project_3d(sf.anchor_pt, vp, w, h);
+                    const auto pb = project_3d(sf.anchor_pt + sf.text_offset, vp, w, h);
+                    if (!pa || !pb) continue;
+                    p.setPen(QPen(QColor("#5b6e82"), 1.3));
+                    p.drawLine(*pa, *pb);
+                    const QString sft = QString::fromUtf8("Ra %1 \xC2\xB5m (%2)").arg(sf.ra_um, 0, 'f', 1).arg(QString::fromStdString(sf.process));
+                    const int sw = sfm.horizontalAdvance(sft) + 14;
+                    const QRectF sbox(std::clamp(pb->x() - sw * 0.5, 10.0, w - sw - 10.0), std::clamp(pb->y() - 10.0, 54.0, h - 26.0), sw, 20.0);
+                    p.setBrush(card_bg); p.setPen(QPen(QColor("#5b6e82"), 1.1));
+                    p.drawRoundedRect(sbox, 6.0, 6.0);
+                    p.setPen(ink);
+                    p.drawText(sbox, Qt::AlignCenter, sft);
+                }
+            }
+        }
+
         // 2. Live Animated Touch Contact Ripples
         const qint64 now = clock_.elapsed();
         ripples.erase(std::remove_if(ripples.begin(), ripples.end(),
@@ -2192,6 +2337,7 @@ public:
         show_echo(QString("Added %1 (%2)").arg(QString::fromStdString(pkind), QString::fromStdString(bop)));
     }
     void set_coach_step(int s) { coach_step_ = s; update_hud_layout(); }
+    void show_pmi_overlay(bool vis) { set_pmi_visible(vis); }
     void open_gesture_guide(bool show) { gesture_sheet_->setVisible(show); update_hud_layout(); }
     void open_radial_at_center() {
         viewport_->selected_pick_id = 0x40000016u;
@@ -2626,6 +2772,9 @@ private:
             apply_theme(); viewport_->update();
             show_echo(viewport_->section_enabled ? "Section View Active" : "Section View Off");
         });
+        btn_pmi_menu_ = add_sm_row("MBD / PMI 3D", "Off", false, [this]() {
+            set_pmi_visible(!viewport_->pmi_visible);
+        });
         add_sm_row("Edge Chamfer", "Toggle", false, [this]() {
             studio_menu_->setVisible(false); toggle_chamfer();
         });
@@ -2965,6 +3114,52 @@ private:
         feat_layout_->setContentsMargins(0, 0, 0, 0); feat_layout_->setSpacing(4);
         ibl->addWidget(feat_container_);
 
+        // MBD / PMI / GD&T Section inside scrollable Feature Tree Drawer
+        auto* pmi_hdr = new QLabel("MBD / PMI / GD&T (ASME Y14.5 / ISO 1101)", insp_body);
+        pmi_hdr->setObjectName("brandLabel");
+        ibl->addWidget(pmi_hdr);
+
+        auto* pmi_ctrl_row = new QHBoxLayout(); pmi_ctrl_row->setSpacing(4);
+        btn_pmi_toggle_ = new QPushButton("3D PMI: Off", insp_body);
+        btn_pmi_toggle_->setObjectName("softChip");
+        connect(btn_pmi_toggle_, &QPushButton::clicked, this, [this]() { set_pmi_visible(!viewport_->pmi_visible); });
+        pmi_view_combo_ = new QComboBox(insp_body);
+        connect(pmi_view_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+            apply_saved_view(idx);
+        });
+        pmi_ctrl_row->addWidget(btn_pmi_toggle_);
+        pmi_ctrl_row->addWidget(pmi_view_combo_, 1);
+        ibl->addLayout(pmi_ctrl_row);
+
+        // Quick Touch GD&T FCF Builder row
+        auto* fcf_row = new QHBoxLayout(); fcf_row->setSpacing(4);
+        fcf_char_combo_ = new QComboBox(insp_body);
+        for (int ci = 0; ci <= 14; ++ci) {
+            const auto ch = static_cast<GdtCharacteristic>(ci);
+            fcf_char_combo_->addItem(QString("%1 %2").arg(QString::fromUtf8(gdt_char_glyph(ch)), QString::fromLatin1(gdt_char_name(ch))), ci);
+        }
+        fcf_char_combo_->setCurrentIndex(static_cast<int>(GdtCharacteristic::Position));
+        fcf_drf_combo_ = new QComboBox(insp_body);
+        fcf_drf_combo_->addItems({"None", "A", "A|B", "A|B|C"});
+        fcf_drf_combo_->setCurrentIndex(3);
+        auto* btn_add_fcf = new QPushButton("+FCF", insp_body);
+        btn_add_fcf->setProperty("accent", true);
+        btn_add_fcf->setFixedHeight(28);
+        connect(btn_add_fcf, &QPushButton::clicked, this, [this]() {
+            add_quick_gdt_fcf(static_cast<GdtCharacteristic>(fcf_char_combo_->currentIndex()),
+                              fcf_drf_combo_->currentText().toStdString());
+        });
+        fcf_row->addWidget(fcf_char_combo_, 1);
+        fcf_row->addWidget(fcf_drf_combo_);
+        fcf_row->addWidget(btn_add_fcf);
+        ibl->addLayout(fcf_row);
+
+        lbl_pmi_audit_ = new QLabel(insp_body);
+        lbl_pmi_audit_->setObjectName("metricBox");
+        lbl_pmi_audit_->setWordWrap(true);
+        lbl_pmi_audit_->setMinimumHeight(46);
+        ibl->addWidget(lbl_pmi_audit_);
+
         auto* exp_grid = new QGridLayout(); exp_grid->setSpacing(5);
         auto add_exp = [&](const QString& label, int r, int c, bool primary, auto fn) {
             auto* b = new QPushButton(label, insp_body);
@@ -3199,6 +3394,36 @@ private:
             << "Triangles: " << (current_mesh_.indices.size() / 3)
             << "   |   HUD Open Canvas: " << (last_layout_.unobstructed_canvas_ratio * 100.0) << "%";
         lbl_metrics_->setText(QString::fromStdString(oss.str()));
+        viewport_->pmi_model = &doc_.pmi;
+        if (pmi_view_combo_) {
+            pmi_view_combo_->blockSignals(true);
+            pmi_view_combo_->clear();
+            for (const auto& sv : doc_.pmi.saved_views) pmi_view_combo_->addItem(QString::fromStdString(sv.name));
+            if (viewport_->pmi_view_idx >= 0 && viewport_->pmi_view_idx < pmi_view_combo_->count())
+                pmi_view_combo_->setCurrentIndex(viewport_->pmi_view_idx);
+            pmi_view_combo_->blockSignals(false);
+        }
+        if (lbl_pmi_audit_) {
+            const auto val = validate_pmi_model(doc_.pmi);
+            const auto conf = evaluate_pmi_conformance(doc_.pmi, built_.mesh);
+            int pass_cnt = 0; for (const auto& c : conf) if (c.pass) ++pass_cnt;
+            const auto fit = compute_iso286_fit_pair(8.0, "H7/g6");
+            std::vector<StackupContributor> ch;
+            for (const auto& dm : doc_.pmi.dimensions) {
+                if (dm.tol_mode == PmiDimTolMode::Basic || dm.tol_mode == PmiDimTolMode::Reference) continue;
+                ch.push_back({dm.name, 1.0, dm.nominal_mm, dm.tol_plus_mm, dm.tol_minus_mm, 0.0});
+            }
+            const auto st = evaluate_tolerance_stackup(ch);
+            std::ostringstream po;
+            po << std::fixed << std::setprecision(3);
+            po << "ASME Y14.5 Audit: " << (val.valid ? "PASS" : "ERR") << " (D=" << val.datum_count
+               << " FCF=" << val.fcf_count << " Dim=" << val.dim_count << ") | Geom: "
+               << pass_cnt << "/" << conf.size() << " PASS\n"
+               << "ISO 286 8 H7/g6: " << fit.fit_type << " (+" << fit.min_clearance_mm << "..+" << fit.max_clearance_mm << " mm)\n"
+               << "Fischer Stackup: WC +/-" << st.worst_case_tol_mm << " | RSS +/-" << st.rss_tol_mm
+               << " | 1.5x +/-" << st.adjusted_rss_tol_mm << " mm";
+            lbl_pmi_audit_->setText(QString::fromStdString(po.str()));
+        }
         lbl_rollback_->setText(QString("History Rollback: %1 / %2")
             .arg(std::min(doc_.rollback_count, doc_.features.size())).arg(doc_.features.size()));
         if (!doc_.features.empty() && doc_.features[0].type == FeatureType::BaseExtrude) {
@@ -3430,8 +3655,21 @@ private:
     }
 
     void export_step_dialog() {
-        const QString p = QFileDialog::getSaveFileName(this, "Export STEP AP242", QString::fromStdString(doc_.name + ".step"), "STEP (*.step *.stp)");
-        if (!p.isEmpty()) std::ofstream(p.toStdString(), std::ios::binary) << export_step_ap242_full(built_.solid, doc_.name);
+        const QString p = QFileDialog::getSaveFileName(this, "Export STEP AP242 (+Semantic PMI)", QString::fromStdString(doc_.name + ".step"), "STEP (*.step *.stp)");
+        if (p.isEmpty()) return;
+#ifdef TCAD_HAS_OCCT
+        if (use_occt_) {
+            const std::string tcad_json = serialize_project_tcad(doc_);
+            tcad_occt_pmi_report_t prep{};
+            if (tcad_occt_export_pmi_step_ap242(tcad_json.c_str(), p.toStdString().c_str(), &prep) == 0) {
+                show_echo(QString("OCCT AP242 PMI STEP (D=%1 FCF=%2 Dim=%3)").arg(prep.datum_count).arg(prep.geom_tol_count).arg(prep.dimension_count));
+                return;
+            }
+        }
+#endif
+        const PmiModel* pmi_ptr = doc_.pmi.empty() ? nullptr : &doc_.pmi;
+        std::ofstream(p.toStdString(), std::ios::binary) << export_project_step_ap242(built_, doc_.name, pmi_ptr);
+        show_echo("Exported STEP AP242 + Semantic PMI");
     }
     void import_step_dialog() {
         const QString p = QFileDialog::getOpenFileName(this, "Import STEP AP242", "", "STEP (*.step *.stp)");
@@ -3461,11 +3699,11 @@ private:
         }
     }
     void export_dxf_dialog() {
-        const QString p = QFileDialog::getSaveFileName(this, "Export 2D DXF", QString::fromStdString(doc_.name + ".dxf"), "DXF (*.dxf)");
-        if (!p.isEmpty()) std::ofstream(p.toStdString(), std::ios::binary) << export_dxf_2d(built_.mesh, doc_.name);
+        const QString p = QFileDialog::getSaveFileName(this, "Export 2D DXF (+PMI)", QString::fromStdString(doc_.name + ".dxf"), "DXF (*.dxf)");
+        if (!p.isEmpty()) std::ofstream(p.toStdString(), std::ios::binary) << export_dxf_2d(built_.mesh, doc_.name, doc_.pmi.empty() ? nullptr : &doc_.pmi);
     }
     void export_svg_dialog() {
-        const QString p = QFileDialog::getSaveFileName(this, "Export 2D SVG (HLR 3-View)", QString::fromStdString(doc_.name + ".svg"), "SVG (*.svg)");
+        const QString p = QFileDialog::getSaveFileName(this, "Export 2D SVG (HLR 3-View + PMI)", QString::fromStdString(doc_.name + ".svg"), "SVG (*.svg)");
         if (p.isEmpty()) return;
 #ifdef TCAD_HAS_OCCT
         if (use_occt_) {
@@ -3480,8 +3718,8 @@ private:
             }
         }
 #endif
-        std::ofstream(p.toStdString(), std::ios::binary) << export_svg_2d(built_.mesh, doc_.name);
-        show_echo("Exported 3-View SVG Blueprint");
+        std::ofstream(p.toStdString(), std::ios::binary) << export_svg_2d(built_.mesh, doc_.name, doc_.pmi.empty() ? nullptr : &doc_.pmi);
+        show_echo("Exported 3-View SVG + PMI Blueprint");
     }
     void export_3mf_dialog() {
         const QString p = QFileDialog::getSaveFileName(this, "Export 3MF", QString::fromStdString(doc_.name + ".3mf"), "3MF (*.3mf)");
@@ -3667,7 +3905,72 @@ private:
     GestureAnimWidget* coach_anim_ = nullptr;
     std::vector<GestureAnimWidget*> guide_anims_;
     QPushButton *btn_kernel_ = nullptr, *btn_kernel_chip_ = nullptr, *btn_more_inline_ = nullptr, *btn_guide_util_ = nullptr, *btn_more_util_ = nullptr;
-    QPushButton *btn_hand_ = nullptr, *btn_snap_menu_ = nullptr, *btn_theme_menu_ = nullptr, *btn_section_menu_ = nullptr, *btn_dof_mode_ = nullptr;
+    void set_pmi_visible(bool vis) {
+        viewport_->pmi_visible = vis;
+        viewport_->pmi_model = &doc_.pmi;
+        if (btn_pmi_menu_) {
+            btn_pmi_menu_->setText(vis ? "On" : "Off");
+            btn_pmi_menu_->setProperty("accent", vis);
+        }
+        if (btn_pmi_toggle_) {
+            btn_pmi_toggle_->setText(vis ? "3D PMI: On" : "3D PMI: Off");
+            btn_pmi_toggle_->setProperty("accent", vis);
+        }
+        apply_theme();
+        viewport_->update();
+        if (viewport_->overlay()) viewport_->overlay()->update();
+        show_echo(vis ? "3D MBD / PMI Annotations Active" : "3D MBD / PMI Hidden");
+    }
+
+    void apply_saved_view(int idx) {
+        if (idx < 0 || idx >= static_cast<int>(doc_.pmi.saved_views.size())) return;
+        viewport_->pmi_view_idx = idx;
+        const auto& sv = doc_.pmi.saved_views[static_cast<std::size_t>(idx)];
+        const bool any_vis = sv.show_datums || sv.show_fcfs || sv.show_dimensions || sv.show_surface_finish;
+        viewport_->pmi_visible = any_vis;
+        viewport_->section_enabled = sv.section_enabled;
+        viewport_->section_z = sv.section_z_mm;
+        if (btn_pmi_toggle_) { btn_pmi_toggle_->setText(any_vis ? "3D PMI: On" : "3D PMI: Off"); btn_pmi_toggle_->setProperty("accent", any_vis); }
+        if (btn_pmi_menu_) { btn_pmi_menu_->setText(any_vis ? "On" : "Off"); btn_pmi_menu_->setProperty("accent", any_vis); }
+        animate_camera_to(sv.yaw_deg * kPi / 180.0, sv.pitch_deg * kPi / 180.0,
+                          std::max(75.0, current_mesh_.bbox_radius * 2.55 / std::max(0.5, sv.zoom)),
+                          current_mesh_.bbox_center);
+        apply_theme();
+        viewport_->update();
+        if (viewport_->overlay()) viewport_->overlay()->update();
+        show_echo(QString::fromStdString("MBD View: " + sv.name));
+    }
+
+    void add_quick_gdt_fcf(GdtCharacteristic ch, const std::string& drf_str) {
+        push_undo();
+        FeatureControlFrame f;
+        f.id = static_cast<std::uint32_t>(doc_.pmi.fcfs.size() + 1);
+        f.name = std::string(gdt_char_name(ch)) + " #" + std::to_string(f.id);
+        f.characteristic = ch;
+        f.tolerance_mm = 0.05;
+        f.zone_shape = (ch == GdtCharacteristic::Position || ch == GdtCharacteristic::Concentricity || ch == GdtCharacteristic::Coaxiality)
+            ? ZoneShape::Diameter : ZoneShape::None;
+        if (gdt_category(ch) != GdtCategory::Form && drf_str != "None") {
+            std::stringstream ss(drf_str);
+            std::string tok;
+            while (std::getline(ss, tok, '|')) {
+                if (!tok.empty()) f.datums.push_back({tok, MaterialModifier::RFS});
+            }
+        }
+        f.host_face_tag = "CapTop";
+        f.anchor_pt = {current_mesh_.bbox_center.x, current_mesh_.bbox_center.y, current_mesh_.bbox_zmax};
+        f.anchor_normal = {0.0, 0.0, 1.0};
+        f.text_offset = {-12.0, -10.0, 14.0};
+        doc_.pmi.fcfs.push_back(f);
+        const auto val = validate_pmi_model(doc_.pmi);
+        set_pmi_visible(true);
+        refresh_status_labels();
+        show_echo(QString::fromStdString(val.valid ? ("Added " + f.format_fcf()) : ("Rule Check: " + val.diagnostics.back().message)));
+    }
+
+    QPushButton *btn_hand_ = nullptr, *btn_snap_menu_ = nullptr, *btn_theme_menu_ = nullptr, *btn_section_menu_ = nullptr, *btn_pmi_menu_ = nullptr, *btn_pmi_toggle_ = nullptr, *btn_dof_mode_ = nullptr;
+    QComboBox *pmi_view_combo_ = nullptr, *fcf_char_combo_ = nullptr, *fcf_drf_combo_ = nullptr;
+    QLabel *lbl_pmi_audit_ = nullptr;
     QPushButton *dim_pill_ = nullptr, *btn_coach_next_ = nullptr, *zen_restore_ = nullptr;
     QComboBox* preset_combo_ = nullptr;
     QLabel *brand_lbl_ = nullptr, *lbl_metrics_ = nullptr, *lbl_rollback_ = nullptr, *lbl_height_ = nullptr, *lbl_section_ = nullptr;
@@ -3719,7 +4022,7 @@ int main(int argc, char** argv) {
     int win_w = 1280, win_h = 800;
     bool gpu_test = false, sketch_test = false, open_tree = false, start_occt = false, open_num = false;
     bool force_tour = false, show_radial = false, show_guide = false, show_loupe = false, hide_tour = false;
-    bool show_section = false, show_edge = false, show_measure = false, show_chamfer = false, show_prim = false;
+    bool show_section = false, show_edge = false, show_measure = false, show_chamfer = false, show_prim = false, show_pmi = false;
     for (int i = 1; i < argc; ++i) {
         const QString a = argv[i];
         if (a == "--screenshot" && i + 1 < argc) screenshot_path = argv[++i];
@@ -3744,11 +4047,12 @@ int main(int argc, char** argv) {
         else if (a == "--measure-demo") show_measure = true;
         else if (a == "--chamfer-demo") show_chamfer = true;
         else if (a == "--prim-demo") show_prim = true;
+        else if (a == "--pmi" || a == "--show-pmi") show_pmi = true;
     }
 
     TactileCadWindow win(force_tour);
     win.resize(win_w, win_h);
-    if (hide_tour || show_radial || show_guide || show_loupe || open_tree || open_num || sketch_test || show_section || show_edge || show_measure || show_chamfer || show_prim) win.set_coach_step(-1);
+    if (hide_tour || show_radial || show_guide || show_loupe || open_tree || open_num || sketch_test || show_section || show_edge || show_measure || show_chamfer || show_prim || show_pmi) win.set_coach_step(-1);
     if (force_tour) win.set_coach_step(0);
     if (open_tree) win.toggle_inspector(1);
     if (start_occt) win.set_kernel_occt(true);
@@ -3759,6 +4063,7 @@ int main(int argc, char** argv) {
     if (show_prim) win.add_primitive_boolean("Cone", "Fuse");
     if (show_edge) win.set_edge_demo();
     if (show_measure) win.set_measure_demo();
+    if (show_pmi) win.show_pmi_overlay(true);
     win.show();
 
     if (gpu_test || sketch_test || show_radial || show_loupe || !screenshot_path.isEmpty()) {

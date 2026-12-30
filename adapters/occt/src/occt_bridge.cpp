@@ -51,11 +51,37 @@
 #include <TopoDS_Compound.hxx>
 #include <gp_Trsf.hxx>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 #include <Interface_Static.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
+#include <STEPCAFControl_Reader.hxx>
+#include <STEPCAFControl_Writer.hxx>
+#include <TCollection_AsciiString.hxx>
+#include <TCollection_HAsciiString.hxx>
+#include <TDF_Label.hxx>
+#include <TDF_LabelSequence.hxx>
+#include <TDocStd_Document.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDimTolObjects_DatumObject.hxx>
+#include <XCAFDimTolObjects_DimensionObject.hxx>
+#include <XCAFDimTolObjects_DimensionType.hxx>
+#include <XCAFDimTolObjects_GeomToleranceMatReqModif.hxx>
+#include <XCAFDimTolObjects_GeomToleranceObject.hxx>
+#include <XCAFDimTolObjects_GeomToleranceType.hxx>
+#include <XCAFDimTolObjects_GeomToleranceTypeValue.hxx>
+#include <XCAFDoc_Datum.hxx>
+#include <XCAFDoc_DimTolTool.hxx>
+#include <XCAFDoc_Dimension.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_GeomTolerance.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <XCAFDoc_View.hxx>
+#include <XCAFDoc_ViewTool.hxx>
+#include <XCAFView_Object.hxx>
+#include <XCAFView_ProjectionType.hxx>
 #include <TopAbs.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -1221,6 +1247,311 @@ size_t tcad_occt_export_hlr_svg(
         return res.size();
     } catch (...) {
         return 0;
+    }
+}
+
+static XCAFDimTolObjects_GeomToleranceType map_xcaf_gdt_type(const std::string& s) {
+    if (s == "Straightness") return XCAFDimTolObjects_GeomToleranceType_Straightness;
+    if (s == "Flatness") return XCAFDimTolObjects_GeomToleranceType_Flatness;
+    if (s == "Circularity" || s == "Roundness") return XCAFDimTolObjects_GeomToleranceType_CircularityOrRoundness;
+    if (s == "Cylindricity") return XCAFDimTolObjects_GeomToleranceType_Cylindricity;
+    if (s == "ProfileOfLine") return XCAFDimTolObjects_GeomToleranceType_ProfileOfLine;
+    if (s == "ProfileOfSurface") return XCAFDimTolObjects_GeomToleranceType_ProfileOfSurface;
+    if (s == "Perpendicularity") return XCAFDimTolObjects_GeomToleranceType_Perpendicularity;
+    if (s == "Angularity") return XCAFDimTolObjects_GeomToleranceType_Angularity;
+    if (s == "Parallelism") return XCAFDimTolObjects_GeomToleranceType_Parallelism;
+    if (s == "Position") return XCAFDimTolObjects_GeomToleranceType_Position;
+    if (s == "Concentricity") return XCAFDimTolObjects_GeomToleranceType_Concentricity;
+    if (s == "Coaxiality") return XCAFDimTolObjects_GeomToleranceType_Coaxiality;
+    if (s == "Symmetry") return XCAFDimTolObjects_GeomToleranceType_Symmetry;
+    if (s == "CircularRunout") return XCAFDimTolObjects_GeomToleranceType_CircularRunout;
+    if (s == "TotalRunout") return XCAFDimTolObjects_GeomToleranceType_TotalRunout;
+    return XCAFDimTolObjects_GeomToleranceType_Flatness;
+}
+
+static TopoDS_Face find_best_face_near(const TopoDS_Shape& shape, const gp_Pnt& anchor, const gp_Dir& normal, bool prefer_cyl) {
+    TopoDS_Face best;
+    double best_score = 1e18;
+    for (TopExp_Explorer exp(shape, TopAbs_FACE); exp.More(); exp.Next()) {
+        const TopoDS_Face f = TopoDS::Face(exp.Current());
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(f, props);
+        const gp_Pnt c = props.CentreOfMass();
+        double score = c.Distance(anchor);
+        BRepGProp_Face gf(f);
+        double u1, u2, v1, v2;
+        gf.Bounds(u1, u2, v1, v2);
+        gp_Pnt p; gp_Vec n;
+        gf.Normal(0.5 * (u1 + u2), 0.5 * (v1 + v2), p, n);
+        if (n.Magnitude() > 1e-6) {
+            n.Normalize();
+            if (!prefer_cyl) {
+                const double align = 1.0 - std::abs(n.Dot(gp_Vec(normal)));
+                score += 40.0 * align;
+            }
+        }
+        if (score < best_score) { best_score = score; best = f; }
+    }
+    return best;
+}
+
+int32_t tcad_occt_export_pmi_step_ap242(
+    const char* tcad_json,
+    const char* step_out_path,
+    tcad_occt_pmi_report_t* out_report
+) {
+    try {
+        if (!tcad_json || !step_out_path || step_out_path[0] == '\0') return -1;
+        if (out_report) std::memset(out_report, 0, sizeof(*out_report));
+
+        // 1. Evaluate the exact OCCT B-Rep solid first
+        const std::string tmp_geom = std::string(step_out_path) + ".geom.tmp.step";
+        tcad_occt_report_t rep{};
+        if (tcad_occt_eval_project(tcad_json, 0.08, tmp_geom.c_str(), &rep, nullptr) != 0) return -2;
+        STEPControl_Reader rdr;
+        if (rdr.ReadFile(tmp_geom.c_str()) != IFSelect_RetDone) { std::remove(tmp_geom.c_str()); return -3; }
+        rdr.TransferRoots();
+        TopoDS_Shape body = rdr.OneShape();
+        std::remove(tmp_geom.c_str());
+        if (body.IsNull()) return -4;
+
+        // 2. Build XCAF Document via XCAFApp_Application so destructor & ViewTool close cleanly
+        Handle(XCAFApp_Application) xapp = XCAFApp_Application::GetApplication();
+        Handle(TDocStd_Document) xdoc;
+        xapp->NewDocument("MDTV-XCAF", xdoc);
+        Handle(XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool(xdoc->Main());
+        Handle(XCAFDoc_DimTolTool) dimTolTool = XCAFDoc_DocumentTool::DimTolTool(xdoc->Main());
+        Handle(XCAFDoc_ViewTool) viewTool = XCAFDoc_DocumentTool::ViewTool(xdoc->Main());
+
+        TDF_Label shapeL = shapeTool->AddShape(body, Standard_False);
+        TDF_LabelSequence allShapeLabels;
+        allShapeLabels.Append(shapeL);
+        TDF_LabelSequence allGdtLabels;
+
+        auto bind_face_label = [&](const gp_Pnt& anchor, const gp_Dir& normal, bool is_fos) -> TDF_Label {
+            TopoDS_Face f = find_best_face_near(body, anchor, normal, is_fos);
+            if (f.IsNull()) return shapeL;
+            TDF_Label sub = shapeTool->AddSubShape(shapeL, f);
+            return sub.IsNull() ? shapeL : sub;
+        };
+
+        const std::string jstr(tcad_json);
+        MiniJsonParser parser(jstr);
+        const MiniJson root = parser.parse();
+        std::map<std::string, TDF_Label> datum_labels;
+        uint32_t n_datums = 0, n_fcfs = 0, n_dims = 0, n_views = 0;
+
+        if (root.has("pmi") && root.at("pmi").is_obj()) {
+            const auto& pmi = root.at("pmi");
+            auto read_pnt = [](const MiniJson& v, gp_Pnt def) -> gp_Pnt {
+                if (!v.is_arr() || v.arr().size() < 3) return def;
+                return gp_Pnt(v.arr()[0].num(), v.arr()[1].num(), v.arr()[2].num());
+            };
+            auto read_dir = [](const MiniJson& v, gp_Dir def) -> gp_Dir {
+                if (!v.is_arr() || v.arr().size() < 3) return def;
+                const double x = v.arr()[0].num(), y = v.arr()[1].num(), z = v.arr()[2].num();
+                if (x * x + y * y + z * z < 1e-12) return def;
+                return gp_Dir(x, y, z);
+            };
+
+            // Datums
+            if (pmi.has("datums") && pmi.at("datums").is_arr()) {
+                for (const auto& dv : pmi.at("datums").arr()) {
+                    const std::string lbl = dv.has("label") ? dv.at("label").str() : "A";
+                    const std::string tag = dv.has("host_face_tag") ? dv.at("host_face_tag").str() : "CapBottom";
+                    const bool is_fos = dv.has("is_feature_of_size") && dv.at("is_feature_of_size").boolean();
+                    const gp_Pnt pt = dv.has("anchor_pt") ? read_pnt(dv.at("anchor_pt"), gp_Pnt(40, 25, 0)) : gp_Pnt(40, 25, 0);
+                    const gp_Dir nr = dv.has("anchor_normal") ? read_dir(dv.at("anchor_normal"), gp_Dir(0, 0, -1)) : gp_Dir(0, 0, -1);
+
+                    TDF_Label datL = dimTolTool->AddDatum();
+                    Handle(XCAFDimTolObjects_DatumObject) dObj = new XCAFDimTolObjects_DatumObject();
+                    dObj->SetName(new TCollection_HAsciiString(lbl.c_str()));
+                    dObj->SetSemanticName(new TCollection_HAsciiString(tag.c_str()));
+                    dObj->SetPosition(static_cast<Standard_Integer>(n_datums + 1));
+                    dObj->SetPoint(pt);
+                    dObj->SetPlane(gp_Ax2(pt, nr));
+                    XCAFDoc_Datum::Set(datL)->SetObject(dObj);
+
+                    TDF_LabelSequence targetSeq;
+                    targetSeq.Append(bind_face_label(pt, nr, is_fos));
+                    dimTolTool->SetDatum(targetSeq, datL);
+                    datum_labels[lbl] = datL;
+                    allGdtLabels.Append(datL);
+                    ++n_datums;
+                }
+            }
+
+            // Feature Control Frames (Geometric Tolerances)
+            if (pmi.has("fcfs") && pmi.at("fcfs").is_arr()) {
+                for (const auto& fv : pmi.at("fcfs").arr()) {
+                    const std::string nm = fv.has("name") ? fv.at("name").str() : "FCF";
+                    const std::string ch = fv.has("characteristic") ? fv.at("characteristic").str() : "Flatness";
+                    const double tval = fv.has("tolerance_mm") ? fv.at("tolerance_mm").num() : 0.05;
+                    const std::string zs = fv.has("zone_shape") ? fv.at("zone_shape").str() : "None";
+                    const std::string mm = fv.has("mat_mod") ? fv.at("mat_mod").str() : "RFS";
+                    const bool is_fos = fv.has("is_feature_of_size") && fv.at("is_feature_of_size").boolean();
+                    const gp_Pnt pt = fv.has("anchor_pt") ? read_pnt(fv.at("anchor_pt"), gp_Pnt(40, 25, 18)) : gp_Pnt(40, 25, 18);
+                    const gp_Dir nr = fv.has("anchor_normal") ? read_dir(fv.at("anchor_normal"), gp_Dir(0, 0, 1)) : gp_Dir(0, 0, 1);
+
+                    TDF_Label tolL = dimTolTool->AddGeomTolerance();
+                    Handle(XCAFDimTolObjects_GeomToleranceObject) tObj = new XCAFDimTolObjects_GeomToleranceObject();
+                    tObj->SetSemanticName(new TCollection_HAsciiString(nm.c_str()));
+                    tObj->SetType(map_xcaf_gdt_type(ch));
+                    tObj->SetValue(tval);
+                    if (zs == "Diameter") tObj->SetTypeOfValue(XCAFDimTolObjects_GeomToleranceTypeValue_Diameter);
+                    else if (zs == "SphericalDiameter") tObj->SetTypeOfValue(XCAFDimTolObjects_GeomToleranceTypeValue_SphericalDiameter);
+                    else tObj->SetTypeOfValue(XCAFDimTolObjects_GeomToleranceTypeValue_None);
+                    if (mm == "MMC") tObj->SetMaterialRequirementModifier(XCAFDimTolObjects_GeomToleranceMatReqModif_M);
+                    else if (mm == "LMC") tObj->SetMaterialRequirementModifier(XCAFDimTolObjects_GeomToleranceMatReqModif_L);
+                    else tObj->SetMaterialRequirementModifier(XCAFDimTolObjects_GeomToleranceMatReqModif_None);
+                    tObj->SetPoint(pt);
+                    tObj->SetPlane(gp_Ax2(pt, nr));
+                    XCAFDoc_GeomTolerance::Set(tolL)->SetObject(tObj);
+
+                    dimTolTool->SetGeomTolerance(bind_face_label(pt, nr, is_fos), tolL);
+                    if (fv.has("datums") && fv.at("datums").is_arr()) {
+                        int pos_idx = 1;
+                        for (const auto& drv : fv.at("datums").arr()) {
+                            const std::string dl = drv.is_obj() ? (drv.has("label") ? drv.at("label").str() : "") : drv.str();
+                            if (datum_labels.count(dl)) {
+                                // Bind datum to this geometric tolerance with precedence position
+                                TDF_Label drefL = datum_labels[dl];
+                                dimTolTool->SetDatumToGeomTol(drefL, tolL);
+                                (void)pos_idx;
+                                ++pos_idx;
+                            }
+                        }
+                    }
+                    allGdtLabels.Append(tolL);
+                    ++n_fcfs;
+                }
+            }
+
+            // Dimensions
+            if (pmi.has("dimensions") && pmi.at("dimensions").is_arr()) {
+                for (const auto& dv : pmi.at("dimensions").arr()) {
+                    const std::string nm = dv.has("name") ? dv.at("name").str() : "Dim";
+                    const std::string kind = dv.has("kind") ? dv.at("kind").str() : "Linear";
+                    const double nom = dv.has("nominal_mm") ? dv.at("nominal_mm").num() : 10.0;
+                    const double tp = dv.has("tol_plus_mm") ? dv.at("tol_plus_mm").num() : 0.1;
+                    const double tm = dv.has("tol_minus_mm") ? dv.at("tol_minus_mm").num() : -0.1;
+                    const gp_Pnt pt = dv.has("anchor_pt") ? read_pnt(dv.at("anchor_pt"), gp_Pnt(40, 25, 18)) : gp_Pnt(40, 25, 18);
+
+                    TDF_Label dimL = dimTolTool->AddDimension();
+                    Handle(XCAFDimTolObjects_DimensionObject) dmObj = new XCAFDimTolObjects_DimensionObject();
+                    dmObj->SetSemanticName(new TCollection_HAsciiString(nm.c_str()));
+                    if (kind == "Diameter" || kind == "HoleCallout") dmObj->SetType(XCAFDimTolObjects_DimensionType_Size_Diameter);
+                    else if (kind == "Radius") dmObj->SetType(XCAFDimTolObjects_DimensionType_Size_Radius);
+                    else if (kind == "Angular") dmObj->SetType(XCAFDimTolObjects_DimensionType_Size_Angular);
+                    else dmObj->SetType(XCAFDimTolObjects_DimensionType_Size_Thickness);
+                    dmObj->SetValue(nom);
+                    if (std::abs(tp) > 1e-9 || std::abs(tm) > 1e-9) {
+                        dmObj->SetUpperTolValue(tp);
+                        dmObj->SetLowerTolValue(tm);
+                    }
+                    XCAFDoc_Dimension::Set(dimL)->SetObject(dmObj);
+                    dimTolTool->SetDimension(bind_face_label(pt, gp_Dir(0, 0, 1), kind == "Diameter" || kind == "HoleCallout"), dimL);
+                    allGdtLabels.Append(dimL);
+                    ++n_dims;
+                }
+            }
+
+            // MBD Saved Views
+            if (pmi.has("saved_views") && pmi.at("saved_views").is_arr()) {
+                for (const auto& vv : pmi.at("saved_views").arr()) {
+                    const std::string vn = vv.has("name") ? vv.at("name").str() : "All PMI";
+                    const double yaw = (vv.has("yaw_deg") ? vv.at("yaw_deg").num() : 38.0) * M_PI / 180.0;
+                    const double pit = (vv.has("pitch_deg") ? vv.at("pitch_deg").num() : 28.0) * M_PI / 180.0;
+                    const double zoom = vv.has("zoom") ? vv.at("zoom").num() : 1.0;
+
+                    TDF_Label viewL = viewTool->AddView();
+                    Handle(XCAFView_Object) vObj = new XCAFView_Object();
+                    vObj->SetName(new TCollection_HAsciiString(vn.c_str()));
+                    vObj->SetType(XCAFView_ProjectionType_Parallel);
+                    vObj->SetProjectionPoint(gp_Pnt(40.0 + 160.0 * std::cos(pit) * std::cos(yaw),
+                                                    25.0 + 160.0 * std::cos(pit) * std::sin(yaw),
+                                                    9.0  + 160.0 * std::sin(pit)));
+                    vObj->SetViewDirection(gp_Dir(std::cos(pit) * std::cos(yaw),
+                                                  std::cos(pit) * std::sin(yaw),
+                                                  std::sin(pit)));
+                    vObj->SetUpDirection(gp_Dir(0.0, 0.0, 1.0));
+                    vObj->SetZoomFactor(zoom);
+                    vObj->SetWindowHorizontalSize(120.0);
+                    vObj->SetWindowVerticalSize(90.0);
+                    XCAFDoc_View::Set(viewL)->SetObject(vObj);
+                    viewTool->SetView(allShapeLabels, allGdtLabels, viewL);
+                    ++n_views;
+                }
+            }
+        }
+
+        // 3. Export via STEPCAFControl_Writer (AP242 Semantic PMI)
+        Interface_Static::SetCVal("write.step.schema", "AP242DIS");
+        Interface_Static::SetCVal("write.step.unit", "MM");
+        STEPCAFControl_Writer writer;
+        writer.SetNameMode(Standard_True);
+        writer.SetPropsMode(Standard_True);
+        writer.SetDimTolMode(Standard_True);
+        const Standard_Boolean xfer_ok = writer.Transfer(xdoc, STEPControl_AsIs);
+        const IFSelect_ReturnStatus wstat = xfer_ok ? writer.Write(step_out_path) : IFSelect_RetFail;
+        xapp->Close(xdoc);
+        if (!xfer_ok) { std::cerr << "[OCCT PMI] xfer_ok=false\n"; return -5; }
+        if (wstat != IFSelect_RetDone) { std::cerr << "[OCCT PMI] wstat=" << static_cast<int>(wstat) << "\n"; return -6; }
+
+        if (out_report) {
+            out_report->valid = 1;
+            out_report->datum_count = n_datums;
+            out_report->geom_tol_count = n_fcfs;
+            out_report->dimension_count = n_dims;
+            out_report->view_count = n_views;
+        }
+        return 0;
+    } catch (const Standard_Failure& ex) {
+        std::cerr << "[OCCT PMI EXPORT ERR] " << (ex.GetMessageString() ? ex.GetMessageString() : "Standard_Failure") << "\n";
+        return -98;
+    } catch (...) {
+        return -99;
+    }
+}
+
+int32_t tcad_occt_verify_pmi_step_file(
+    const char* step_in_path,
+    tcad_occt_pmi_report_t* out_report
+) {
+    try {
+        if (!step_in_path || step_in_path[0] == '\0') return -1;
+        if (out_report) std::memset(out_report, 0, sizeof(*out_report));
+
+        Handle(XCAFApp_Application) xapp = XCAFApp_Application::GetApplication();
+        Handle(TDocStd_Document) xdoc;
+        xapp->NewDocument("MDTV-XCAF", xdoc);
+        STEPCAFControl_Reader reader;
+        reader.SetNameMode(Standard_True);
+        reader.SetPropsMode(Standard_True);
+        reader.SetGDTMode(Standard_True);
+        reader.SetViewMode(Standard_True);
+        if (reader.ReadFile(step_in_path) != IFSelect_RetDone) { xapp->Close(xdoc); return -2; }
+        if (!reader.Transfer(xdoc)) { xapp->Close(xdoc); return -3; }
+
+        Handle(XCAFDoc_DimTolTool) dimTolTool = XCAFDoc_DocumentTool::DimTolTool(xdoc->Main());
+        Handle(XCAFDoc_ViewTool) viewTool = XCAFDoc_DocumentTool::ViewTool(xdoc->Main());
+        TDF_LabelSequence dats, tols, dims, views;
+        dimTolTool->GetDatumLabels(dats);
+        dimTolTool->GetGeomToleranceLabels(tols);
+        dimTolTool->GetDimensionLabels(dims);
+        viewTool->GetViewLabels(views);
+
+        if (out_report) {
+            out_report->valid = 1;
+            out_report->datum_count = static_cast<uint32_t>(dats.Length());
+            out_report->geom_tol_count = static_cast<uint32_t>(tols.Length());
+            out_report->dimension_count = static_cast<uint32_t>(dims.Length());
+            out_report->view_count = static_cast<uint32_t>(views.Length());
+        }
+        xapp->Close(xdoc);
+        return 0;
+    } catch (...) {
+        return -99;
     }
 }
 

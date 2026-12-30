@@ -437,20 +437,20 @@ size_t tcad_export_project_artifact(
         const std::string f(fmt);
         std::vector<uint8_t> bytes;
         if (f == "step") {
-            const std::string s = tcad::export_project_step_ap242(built, doc.name);
+            const std::string s = tcad::export_project_step_ap242(built, doc.name, doc.pmi.empty() ? nullptr : &doc.pmi);
             bytes.assign(s.begin(), s.end());
         } else if (f == "dxf") {
-            const std::string s = tcad::export_dxf_2d(built.mesh, doc.name);
+            const std::string s = tcad::export_dxf_2d(built.mesh, doc.name, doc.pmi.empty() ? nullptr : &doc.pmi);
             bytes.assign(s.begin(), s.end());
         } else if (f == "svg") {
-            const std::string s = tcad::export_svg_2d(built.mesh, doc.name);
+            const std::string s = tcad::export_svg_2d(built.mesh, doc.name, doc.pmi.empty() ? nullptr : &doc.pmi);
             bytes.assign(s.begin(), s.end());
         } else if (f == "3mf") {
             bytes = tcad::export_3mf_bytes(built.mesh, doc.name);
         } else if (f == "stl") {
             bytes = tcad::export_stl_binary(built.mesh, "TactileCAD " + doc.name);
         } else if (f == "tcad-zip") {
-            const std::string step = tcad::export_project_step_ap242(built, doc.name);
+            const std::string step = tcad::export_project_step_ap242(built, doc.name, doc.pmi.empty() ? nullptr : &doc.pmi);
             bytes = tcad::export_tcad_zip_bytes(doc, step, "");
         } else {
             return 0;
@@ -460,6 +460,153 @@ size_t tcad_export_project_artifact(
             std::memcpy(out_buf, bytes.data(), n);
         }
         return bytes.size();
+    } catch (...) {
+        return 0;
+    }
+}
+
+size_t tcad_analyze_pmi_json(
+    const char* tcad_json,
+    double chord_tol_mm,
+    char* out_buf,
+    size_t out_buf_cap)
+{
+    if (!tcad_json || tcad_json[0] == '\0') return 0;
+    try {
+        const auto doc = tcad::deserialize_project_tcad_any(std::string(tcad_json));
+        const auto built = tcad::build_project(doc, chord_tol_mm > 1e-4 ? chord_tol_mm : 0.04);
+        const auto val = tcad::validate_pmi_model(doc.pmi);
+        const auto conf = tcad::evaluate_pmi_conformance(doc.pmi, built.mesh);
+
+        // Build dimensional + GD&T stackup chain from all toleranced dimensions & FCFs
+        std::vector<tcad::StackupContributor> chain;
+        for (const auto& d : doc.pmi.dimensions) {
+            if (d.tol_mode == tcad::PmiDimTolMode::Basic || d.tol_mode == tcad::PmiDimTolMode::Reference) continue;
+            double tp = d.tol_plus_mm, tm = d.tol_minus_mm;
+            if (d.tol_mode == tcad::PmiDimTolMode::IsoFit && !d.iso_fit_class.empty()) {
+                const auto iso = tcad::compute_iso286_single(d.nominal_mm, d.iso_fit_class);
+                if (iso.valid) { tp = iso.upper_dev_mm; tm = iso.lower_dev_mm; }
+            }
+            chain.push_back({d.name, 1.0, d.nominal_mm, tp, tm, 0.0});
+        }
+        const auto stack = tcad::evaluate_tolerance_stackup(chain);
+
+        std::ostringstream o;
+        o << std::fixed << std::setprecision(4);
+        o << "{\"valid\":" << (val.valid ? "true" : "false")
+          << ",\"error_count\":" << val.error_count
+          << ",\"warning_count\":" << val.warning_count
+          << ",\"datum_count\":" << val.datum_count
+          << ",\"fcf_count\":" << val.fcf_count
+          << ",\"dim_count\":" << val.dim_count
+          << ",\"surface_finish_count\":" << doc.pmi.surface_finishes.size()
+          << ",\"saved_view_count\":" << doc.pmi.saved_views.size()
+          << ",\"diagnostics\":[";
+        for (std::size_t i = 0; i < val.diagnostics.size(); ++i) {
+            const auto& dg = val.diagnostics[i];
+            if (i) o << ",";
+            o << "{\"severity\":\"" << dg.severity << "\",\"code\":\"" << dg.code
+              << "\",\"item_id\":" << dg.item_id
+              << ",\"message\":\"" << tcad::pmi_escape_json(dg.message) << "\"}";
+        }
+        o << "],\"drfs\":[";
+        for (std::size_t i = 0; i < val.drf_analyses.size(); ++i) {
+            const auto& dr = val.drf_analyses[i];
+            if (i) o << ",";
+            o << "{\"drf\":\"" << tcad::pmi_escape_json(dr.drf_string)
+              << "\",\"constrained_dofs\":" << dr.constrained_dofs
+              << ",\"orthogonal_ok\":" << (dr.orthogonal_ok ? "true" : "false")
+              << ",\"dofs\":[" << (dr.dofs[0]?1:0) << "," << (dr.dofs[1]?1:0) << "," << (dr.dofs[2]?1:0)
+              << "," << (dr.dofs[3]?1:0) << "," << (dr.dofs[4]?1:0) << "," << (dr.dofs[5]?1:0) << "]}";
+        }
+        o << "],\"fos_boundaries\":[";
+        bool first_fb = true;
+        for (const auto& f : doc.pmi.fcfs) {
+            if (!f.is_feature_of_size || f.nominal_size_mm <= 0.0) continue;
+            const auto fb = tcad::evaluate_fos_boundaries(
+                f.is_internal_fos, f.nominal_size_mm, f.tol_plus_mm, f.tol_minus_mm,
+                f.tolerance_mm, f.mat_mod, f.actual_size_mm);
+            if (!fb.valid) continue;
+            if (!first_fb) o << ",";
+            first_fb = false;
+            o << "{\"fcf_id\":" << f.id << ",\"name\":\"" << tcad::pmi_escape_json(f.name)
+              << "\",\"is_internal\":" << (fb.is_internal ? "true" : "false")
+              << ",\"mat_mod\":\"" << tcad::mat_mod_name(fb.mat_mod)
+              << "\",\"mmc_mm\":" << fb.mmc_mm << ",\"lmc_mm\":" << fb.lmc_mm
+              << ",\"vc_mm\":" << fb.virtual_condition_mm << ",\"rc_mm\":" << fb.resultant_condition_mm
+              << ",\"inner_boundary_mm\":" << fb.inner_boundary_mm << ",\"outer_boundary_mm\":" << fb.outer_boundary_mm
+              << ",\"max_bonus_mm\":" << fb.max_bonus_mm << ",\"actual_bonus_mm\":" << fb.actual_bonus_mm
+              << ",\"total_gdt_tol_mm\":" << fb.total_gdt_tol_mm << "}";
+        }
+        o << "],\"conformance\":[";
+        for (std::size_t i = 0; i < conf.size(); ++i) {
+            const auto& c = conf[i];
+            if (i) o << ",";
+            o << "{\"fcf_id\":" << c.fcf_id << ",\"label\":\"" << tcad::pmi_escape_json(c.label)
+              << "\",\"measured_dev_mm\":" << c.measured_dev_mm
+              << ",\"allowable_tol_mm\":" << c.allowable_tol_mm
+              << ",\"bonus_mm\":" << c.bonus_mm
+              << ",\"sampled_vertices\":" << c.sampled_vertices
+              << ",\"pass\":" << (c.pass ? "true" : "false") << "}";
+        }
+        o << "],\"stackup\":{\"contributors\":" << chain.size()
+          << ",\"nominal_mm\":" << stack.nominal_mm
+          << ",\"mean_mm\":" << stack.mean_mm
+          << ",\"worst_case_tol_mm\":" << stack.worst_case_tol_mm
+          << ",\"rss_tol_mm\":" << stack.rss_tol_mm
+          << ",\"adjusted_rss_tol_mm\":" << stack.adjusted_rss_tol_mm
+          << ",\"wc_min_mm\":" << stack.wc_min_mm << ",\"wc_max_mm\":" << stack.wc_max_mm
+          << ",\"rss_min_mm\":" << stack.rss_min_mm << ",\"rss_max_mm\":" << stack.rss_max_mm
+          << ",\"adj_rss_min_mm\":" << stack.adj_rss_min_mm << ",\"adj_rss_max_mm\":" << stack.adj_rss_max_mm
+          << "}}";
+
+        const std::string res = o.str();
+        if (out_buf && out_buf_cap > 0) {
+            const size_t n = std::min(res.size(), out_buf_cap - 1);
+            std::memcpy(out_buf, res.data(), n);
+            out_buf[n] = '\0';
+        }
+        return res.size();
+    } catch (...) {
+        return 0;
+    }
+}
+
+size_t tcad_compute_iso286_json(
+    double nominal_mm,
+    const char* fit_spec,
+    char* out_buf,
+    size_t out_buf_cap)
+{
+    if (!fit_spec || fit_spec[0] == '\0') return 0;
+    try {
+        const auto r = tcad::compute_iso286_fit_pair(nominal_mm, std::string(fit_spec));
+        std::ostringstream o;
+        o << std::fixed << std::setprecision(4);
+        o << "{\"valid\":" << (r.valid ? "true" : "false")
+          << ",\"fit_spec\":\"" << tcad::pmi_escape_json(r.fit_spec)
+          << "\",\"nominal_mm\":" << nominal_mm
+          << ",\"fit_type\":\"" << r.fit_type << "\""
+          << ",\"min_clearance_mm\":" << r.min_clearance_mm
+          << ",\"max_clearance_mm\":" << r.max_clearance_mm;
+        if (r.hole.valid) {
+            o << ",\"hole\":{\"code\":\"" << r.hole.code << "\",\"es_mm\":" << r.hole.upper_dev_mm
+              << ",\"ei_mm\":" << r.hole.lower_dev_mm << ",\"min_mm\":" << r.hole.min_limit_mm
+              << ",\"max_mm\":" << r.hole.max_limit_mm << ",\"it_mm\":" << r.hole.it_tol_mm << "}";
+        }
+        if (r.shaft.valid) {
+            o << ",\"shaft\":{\"code\":\"" << r.shaft.code << "\",\"es_mm\":" << r.shaft.upper_dev_mm
+              << ",\"ei_mm\":" << r.shaft.lower_dev_mm << ",\"min_mm\":" << r.shaft.min_limit_mm
+              << ",\"max_mm\":" << r.shaft.max_limit_mm << ",\"it_mm\":" << r.shaft.it_tol_mm << "}";
+        }
+        o << "}";
+        const std::string res = o.str();
+        if (out_buf && out_buf_cap > 0) {
+            const size_t n = std::min(res.size(), out_buf_cap - 1);
+            std::memcpy(out_buf, res.data(), n);
+            out_buf[n] = '\0';
+        }
+        return res.size();
     } catch (...) {
         return 0;
     }

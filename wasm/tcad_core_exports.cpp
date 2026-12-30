@@ -59,6 +59,26 @@ TCAD_WASM_EXPORT size_t tcad_core_export_len(void) {
     return g_last_bytes.size();
 }
 
+TCAD_WASM_EXPORT const char* tcad_core_analyze_pmi(const char* tcad_json, double tol) {
+    g_last_result.clear();
+    if (!tcad_json) return "";
+    const size_t need = tcad_analyze_pmi_json(tcad_json, tol, nullptr, 0);
+    if (need == 0) return "";
+    g_last_result.resize(need + 1, '\0');
+    tcad_analyze_pmi_json(tcad_json, tol, g_last_result.data(), g_last_result.size());
+    return g_last_result.c_str();
+}
+
+TCAD_WASM_EXPORT const char* tcad_core_iso286(double nominal_mm, const char* fit_spec) {
+    g_last_result.clear();
+    if (!fit_spec) return "";
+    const size_t need = tcad_compute_iso286_json(nominal_mm, fit_spec, nullptr, 0);
+    if (need == 0) return "";
+    g_last_result.resize(need + 1, '\0');
+    tcad_compute_iso286_json(nominal_mm, fit_spec, g_last_result.data(), g_last_result.size());
+    return g_last_result.c_str();
+}
+
 TCAD_WASM_EXPORT const char* tcad_core_solve_hud_layout(
     double w, double h, double dpi,
     int modality, int handedness,
