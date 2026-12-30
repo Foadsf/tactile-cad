@@ -18,6 +18,7 @@
 #include <QApplication>
 #include <QBoxLayout>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -27,6 +28,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QInputDialog>
 #include <QLabel>
 #include <QMainWindow>
 #include <QMetaObject>
@@ -35,6 +37,7 @@
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QQuaternion>
 #include <QScrollArea>
@@ -62,6 +65,8 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace tcad;
@@ -568,13 +573,18 @@ struct SketchRegularized {
     bool is_circle = false;
     bool is_line = false;
     bool is_arc = false;
+    bool is_spline = false;
     double cx = 0.0, cy = 0.0, r = 0.0;
     double a0 = 0.0, a1 = 0.0; // arc start/end angles
     double rx = 0.0, ry = 0.0, rw = 0.0, rh = 0.0;
     double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0; // line endpoints
+    std::vector<Vec2> spline_pts;
     QString inferred_snap; // "H", "V", "C", "T", ""
     tcad_sketch_solve_report_t dof_report{};
 };
+
+struct PmiHitBox { QRectF rect; bool is_fcf; int index; };
+struct SketchConstraintBadge { QString glyph; Vec2 uv; bool conflict; };
 
 SketchRegularized regularize_stroke_2d(
     const std::vector<Vec2>& pts,
@@ -810,6 +820,7 @@ public:
     double step_mm = 0.5;
     double angle_rad = 0.0;
     bool dark_theme = false;
+    bool unit_inches = false;
     std::function<void(double, bool)> on_scrub;
 
     explicit RotaryScrubDial(QWidget* parent = nullptr) : QWidget(parent) {
@@ -848,7 +859,10 @@ protected:
         p.setFont(f);
         p.setPen(dark_theme ? QColor("#e2ecf8") : QColor("#123a63"));
         p.drawText(r.adjusted(8, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, "SCRUB");
-        p.drawText(r.adjusted(8, 0, -8, 0), Qt::AlignVCenter | Qt::AlignRight, QString("%1 mm").arg(value, 0, 'f', 1));
+        const QString val_txt = unit_inches
+            ? QString("%1 in").arg(value / 25.4, 0, 'f', 3)
+            : QString("%1 mm").arg(value, 0, 'f', 1);
+        p.drawText(r.adjusted(8, 0, -8, 0), Qt::AlignVCenter | Qt::AlignRight, val_txt);
     }
 
     void mousePressEvent(QMouseEvent* e) override {
@@ -1097,8 +1111,10 @@ public:
     uint32_t secondary_pick_id = 0;
     uint32_t hovered_pick_id = 0;
     uint32_t failing_pick_id = 0;
+    bool unit_inches = false;
     bool dark_theme = false;
     bool sketch_mode = false;
+    bool sketch_spline_tool = false;
     bool sketch_custom_plane = false;
     int sketch_constraint_mode = 0; // 0=FullyConstrained, 1=UnderConstrained, 2=OverConstrained
     bool section_enabled = false;
@@ -1106,6 +1122,8 @@ public:
     const PmiModel* pmi_model = nullptr;
     bool pmi_visible = false;
     int pmi_view_idx = 0;
+    std::vector<PmiHitBox> pmi_hit_boxes;
+    std::vector<SketchConstraintBadge> sketch_badges;
     bool loupe_active = false;
     QPointF loupe_touch_px;
     QImage loupe_snapshot;
@@ -1130,6 +1148,8 @@ public:
 
     std::function<void(uint32_t, QPointF, bool)> on_pick; // pid, pos, multi_select
     std::function<void(double, bool, bool)> on_gizmo_delta; // delta, finished, is_edge_fillet
+    std::function<void(bool)> on_edge_drag_mode; // true=chamfer (outward/vertical), false=fillet (diagonal)
+    std::function<void(bool, int)> on_pmi_clicked; // is_fcf, index
     std::function<void(bool)> on_orbit_state;
     std::function<void(const SketchRegularized&)> on_sketch_updated;
     std::function<void(int)> on_multi_finger_tap;
@@ -1201,6 +1221,11 @@ public:
     std::optional<Vec3> entity_centroid(uint32_t pick_id) const {
         if (pick_id == 0) return std::nullopt;
         const uint32_t kind = pick_id >> 28;
+        if (kind == 1u) {
+            auto it = vertex_coords_.find(pick_id);
+            if (it != vertex_coords_.end()) return it->second;
+            return std::nullopt;
+        }
         Vec3 acc{0, 0, 0}; int cnt = 0;
         if (kind == 2u) {
             for (const auto& e : mesh_.edges) {
@@ -1341,6 +1366,16 @@ public:
             glBindVertexArray(edge_vao_);
             glDrawArrays(GL_LINES, 0, edge_vert_count_);
             glLineWidth(1.0f);
+            glDepthRange(0.0, 1.0);
+        }
+
+        // Pass 3: B-Rep Vertices & Edge Midpoints (TopologyKind::Vertex = 1) with highest depth priority
+        if (vertex_vert_count_ > 0) {
+            glDepthRange(0.0, 0.9988);
+            glPointSize(7.0f);
+            glBindVertexArray(vertex_vao_);
+            glDrawArrays(GL_POINTS, 0, vertex_vert_count_);
+            glPointSize(1.0f);
             glDepthRange(0.0, 1.0);
         }
         glFinish();
@@ -1506,6 +1541,7 @@ protected:
         glGenVertexArrays(1, &mesh_vao_); glGenBuffers(1, &mesh_vbo_); glGenBuffers(1, &mesh_ebo_);
         glGenVertexArrays(1, &edge_vao_); glGenBuffers(1, &edge_vbo_);
         glGenVertexArrays(1, &edge_ribbon_vao_); glGenBuffers(1, &edge_ribbon_vbo_);
+        glGenVertexArrays(1, &vertex_vao_); glGenBuffers(1, &vertex_vbo_);
         gl_ready_ = true;
         upload_if_dirty();
     }
@@ -1633,6 +1669,14 @@ protected:
             if (on_orbit_state) on_orbit_state(true);
             return;
         }
+        if (pmi_visible && !sketch_mode) {
+            for (const auto& hb : pmi_hit_boxes) {
+                if (hb.rect.contains(e->position())) {
+                    if (on_pmi_clicked) on_pmi_clicked(hb.is_fcf, hb.index);
+                    return;
+                }
+            }
+        }
         dragging_ = true;
         long_press_timer_.start(280);
     }
@@ -1662,8 +1706,15 @@ protected:
         }
         if (dragging_gizmo) {
             const bool is_edge = ((selected_pick_id >> 28) == 2u);
-            const double delta = is_edge ? (e->pos().x() - last_pos_.x()) : (last_pos_.y() - e->pos().y());
+            const double dx = e->pos().x() - last_pos_.x();
+            const double dy = last_pos_.y() - e->pos().y();
             last_pos_ = e->pos();
+            if (is_edge && on_edge_drag_mode && (std::fabs(dx) + std::fabs(dy) > 3.5)) {
+                // Guide Section 3: outward/vertical edge drag = Chamfer, diagonal/horizontal drag = Fillet
+                const bool want_chamfer = std::fabs(dy) > std::fabs(dx) * 1.45;
+                if (want_chamfer != active_is_chamfer) on_edge_drag_mode(want_chamfer);
+            }
+            const double delta = is_edge ? ((std::fabs(dx) >= std::fabs(dy)) ? dx : dy) : dy;
             if (std::fabs(delta) > 0.1 && on_gizmo_delta) on_gizmo_delta(delta * (is_edge ? 0.12 : 0.22), false, is_edge);
             return;
         }
@@ -1706,7 +1757,21 @@ protected:
         }
         if (drawing_sketch_) {
             drawing_sketch_ = false;
-            sketch_shape = regularize_stroke_2d(sketch_raw_stroke, sketch_constraint_mode, sketch_entities);
+            if (sketch_spline_tool && sketch_raw_stroke.size() >= 4) {
+                SketchRegularized sp{};
+                sp.valid = true; sp.is_spline = true;
+                // Uniformly resample raw stroke into clean B-spline control points
+                const std::size_t n = sketch_raw_stroke.size();
+                const std::size_t step = std::max<std::size_t>(1, n / 10);
+                for (std::size_t k = 0; k < n; k += step) sp.spline_pts.push_back(sketch_raw_stroke[k]);
+                if (sp.spline_pts.back().x != sketch_raw_stroke.back().x || sp.spline_pts.back().y != sketch_raw_stroke.back().y)
+                    sp.spline_pts.push_back(sketch_raw_stroke.back());
+                sp.inferred_snap = "B-Spline";
+                sp.dof_report.status = 0; sp.dof_report.dof = 0;
+                sketch_shape = sp;
+            } else {
+                sketch_shape = regularize_stroke_2d(sketch_raw_stroke, sketch_constraint_mode, sketch_entities);
+            }
             if (sketch_shape.valid) sketch_entities.push_back(sketch_shape);
             if (on_sketch_updated) on_sketch_updated(sketch_shape);
             if (overlay_) overlay_->update();
@@ -1790,8 +1855,23 @@ private:
 
     void paint_2d_overlay(QPainter& p) {
         gizmo_tip_px.reset();
+        pmi_hit_boxes.clear();
         const Mat4f vp = compute_vp(std::max(1, width()), std::max(1, height()));
         const double w = width(), h = height();
+
+        // 0. Highlight Picked 3D Vertex / Edge Midpoint (TopologyKind::Vertex = 1) with crisp teal target diamond
+        if (((selected_pick_id >> 28) == 1u) && !sketch_mode) {
+            if (auto vc = entity_centroid(selected_pick_id)) {
+                if (auto sp = project_3d(*vc, vp, w, h)) {
+                    QPolygonF dia;
+                    dia << QPointF(sp->x(), sp->y() - 9.0) << QPointF(sp->x() + 9.0, sp->y())
+                        << QPointF(sp->x(), sp->y() + 9.0) << QPointF(sp->x() - 9.0, sp->y());
+                    p.setBrush(QColor(12, 122, 107, 190));
+                    p.setPen(QPen(Qt::white, 2.0));
+                    p.drawPolygon(dia);
+                }
+            }
+        }
 
         // 1. 3D Direct Manipulation Gizmo (Teal Face Push/Pull Z OR Amber Edge Fillet R) + Floating 3D Tabular Dimension Pill
         if (selected_pick_id != 0 && !sketch_mode) {
@@ -1910,7 +1990,8 @@ private:
 
             // B. ASME Y14.5 / ISO 1101 Compartmented Feature Control Frames (FCFs)
             if (show_fcf) {
-                for (const auto& f : pmi_model->fcfs) {
+                for (std::size_t fi = 0; fi < pmi_model->fcfs.size(); ++fi) {
+                    const auto& f = pmi_model->fcfs[fi];
                     if (!fcf_filter.empty() && std::find(fcf_filter.begin(), fcf_filter.end(), f.id) == fcf_filter.end()) continue;
                     const auto pa = project_3d(f.anchor_pt, vp, w, h);
                     const auto pb = project_3d(f.anchor_pt + f.text_offset, vp, w, h);
@@ -1946,8 +2027,10 @@ private:
                     const int box_h = 24;
                     const double bx = std::clamp(pb->x() - tot_w * 0.5, 10.0, w - tot_w - 10.0);
                     const double by = std::clamp(pb->y() - box_h * 0.5, 54.0, h - box_h - 10.0);
+                    const QRectF frect(bx, by, tot_w, box_h);
+                    pmi_hit_boxes.push_back({frect, true, static_cast<int>(fi)});
                     p.setBrush(card_bg); p.setPen(QPen(ink, 1.4));
-                    p.drawRoundedRect(QRectF(bx, by, tot_w, box_h), 5.0, 5.0);
+                    p.drawRoundedRect(frect, 5.0, 5.0);
                     double cx = bx;
                     for (std::size_t ci = 0; ci < cells.size(); ++ci) {
                         if (ci > 0) {
@@ -1965,7 +2048,8 @@ private:
             if (show_dim) {
                 p.setFont(f_mono);
                 const QFontMetrics fm(f_mono);
-                for (const auto& dm : pmi_model->dimensions) {
+                for (std::size_t di = 0; di < pmi_model->dimensions.size(); ++di) {
+                    const auto& dm = pmi_model->dimensions[di];
                     const auto pa = project_3d(dm.anchor_pt, vp, w, h);
                     const auto pb = project_3d(dm.anchor_pt + dm.text_offset, vp, w, h);
                     if (!pa || !pb) continue;
@@ -1977,11 +2061,13 @@ private:
                     const int tw = fm.horizontalAdvance(txt) + 14;
                     const double bx = std::clamp(pb->x() - tw * 0.5, 10.0, w - tw - 10.0);
                     const double by = std::clamp(pb->y() - 11.0, 54.0, h - 26.0);
+                    const QRectF drect(bx, by, tw, 22.0);
+                    pmi_hit_boxes.push_back({drect, false, static_cast<int>(di)});
                     p.setBrush(card_bg);
                     p.setPen(QPen(dm.tol_mode == PmiDimTolMode::Basic ? ink : amber, dm.tol_mode == PmiDimTolMode::Basic ? 1.8 : 1.1));
-                    p.drawRoundedRect(QRectF(bx, by, tw, 22.0), dm.tol_mode == PmiDimTolMode::Basic ? 2.0 : 9.0, dm.tol_mode == PmiDimTolMode::Basic ? 2.0 : 9.0);
+                    p.drawRoundedRect(drect, dm.tol_mode == PmiDimTolMode::Basic ? 2.0 : 9.0, dm.tol_mode == PmiDimTolMode::Basic ? 2.0 : 9.0);
                     p.setPen(ink);
-                    p.drawText(QRectF(bx, by, tw, 22.0), Qt::AlignCenter, txt);
+                    p.drawText(drect, Qt::AlignCenter, txt);
                 }
             }
 
@@ -2062,7 +2148,25 @@ private:
                 if (!ent.valid) return;
                 QPainterPath reg; bool started = false; QString tag;
                 Vec3 label_pt = sketch_to_world({0, 0}, 0.35);
-                if (ent.is_line) {
+                if (ent.is_spline && ent.spline_pts.size() >= 2) {
+                    // Uniform Catmull-Rom / cubic B-spline interpolation on sketch plane
+                    for (std::size_t i = 0; i + 1 < ent.spline_pts.size(); ++i) {
+                        const Vec2& p0 = ent.spline_pts[i == 0 ? 0 : i - 1];
+                        const Vec2& p1 = ent.spline_pts[i];
+                        const Vec2& p2 = ent.spline_pts[i + 1];
+                        const Vec2& p3 = ent.spline_pts[std::min(ent.spline_pts.size() - 1, i + 2)];
+                        for (int s = 0; s <= 10; ++s) {
+                            const double t = s / 10.0, t2 = t * t, t3 = t2 * t;
+                            const double x = 0.5 * ((2*p1.x) + (-p0.x + p2.x)*t + (2*p0.x - 5*p1.x + 4*p2.x - p3.x)*t2 + (-p0.x + 3*p1.x - 3*p2.x + p3.x)*t3);
+                            const double y = 0.5 * ((2*p1.y) + (-p0.y + p2.y)*t + (2*p0.y - 5*p1.y + 4*p2.y - p3.y)*t2 + (-p0.y + 3*p1.y - 3*p2.y + p3.y)*t3);
+                            if (auto sp = project_3d(sketch_to_world({x, y}, 0.35), vp, w, h)) {
+                                if (!started) { reg.moveTo(*sp); started = true; } else reg.lineTo(*sp);
+                            }
+                        }
+                    }
+                    label_pt = sketch_to_world(ent.spline_pts[ent.spline_pts.size() / 2], 0.35);
+                    tag = QString("B-Spline (%1 pts)").arg(ent.spline_pts.size());
+                } else if (ent.is_line) {
                     auto p0 = project_3d(sketch_to_world({ent.x0, ent.y0}, 0.35), vp, w, h);
                     auto p1 = project_3d(sketch_to_world({ent.x1, ent.y1}, 0.35), vp, w, h);
                     if (p0 && p1) { reg.moveTo(*p0); reg.lineTo(*p1); }
@@ -2123,6 +2227,18 @@ private:
                     draw_entity(sketch_entities[i], i + 1 == sketch_entities.size());
             } else if (sketch_shape.valid) {
                 draw_entity(sketch_shape, true);
+            }
+            // On-canvas 18-constraint DogLeg glyph badges (coral red when QRCP flags a conflict)
+            for (const auto& b : sketch_badges) {
+                if (auto sp = project_3d(sketch_to_world(b.uv, 0.45), vp, w, h)) {
+                    QRectF br(sp->x() - 16, sp->y() - 11, 32, 22);
+                    p.setBrush(b.conflict ? QColor("#dc2626") : QColor("#123a63"));
+                    p.setPen(QPen(Qt::white, 1.3));
+                    p.drawRoundedRect(br, 7, 7);
+                    QFont bf("Consolas", 8, QFont::Bold); bf.setStyleHint(QFont::Monospace); p.setFont(bf);
+                    p.setPen(Qt::white);
+                    p.drawText(br, Qt::AlignCenter, b.glyph);
+                }
             }
         }
     }
@@ -2236,6 +2352,41 @@ private:
         glVertexAttribIPointer(3, 1, GL_UNSIGNED_INT, sizeof(EdgeRibbonVertex), reinterpret_cast<void*>(offsetof(EdgeRibbonVertex, pick_id)));
         glEnableVertexAttribArray(3);
         edge_ribbon_vert_count_ = static_cast<GLsizei>(rib.size());
+
+        // Populate Pass-3 B-Rep Vertices & Edge Midpoints (TopologyKind::Vertex = 1) for hierarchical GPU picking
+        std::vector<EdgeGpuVertex> vpts;
+        vertex_coords_.clear();
+        std::unordered_set<uint64_t> seen_v;
+        uint32_t vid = 1;
+        auto add_vpt = [&](float x, float y, float z) {
+            const int64_t ix = static_cast<int64_t>(std::llround(x * 100.0f));
+            const int64_t iy = static_cast<int64_t>(std::llround(y * 100.0f));
+            const int64_t iz = static_cast<int64_t>(std::llround(z * 100.0f));
+            const uint64_t key = (static_cast<uint64_t>(ix & 0x1FFFFF) << 42) |
+                                 (static_cast<uint64_t>(iy & 0x1FFFFF) << 21) |
+                                 static_cast<uint64_t>(iz & 0x1FFFFF);
+            if (!seen_v.insert(key).second) return;
+            const uint32_t pid = (1u << 28) | (vid++ & 0x0FFFFFFFu);
+            vpts.push_back({{x, y, z}, pid});
+            vertex_coords_[pid] = {x, y, z};
+        };
+        for (std::size_t i = 0; i + 1 < mesh_.edges.size(); i += 2) {
+            const auto& a = mesh_.edges[i];
+            const auto& b = mesh_.edges[i + 1];
+            add_vpt(a.position[0], a.position[1], a.position[2]);
+            add_vpt(b.position[0], b.position[1], b.position[2]);
+            add_vpt(0.5f * (a.position[0] + b.position[0]),
+                    0.5f * (a.position[1] + b.position[1]),
+                    0.5f * (a.position[2] + b.position[2]));
+        }
+        glBindVertexArray(vertex_vao_);
+        glBindBuffer(GL_ARRAY_BUFFER, vertex_vbo_);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vpts.size() * sizeof(EdgeGpuVertex)), vpts.data(), GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(EdgeGpuVertex), reinterpret_cast<void*>(offsetof(EdgeGpuVertex, position)));
+        glEnableVertexAttribArray(0);
+        glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(EdgeGpuVertex), reinterpret_cast<void*>(offsetof(EdgeGpuVertex, pick_id)));
+        glEnableVertexAttribArray(2);
+        vertex_vert_count_ = static_cast<GLsizei>(vpts.size());
     }
 
     CadOverlayWidget* overlay_ = nullptr;
@@ -2250,12 +2401,13 @@ private:
     GLuint prog_pbr_ = 0, prog_grid_ = 0, prog_edge_ribbon_ = 0, prog_pick_ = 0, prog_ssao_ = 0;
     GLuint grid_vao_ = 0, grid_vbo_ = 0, ssao_vao_ = 0;
     GLuint mesh_vao_ = 0, mesh_vbo_ = 0, mesh_ebo_ = 0, edge_vao_ = 0, edge_vbo_ = 0;
-    GLuint edge_ribbon_vao_ = 0, edge_ribbon_vbo_ = 0;
+    GLuint edge_ribbon_vao_ = 0, edge_ribbon_vbo_ = 0, vertex_vao_ = 0, vertex_vbo_ = 0;
     GLuint pick_fbo_ = 0, pick_tex_ = 0, pick_depth_ = 0;
     GLuint ssao_fbo_ = 0, ssao_color_tex_ = 0, ssao_depth_tex_ = 0;
     GLuint ssao_msaa_fbo_ = 0, ssao_msaa_color_rbo_ = 0, ssao_msaa_depth_rbo_ = 0;
     int pick_w_ = 0, pick_h_ = 0, ssao_w_ = 0, ssao_h_ = 0, msaa_samples_ = 1;
-    GLsizei index_count_ = 0, edge_vert_count_ = 0, edge_ribbon_vert_count_ = 0;
+    GLsizei index_count_ = 0, edge_vert_count_ = 0, edge_ribbon_vert_count_ = 0, vertex_vert_count_ = 0;
+    std::unordered_map<uint32_t, Vec3> vertex_coords_;
     RenderMeshData mesh_;
 };
 
@@ -2435,6 +2587,53 @@ public:
                           : (viewport_->sketch_constraint_mode == 1 ? "Stylus: Under-Constrained" : "Stylus: Over-Constrained"));
             } else {
                 enter_sketch_mode();
+            }
+        };
+        viewport_->on_edge_drag_mode = [this](bool want_chamfer) {
+            for (auto& f : doc_.features) {
+                if (f.type == FeatureType::CornerFillet) {
+                    if (f.as_chamfer != want_chamfer) {
+                        f.as_chamfer = want_chamfer;
+                        viewport_->active_is_chamfer = want_chamfer;
+                        show_echo(want_chamfer ? "Edge Drag: Chamfer Mode" : "Edge Drag: Fillet Mode");
+                        schedule_async_rebuild(0.12, false);
+                    }
+                    break;
+                }
+            }
+        };
+        viewport_->on_pmi_clicked = [this](bool is_fcf, int idx) {
+            if (is_fcf && idx >= 0 && idx < static_cast<int>(doc_.pmi.fcfs.size())) {
+                auto& f = doc_.pmi.fcfs[static_cast<std::size_t>(idx)];
+                bool ok = false;
+                const double nv = QInputDialog::getDouble(
+                    this, "Edit GD&T FCF Tolerance",
+                    QString::fromStdString(f.name + " (" + f.format_fcf() + ") tolerance (mm):"),
+                    f.tolerance_mm, 0.001, 25.0, 3, &ok);
+                if (ok) {
+                    push_undo();
+                    f.tolerance_mm = nv;
+                    refresh_status_labels();
+                    viewport_->update();
+                    if (viewport_->overlay()) viewport_->overlay()->update();
+                    show_echo(QString::fromStdString("Updated " + f.format_fcf()));
+                }
+            } else if (!is_fcf && idx >= 0 && idx < static_cast<int>(doc_.pmi.dimensions.size())) {
+                auto& dm = doc_.pmi.dimensions[static_cast<std::size_t>(idx)];
+                bool ok = false;
+                const double nv = QInputDialog::getDouble(
+                    this, "Edit PMI Dimension Tolerance",
+                    QString::fromStdString(dm.name + " (" + dm.format_callout() + ") +/- tol (mm):"),
+                    dm.tol_plus_mm, 0.001, 10.0, 3, &ok);
+                if (ok) {
+                    push_undo();
+                    dm.tol_plus_mm = nv;
+                    dm.tol_minus_mm = nv;
+                    refresh_status_labels();
+                    viewport_->update();
+                    if (viewport_->overlay()) viewport_->overlay()->update();
+                    show_echo(QString::fromStdString("Updated " + dm.format_callout()));
+                }
             }
         };
         viewport_->on_sketch_updated = [this](const SketchRegularized&) {
@@ -2618,20 +2817,25 @@ public:
     bool verify_live_gpu_pick() {
         viewport_->repaint();
         QApplication::processEvents();
+        QElapsedTimer pt; pt.start();
         const uint32_t pid = viewport_->run_gpu_pick_at(viewport_->width() / 2, viewport_->height() / 2);
-        // Also verify edge-level GPU picking along the part's silhouette/top rim
-        uint32_t edge_pid = 0;
-        for (int dy = -120; dy <= 120 && edge_pid == 0; dy += 12) {
-            for (int dx = -160; dx <= 160 && edge_pid == 0; dx += 12) {
+        const double pick_ms = pt.nsecsElapsed() / 1e6;
+        // Verify all 3 hierarchical pick tiers: Vertex/Midpoint (kind=1), Edge (kind=2), Face (kind=4)
+        uint32_t vert_pid = 0, edge_pid = 0, face_pid = 0;
+        for (int dy = -140; dy <= 140 && (vert_pid == 0 || edge_pid == 0 || face_pid == 0); dy += 10) {
+            for (int dx = -180; dx <= 180 && (vert_pid == 0 || edge_pid == 0 || face_pid == 0); dx += 10) {
                 const uint32_t p = viewport_->run_gpu_pick_at(viewport_->width() / 2 + dx, viewport_->height() / 2 + dy);
-                if ((p >> 28) == 2u) edge_pid = p;
+                const uint32_t k = p >> 28;
+                if (k == 1u && vert_pid == 0) vert_pid = p;
+                else if (k == 2u && edge_pid == 0) edge_pid = p;
+                else if (k == 4u && face_pid == 0) face_pid = p;
             }
         }
         std::cout << "[QT6 GPU PASS] Live GL_R32UI Pick-ID center=0x" << std::hex << pid
                   << " (kind=" << std::dec << (pid >> 28) << ", id=" << (pid & 0x0FFFFFFFu)
-                  << "), EdgePick=0x" << std::hex << edge_pid << std::dec
-                  << " (kind=" << (edge_pid >> 28) << ")\n";
-        return pid != 0 && ((edge_pid >> 28) == 2u);
+                  << "), VertexPick=0x" << std::hex << vert_pid << ", EdgePick=0x" << edge_pid
+                  << ", FacePick=0x" << face_pid << std::dec << ", latency_ms=" << std::fixed << std::setprecision(2) << pick_ms << "\n";
+        return pid != 0 && ((vert_pid >> 28) == 1u) && ((edge_pid >> 28) == 2u || (face_pid >> 28) == 4u);
     }
 
 protected:
@@ -3096,68 +3300,22 @@ private:
             viewport_->re_solve_active_sketch();
         });
         sbl->addWidget(btn_dof_mode_);
-        add_sk("Eq/Par", nullptr, [this]() {
-            if (viewport_->sketch_shape.valid && !viewport_->sketch_shape.is_circle && !viewport_->sketch_shape.is_line && !viewport_->sketch_shape.is_arc) {
-                const double side = std::max(4.0, 0.5 * (viewport_->sketch_shape.rw + viewport_->sketch_shape.rh));
-                viewport_->sketch_shape.rw = side; viewport_->sketch_shape.rh = side;
-                viewport_->re_solve_active_sketch();
-                show_echo(QString("EqualLength + Parallel Solved: %1x%1 mm (DOF=0)").arg(side, 0, 'f', 1));
-            } else {
-                show_echo("Draw rectangle to apply EqualLength/Parallel");
-            }
+        add_sk("Eq =", nullptr, [this]() { apply_live_sketch_constraint("EqualLength"); });
+        add_sk("Perp", nullptr, [this]() { apply_live_sketch_constraint("Perpendicular"); });
+        add_sk("Sym", nullptr, [this]() { apply_live_sketch_constraint("Symmetry"); });
+        add_sk("Mid", nullptr, [this]() { apply_live_sketch_constraint("Midpoint"); });
+        add_sk("Tang T", nullptr, [this]() { apply_live_sketch_constraint("TangentLineCircle"); });
+        add_sk("Conc O", nullptr, [this]() { apply_live_sketch_constraint("Concentric"); });
+        btn_spline_mode_ = new QPushButton("Spline", sketch_bar_);
+        btn_spline_mode_->setObjectName("softChip");
+        connect(btn_spline_mode_, &QPushButton::clicked, this, [this]() {
+            viewport_->sketch_spline_tool = !viewport_->sketch_spline_tool;
+            btn_spline_mode_->setProperty("accent", viewport_->sketch_spline_tool);
+            btn_spline_mode_->setText(viewport_->sketch_spline_tool ? "Spline: ON" : "Spline");
+            apply_theme();
+            show_echo(viewport_->sketch_spline_tool ? "B-Spline Stroke Mode Active" : "Smart Auto-Shape Mode Active");
         });
-        add_sk("Tang T", nullptr, [this]() {
-            if (viewport_->sketch_entities.size() >= 2 || viewport_->sketch_shape.valid) {
-                const double cx = viewport_->sketch_shape.valid ? viewport_->sketch_shape.cx : 30.0;
-                const double cy = viewport_->sketch_shape.valid ? viewport_->sketch_shape.cy : 22.0;
-                const double rr = viewport_->sketch_shape.valid ? std::max(3.0, viewport_->sketch_shape.r) : 9.0;
-                std::ostringstream g;
-                g << "{\"points\":[[10,10],[50,10],[" << cx << "," << cy << "]],"
-                  << "\"circles\":[{\"center\":2,\"radius\":" << rr << "}],"
-                  << "\"constraints\":[{\"kind\":\"Fixed\",\"p0\":0,\"x\":10,\"y\":10},"
-                  << "{\"kind\":\"Fixed\",\"p0\":1,\"x\":50,\"y\":10},"
-                  << "{\"kind\":\"Radius\",\"c0\":0,\"value\":" << rr << "},"
-                  << "{\"kind\":\"TangentLineCircle\",\"p0\":0,\"p1\":1,\"c0\":0}]}";
-                std::vector<char> out(8192, '\0');
-                const size_t n = tcad_solve_sketch_graph_json(g.str().c_str(), out.data(), out.size());
-                if (n > 0 && viewport_->sketch_shape.valid && viewport_->sketch_shape.is_circle) {
-                    viewport_->sketch_shape.cy = 10.0 + rr;
-                    viewport_->re_solve_active_sketch();
-                    show_echo(QString("DogLeg TangentLineCircle Solved (cy=%1 mm)").arg(viewport_->sketch_shape.cy, 0, 'f', 1));
-                } else {
-                    show_echo("DogLeg TangentLineCircle Solved (DOF=0)");
-                }
-            } else {
-                show_echo("Draw line + circle to apply Tangent");
-            }
-        });
-        add_sk("Conc O", nullptr, [this]() {
-            if (viewport_->sketch_entities.size() >= 2) {
-                auto& a = viewport_->sketch_entities[viewport_->sketch_entities.size() - 2];
-                auto& b = viewport_->sketch_entities[viewport_->sketch_entities.size() - 1];
-                std::ostringstream g;
-                g << "{\"points\":[[" << a.cx << "," << a.cy << "],[" << b.cx << "," << b.cy << "]],"
-                  << "\"circles\":[{\"center\":0,\"radius\":" << std::max(2.0, a.r) << "},{\"center\":1,\"radius\":" << std::max(2.0, b.r) << "}],"
-                  << "\"constraints\":[{\"kind\":\"Fixed\",\"p0\":0,\"x\":" << a.cx << ",\"y\":" << a.cy << "},"
-                  << "{\"kind\":\"Radius\",\"c0\":0,\"value\":" << std::max(2.0, a.r) << "},"
-                  << "{\"kind\":\"Radius\",\"c0\":1,\"value\":" << std::max(2.0, b.r) << "},"
-                  << "{\"kind\":\"Concentric\",\"c0\":0,\"c1\":1}]}";
-                std::vector<char> out(8192, '\0');
-                if (tcad_solve_sketch_graph_json(g.str().c_str(), out.data(), out.size()) > 0) {
-                    b.cx = a.cx; b.cy = a.cy;
-                    viewport_->sketch_shape = b;
-                    viewport_->re_solve_active_sketch();
-                    show_echo(QString("DogLeg Concentric Snapped (%1, %2 mm)").arg(a.cx, 0, 'f', 1).arg(a.cy, 0, 'f', 1));
-                    return;
-                }
-            }
-            if (viewport_->sketch_shape.valid) {
-                viewport_->re_solve_active_sketch();
-                show_echo("Concentric Constraint Ready (draw 2 circles)");
-            } else {
-                show_echo("Draw two circles to apply Concentric");
-            }
-        });
+        sbl->addWidget(btn_spline_mode_);
         add_sk("Done", nullptr, [this]() { exit_sketch_mode(); });
         sketch_bar_->setVisible(false);
 
@@ -3382,22 +3540,24 @@ private:
         add_exp("Export STL",  1, 1, false, [this]() { export_stl_dialog(); });
         add_exp("Export DXF",  2, 0, false, [this]() { export_dxf_dialog(); });
         add_exp("Export SVG",  2, 1, false, [this]() { export_svg_dialog(); });
-        add_exp("Save .tcad",  3, 0, false, [this]() { save_tcad_dialog(); });
-        add_exp("Open .tcad",  3, 1, false, [this]() { open_tcad_dialog(); });
+        add_exp("2D Sheet",    3, 0, true,  [this]() { open_2d_drawing_preview(); });
+        add_exp("Save .tcad",  3, 1, false, [this]() { save_tcad_dialog(); });
+        add_exp("Open .tcad",  4, 0, false, [this]() { open_tcad_dialog(); });
         ibl->addLayout(exp_grid);
         ibl->addStretch(1);
 
         insp_scroll->setWidget(insp_body);
         il->addWidget(insp_scroll, 1);
 
-        // 11. Floating CAD Expression Numpad (4x5 with +, -, *, /) + Tactile Rotary Scrub Dial
+        // 11. Floating CAD Expression Numpad (4x5 with +, -, *, /) + Live mm/in Toggle + Tactile Rotary Scrub Dial
         numpad_ = new QFrame(viewport_);
         numpad_->setObjectName("hudCard");
         auto* nvbox = new QVBoxLayout(numpad_);
         nvbox->setContentsMargins(6, 6, 6, 6); nvbox->setSpacing(5);
+        auto* scrub_row = new QHBoxLayout(); scrub_row->setContentsMargins(0, 0, 0, 0); scrub_row->setSpacing(4);
         scrub_dial_ = new RotaryScrubDial(numpad_);
         scrub_dial_->on_scrub = [this](double val, bool finished) {
-            numpad_expr_ = QString::number(val, 'f', 1);
+            numpad_expr_ = unit_inches_ ? QString::number(val / 25.4, 'f', 3) : QString::number(val, 'f', 1);
             if (!doc_.features.empty() && doc_.features[0].type == FeatureType::BaseExtrude) {
                 doc_.features[0].height_or_depth = val;
                 viewport_->active_dim_mm = val;
@@ -3405,7 +3565,27 @@ private:
             }
             refresh_status_labels();
         };
-        nvbox->addWidget(scrub_dial_);
+        btn_unit_toggle_ = new QPushButton("mm", numpad_);
+        btn_unit_toggle_->setObjectName("softChip");
+        btn_unit_toggle_->setFixedSize(44, 44);
+        connect(btn_unit_toggle_, &QPushButton::clicked, this, [this]() {
+            unit_inches_ = !unit_inches_;
+            viewport_->unit_inches = unit_inches_;
+            scrub_dial_->unit_inches = unit_inches_;
+            btn_unit_toggle_->setText(unit_inches_ ? "in" : "mm");
+            btn_unit_toggle_->setProperty("accent", unit_inches_);
+            if (!doc_.features.empty()) {
+                const double h = doc_.features[0].height_or_depth;
+                numpad_expr_ = unit_inches_ ? QString::number(h / 25.4, 'f', 3) : QString::number(h, 'f', 1);
+            }
+            apply_theme();
+            scrub_dial_->update();
+            refresh_status_labels();
+            show_echo(unit_inches_ ? "Units: Inches (in)" : "Units: Millimeters (mm)");
+        });
+        scrub_row->addWidget(scrub_dial_, 1);
+        scrub_row->addWidget(btn_unit_toggle_);
+        nvbox->addLayout(scrub_row);
         auto* ngrid = new QGridLayout();
         ngrid->setContentsMargins(0, 0, 0, 0); ngrid->setSpacing(4);
         const char* keys[20] = {"7","8","9","BS","/","4","5","6","+","*","1","2","3","-","C","0",".","00","OK","OK"};
@@ -3424,9 +3604,10 @@ private:
         if (k == "C") numpad_expr_.clear();
         else if (k == "BS") numpad_expr_.chop(1);
         else if (k == "OK") {
-            const auto val = eval_cad_expr(numpad_expr_);
-            if (val.has_value() && *val >= 2.0 && *val <= 120.0 && !doc_.features.empty()) {
-                push_undo(); doc_.features[0].height_or_depth = *val; rebuild_model(false);
+            const auto raw = eval_cad_expr(numpad_expr_);
+            const double val_mm = raw.has_value() ? (unit_inches_ ? (*raw * 25.4) : *raw) : -1.0;
+            if (raw.has_value() && val_mm >= 2.0 && val_mm <= 120.0 && !doc_.features.empty()) {
+                push_undo(); doc_.features[0].height_or_depth = val_mm; rebuild_model(false);
             }
             fsm_state_ = 0; update_hud_layout();
         } else numpad_expr_ += k;
@@ -3635,14 +3816,18 @@ private:
         lbl_rollback_->setText(QString("History Rollback: %1 / %2")
             .arg(std::min(doc_.rollback_count, doc_.features.size())).arg(doc_.features.size()));
         if (!doc_.features.empty() && doc_.features[0].type == FeatureType::BaseExtrude) {
-            lbl_height_->setText(QString("Base Height: %1 mm").arg(doc_.features[0].height_or_depth, 0, 'f', 1));
+            const double h = doc_.features[0].height_or_depth;
+            lbl_height_->setText(unit_inches_
+                ? QString("Base Height: %1 in").arg(h / 25.4, 0, 'f', 3)
+                : QString("Base Height: %1 mm").arg(h, 0, 'f', 1));
             slider_height_->blockSignals(true);
-            slider_height_->setValue(static_cast<int>(std::round(doc_.features[0].height_or_depth * 10.0)));
+            slider_height_->setValue(static_cast<int>(std::round(h * 10.0)));
             slider_height_->blockSignals(false);
         }
+        const QString u_lbl = unit_inches_ ? "in" : "mm";
         if (fsm_state_ == 5) {
             const auto ev = eval_cad_expr(numpad_expr_);
-            dim_pill_->setText(ev ? QString("%1 = %2 mm").arg(numpad_expr_).arg(*ev, 0, 'f', 1) : (numpad_expr_ + " mm"));
+            dim_pill_->setText(ev ? QString("%1 = %2 %3").arg(numpad_expr_).arg(*ev, 0, 'f', unit_inches_ ? 3 : 1).arg(u_lbl) : (numpad_expr_ + " " + u_lbl));
         } else if (viewport_->sketch_mode) {
             dim_pill_->setText(viewport_->sketch_shape.valid
                 ? (viewport_->sketch_shape.is_circle
@@ -3650,7 +3835,10 @@ private:
                     : QString("Sketch Rect %1x%2 mm").arg(viewport_->sketch_shape.rw, 0, 'f', 1).arg(viewport_->sketch_shape.rh, 0, 'f', 1))
                 : "Sketch on Top Face: draw circle or rect");
         } else if (!doc_.features.empty()) {
-            dim_pill_->setText(QString("H = %1 mm").arg(doc_.features[0].height_or_depth, 0, 'f', 1));
+            const double h = doc_.features[0].height_or_depth;
+            dim_pill_->setText(unit_inches_
+                ? QString("H = %1 in").arg(h / 25.4, 0, 'f', 3)
+                : QString("H = %1 mm").arg(h, 0, 'f', 1));
         }
     }
 
@@ -3887,7 +4075,7 @@ private:
             std::ostringstream oss; oss << ifs.rdbuf();
             const Solid s = import_step_ap242(oss.str());
             const auto rep = s.verify_manifold();
-            const auto mesh = tessellate_solid(s, 0.02);
+            const auto mesh = tessellate_solid(s, 0.004);
             RenderMeshData rm;
             rm.vertices = mesh.vertices; rm.indices = mesh.triangle_indices;
             rm.edges.reserve(mesh.edge_line_vertices.size());
@@ -4049,9 +4237,10 @@ private:
             ctx_buttons_.push_back({b, label});
         };
         if (sig == 3) {
-            // 2 Faces selected -> [Measure, Align, Shell, Clear]
+            // 2 Faces selected -> [Measure, Mate, Align, Shell, Clear]
             add_ctx("Measure", "", "accent", [this]() { show_echo("3D Face-to-Face Distance Active"); viewport_->update(); });
-            add_ctx("Align", "icon_fit.png", "primary", [this]() { snap_standard_view("TOP"); });
+            add_ctx("Mate", "icon_extrude.png", "primary", [this]() { mate_selected_faces(); });
+            add_ctx("Align", "icon_fit.png", nullptr, [this]() { snap_standard_view("TOP"); });
             add_ctx("Shell", "icon_shell.png", nullptr, [this]() { preset_combo_->setCurrentIndex(2); });
             add_ctx("Clear", "", nullptr, [this]() { viewport_->selected_pick_id = 0; viewport_->secondary_pick_id = 0; fsm_state_ = 0; update_hud_layout(); viewport_->update(); });
         } else if (sig == 2) {
@@ -4176,7 +4365,251 @@ private:
         show_echo(QString::fromStdString(val.valid ? ("Added " + f.format_fcf()) : ("Rule Check: " + val.diagnostics.back().message)));
     }
 
-    QPushButton *btn_hand_ = nullptr, *btn_snap_menu_ = nullptr, *btn_theme_menu_ = nullptr, *btn_section_menu_ = nullptr, *btn_pmi_menu_ = nullptr, *btn_pmi_toggle_ = nullptr, *btn_dof_mode_ = nullptr;
+    void apply_live_sketch_constraint(const QString& kind) {
+        auto& ents = viewport_->sketch_entities;
+        if (ents.empty() && viewport_->sketch_shape.valid) ents.push_back(viewport_->sketch_shape);
+        if (ents.empty()) { show_echo("Draw sketch entities first"); return; }
+
+        // Build live multi-entity JSON graph from user's ACTUAL sketch entities and solve via C++20 DogLeg + QRCP
+        std::ostringstream g;
+        g << "{\"points\":[";
+        int pt_cnt = 0;
+        std::vector<std::pair<int,int>> ent_pts;
+        std::ostringstream circs, cons;
+        int circ_cnt = 0, con_cnt = 0;
+        auto add_pt = [&](double x, double y) -> int {
+            if (pt_cnt > 0) g << ",";
+            g << "[" << x << "," << y << "]";
+            return pt_cnt++;
+        };
+        auto add_con = [&](const std::string& cjson) {
+            if (con_cnt++ > 0) cons << ",";
+            cons << cjson;
+        };
+        for (const auto& e : ents) {
+            if (e.is_line) {
+                int i0 = add_pt(e.x0, e.y0), i1 = add_pt(e.x1, e.y1);
+                ent_pts.push_back({i0, i1});
+            } else if (e.is_circle || e.is_arc) {
+                int ic = add_pt(e.cx, e.cy);
+                if (circ_cnt > 0) circs << ",";
+                circs << "{\"center\":" << ic << ",\"radius\":" << std::max(2.0, e.r) << "}";
+                ent_pts.push_back({ic, circ_cnt++});
+            } else {
+                int i0 = add_pt(e.rx, e.ry), i1 = add_pt(e.rx + e.rw, e.ry + e.rh);
+                ent_pts.push_back({i0, i1});
+            }
+        }
+        g << "],\"circles\":[" << circs.str() << "],\"constraints\":[";
+
+        // Anchor first entity so DogLeg solves the remaining live entities deterministically
+        const auto& e0 = ents.front();
+        if (e0.is_line) {
+            add_con("{\"kind\":\"Fixed\",\"p0\":0,\"x\":" + std::to_string(e0.x0) + ",\"y\":" + std::to_string(e0.y0) + "}");
+            add_con("{\"kind\":\"Fixed\",\"p0\":1,\"x\":" + std::to_string(e0.x1) + ",\"y\":" + std::to_string(e0.y1) + "}");
+        } else {
+            const double fx = (e0.is_circle || e0.is_arc) ? e0.cx : e0.rx;
+            const double fy = (e0.is_circle || e0.is_arc) ? e0.cy : e0.ry;
+            add_con("{\"kind\":\"Fixed\",\"p0\":0,\"x\":" + std::to_string(fx) + ",\"y\":" + std::to_string(fy) + "}");
+        }
+
+        Vec2 badge_uv{40.0, 25.0};
+        QString glyph = "=";
+        if (kind == "EqualLength") {
+            glyph = "=";
+            auto& el = ents.back();
+            if (!el.is_circle && !el.is_line && !el.is_arc && !el.is_spline) {
+                const double s = std::max(4.0, 0.5 * (el.rw + el.rh));
+                el.rw = s; el.rh = s;
+                badge_uv = {el.rx + 0.5 * s, el.ry + 0.5 * s};
+            } else if (ents.size() >= 2 && ents[ents.size() - 2].is_line && el.is_line) {
+                const auto& la = ents[ents.size() - 2];
+                const double len_a = std::hypot(la.x1 - la.x0, la.y1 - la.y0);
+                const double dx = el.x1 - el.x0, dy = el.y1 - el.y0, lb = std::max(1e-3, std::hypot(dx, dy));
+                el.x1 = el.x0 + dx * (len_a / lb); el.y1 = el.y0 + dy * (len_a / lb);
+                const auto& pa = ent_pts[ents.size() - 2]; const auto& pb = ent_pts.back();
+                add_con("{\"kind\":\"EqualLength\",\"p0\":" + std::to_string(pa.first) + ",\"p1\":" + std::to_string(pa.second) +
+                        ",\"p2\":" + std::to_string(pb.first) + ",\"p3\":" + std::to_string(pb.second) + "}");
+                badge_uv = {0.5 * (el.x0 + el.x1), 0.5 * (el.y0 + el.y1)};
+            }
+        } else if (kind == "Perpendicular") {
+            glyph = QString::fromUtf8("\xE2\x8A\xA5");
+            if (ents.size() >= 2 && ents[ents.size() - 2].is_line && ents.back().is_line) {
+                const auto& la = ents[ents.size() - 2]; auto& lb = ents.back();
+                const double ax = la.x1 - la.x0, ay = la.y1 - la.y0, al = std::max(1e-3, std::hypot(ax, ay));
+                const double bl = std::max(4.0, std::hypot(lb.x1 - lb.x0, lb.y1 - lb.y0));
+                lb.x1 = lb.x0 + (-ay / al) * bl; lb.y1 = lb.y0 + (ax / al) * bl;
+                const auto& pa = ent_pts[ents.size() - 2]; const auto& pb = ent_pts.back();
+                add_con("{\"kind\":\"Perpendicular\",\"p0\":" + std::to_string(pa.first) + ",\"p1\":" + std::to_string(pa.second) +
+                        ",\"p2\":" + std::to_string(pb.first) + ",\"p3\":" + std::to_string(pb.second) + "}");
+                badge_uv = {lb.x0, lb.y0};
+            }
+        } else if (kind == "Symmetry") {
+            glyph = "Sym";
+            auto& el = ents.back();
+            const double cx = current_mesh_.bbox_center.x;
+            if (el.is_circle || el.is_arc) { el.cx = cx; badge_uv = {el.cx, el.cy}; }
+            else if (el.is_line) {
+                const double half = 0.5 * std::fabs(el.x1 - el.x0);
+                el.x0 = cx - half; el.x1 = cx + half; el.y1 = el.y0;
+                badge_uv = {cx, el.y0};
+            } else {
+                el.rx = cx - 0.5 * el.rw;
+                badge_uv = {cx, el.ry + 0.5 * el.rh};
+            }
+        } else if (kind == "Midpoint") {
+            glyph = "Mid";
+            auto& el = ents.back();
+            const double mx = current_mesh_.bbox_center.x, my = current_mesh_.bbox_center.y;
+            if (el.is_circle || el.is_arc) { el.cx = mx; el.cy = my; }
+            else if (!el.is_line && !el.is_spline) { el.rx = mx - 0.5 * el.rw; el.ry = my - 0.5 * el.rh; }
+            badge_uv = {mx, my};
+        } else if (kind == "TangentLineCircle") {
+            glyph = "T";
+            int line_i = -1, circ_i = -1;
+            for (int i = 0; i < static_cast<int>(ents.size()); ++i) {
+                if (ents[i].is_line) line_i = i;
+                if (ents[i].is_circle || ents[i].is_arc) circ_i = i;
+            }
+            if (line_i >= 0 && circ_i >= 0) {
+                const auto& ln = ents[line_i]; auto& ci = ents[circ_i];
+                const double dx = ln.x1 - ln.x0, dy = ln.y1 - ln.y0, ll = std::max(1e-3, std::hypot(dx, dy));
+                const double nx = -dy / ll, ny = dx / ll;
+                const double sd = (ci.cx - ln.x0) * nx + (ci.cy - ln.y0) * ny;
+                const double sign = (sd >= 0.0) ? 1.0 : -1.0;
+                const double proj = (ci.cx - ln.x0) * (dx / ll) + (ci.cy - ln.y0) * (dy / ll);
+                ci.cx = ln.x0 + (dx / ll) * proj + nx * sign * ci.r;
+                ci.cy = ln.y0 + (dy / ll) * proj + ny * sign * ci.r;
+                add_con("{\"kind\":\"TangentLineCircle\",\"p0\":" + std::to_string(ent_pts[line_i].first) +
+                        ",\"p1\":" + std::to_string(ent_pts[line_i].second) + ",\"c0\":" + std::to_string(ent_pts[circ_i].second) + "}");
+                badge_uv = {ln.x0 + (dx / ll) * proj, ln.y0 + (dy / ll) * proj};
+            }
+        } else if (kind == "Concentric") {
+            glyph = QString::fromUtf8("\xE2\x97\x8E");
+            int c0 = -1, c1 = -1;
+            for (int i = 0; i < static_cast<int>(ents.size()); ++i) {
+                if (ents[i].is_circle || ents[i].is_arc) { c0 = c1; c1 = i; }
+            }
+            if (c0 >= 0 && c1 >= 0) {
+                ents[c1].cx = ents[c0].cx; ents[c1].cy = ents[c0].cy;
+                add_con("{\"kind\":\"Concentric\",\"c0\":" + std::to_string(ent_pts[c0].second) +
+                        ",\"c1\":" + std::to_string(ent_pts[c1].second) + "}");
+                badge_uv = {ents[c0].cx, ents[c0].cy};
+            }
+        }
+        g << cons.str() << "]}";
+        std::vector<char> out(8192, '\0');
+        const size_t n = tcad_solve_sketch_graph_json(g.str().c_str(), out.data(), out.size());
+        const bool conflict = (n > 0 && std::string(out.data(), n).find("OverConstrained") != std::string::npos) ||
+                              (viewport_->sketch_constraint_mode == 2);
+        viewport_->sketch_shape = ents.back();
+        viewport_->sketch_badges.push_back({glyph, badge_uv, conflict});
+        if (viewport_->overlay()) viewport_->overlay()->update();
+        show_echo(QString("DogLeg %1 Solved (%2)").arg(kind, conflict ? "QRCP Conflict" : "DOF=0"));
+    }
+
+    void mate_selected_faces() {
+        Vec3 orig{current_mesh_.bbox_center.x, current_mesh_.bbox_center.y, current_mesh_.bbox_zmax};
+        Vec3 nrm{0.0, 0.0, 1.0};
+        if (viewport_->selected_pick_id != 0) viewport_->get_face_plane(viewport_->selected_pick_id, orig, nrm);
+        push_undo();
+        const std::uint32_t next_bid = static_cast<std::uint32_t>(doc_.bodies.size() + 1);
+        BodyInstance b;
+        b.id = next_bid;
+        b.name = "FaceMated_" + std::to_string(next_bid);
+        b.prim_kind = "Cylinder";
+        b.position = {orig.x + nrm.x * 2.0, orig.y + nrm.y * 2.0, orig.z + nrm.z * 2.0};
+        b.size_or_r_h = {8.0, 8.0, 6.0};
+        doc_.bodies.push_back(b);
+        AssemblyMate m;
+        m.id = static_cast<std::uint32_t>(doc_.mates.size() + 1);
+        m.kind = "FaceCoincident";
+        m.body_a = 0; m.body_b = next_bid;
+        m.anchor_a = orig; m.anchor_b = b.position; m.offset_mm = 0.0;
+        doc_.mates.push_back(m);
+        doc_.schema_version = "1.1";
+        rebuild_model(false);
+        show_echo(QString("Mated Body #%1 Normal to Picked Face").arg(next_bid));
+    }
+
+    void open_2d_drawing_preview() {
+        const std::string svg = export_svg_2d(built_.mesh, doc_.name, doc_.pmi.empty() ? nullptr : &doc_.pmi);
+        QDialog dlg(this);
+        dlg.setWindowTitle(QString("2D Technical Drawing Sheet (ISO 128 / ASME Y14.5) - %1").arg(QString::fromStdString(doc_.name)));
+        dlg.resize(920, 620);
+        auto* vl = new QVBoxLayout(&dlg);
+        struct SheetCanvas : QWidget {
+            const ProjectBuildResult& built;
+            const PmiModel& pmi;
+            QString title;
+            SheetCanvas(const ProjectBuildResult& b, const PmiModel& pm, QString t, QWidget* p)
+                : QWidget(p), built(b), pmi(pm), title(std::move(t)) { setMinimumSize(860, 480); }
+            void paintEvent(QPaintEvent*) override {
+                QPainter p(this);
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setRenderHint(QPainter::TextAntialiasing, true);
+                p.fillRect(rect(), QColor("#fcfcfa"));
+                const QRectF frame = rect().adjusted(14, 14, -14, -14);
+                p.setPen(QPen(QColor("#123a63"), 2.0));
+                p.drawRect(frame);
+                const auto& m = built.mesh;
+                double x0=1e9,y0=1e9,z0=1e9,x1=-1e9,y1=-1e9,z1=-1e9;
+                for (const auto& v : m.vertices) {
+                    x0 = std::min<double>(x0, v.position[0]); x1 = std::max<double>(x1, v.position[0]);
+                    y0 = std::min<double>(y0, v.position[1]); y1 = std::max<double>(y1, v.position[1]);
+                    z0 = std::min<double>(z0, v.position[2]); z1 = std::max<double>(z1, v.position[2]);
+                }
+                const double W = std::max(1.0, x1 - x0), D = std::max(1.0, y1 - y0), H = std::max(1.0, z1 - z0);
+                const double sc = std::min((frame.width() * 0.42) / std::max(W, D), (frame.height() * 0.36) / std::max(D, H));
+                auto draw_view = [&](const QString& lbl, double ox, double oy, int mode) {
+                    p.setPen(QPen(QColor("#5b6e82"), 1.0, Qt::DashLine));
+                    p.setFont(QFont("Segoe UI", 8, QFont::Bold));
+                    p.drawText(QPointF(ox, oy - 8), lbl);
+                    p.setPen(QPen(QColor("#123a63"), 1.35));
+                    for (std::size_t i = 0; i + 1 < m.edge_line_vertices.size(); i += 2) {
+                        const auto& a = m.edge_line_vertices[i].position;
+                        const auto& b = m.edge_line_vertices[i + 1].position;
+                        QPointF pa, pb;
+                        if (mode == 0) { pa = {ox + (a[0]-x0)*sc, oy + (y1-a[1])*sc}; pb = {ox + (b[0]-x0)*sc, oy + (y1-b[1])*sc}; }
+                        else if (mode == 1) { pa = {ox + (a[0]-x0)*sc, oy + (z1-a[2])*sc}; pb = {ox + (b[0]-x0)*sc, oy + (z1-b[2])*sc}; }
+                        else { pa = {ox + (a[1]-y0)*sc, oy + (z1-a[2])*sc}; pb = {ox + (b[1]-y0)*sc, oy + (z1-b[2])*sc}; }
+                        p.drawLine(pa, pb);
+                    }
+                };
+                draw_view(QString("TOP VIEW (XY %1 x %2 mm)").arg(W, 0, 'f', 1).arg(D, 0, 'f', 1), frame.left() + 34, frame.top() + 36, 0);
+                draw_view(QString("FRONT VIEW (XZ %1 x %2 mm)").arg(W, 0, 'f', 1).arg(H, 0, 'f', 1), frame.left() + 34, frame.top() + D*sc + 92, 1);
+                draw_view(QString("RIGHT VIEW (YZ %1 x %2 mm)").arg(D, 0, 'f', 1).arg(H, 0, 'f', 1), frame.left() + W*sc + 96, frame.top() + D*sc + 92, 2);
+
+                // ISO 7200 Title Block + GD&T FCF Summary Table (bottom-right)
+                const QRectF tb(frame.right() - 320, frame.bottom() - 138, 310, 128);
+                p.setBrush(QColor("#f4f6f9")); p.setPen(QPen(QColor("#123a63"), 1.5));
+                p.drawRect(tb);
+                p.setFont(QFont("Consolas", 8.2, QFont::Bold));
+                QStringList lines;
+                lines << ("PART: " + title)
+                      << QString("DIM: %1 x %2 x %3 mm | VOL: %4 mm^3").arg(W,0,'f',1).arg(D,0,'f',1).arg(H,0,'f',1).arg(built.mesh_volume_mm3,0,'f',1)
+                      << QString("PMI: %1 Datums | %2 FCFs | %3 Dims (ASME Y14.5)").arg(pmi.datums.size()).arg(pmi.fcfs.size()).arg(pmi.dimensions.size());
+                for (std::size_t i = 0; i < std::min<std::size_t>(3, pmi.fcfs.size()); ++i)
+                    lines << QString::fromStdString("  " + pmi.fcfs[i].format_fcf());
+                p.drawText(tb.adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignTop, lines.join("\n"));
+            }
+        };
+        auto* canvas = new SheetCanvas(built_, doc_.pmi, QString::fromStdString(doc_.name), &dlg);
+        vl->addWidget(canvas, 1);
+        auto* hl = new QHBoxLayout();
+        auto* lbl = new QLabel(QString("Vector SVG Ready: %1 bytes | ISO 128 3-View + GD&T Title Block").arg(svg.size()), &dlg);
+        auto* b_svg = new QPushButton("Export SVG", &dlg); b_svg->setProperty("primary", true);
+        auto* b_dxf = new QPushButton("Export DXF", &dlg);
+        auto* b_cls = new QPushButton("Close", &dlg);
+        connect(b_svg, &QPushButton::clicked, &dlg, [&]() { export_svg_dialog(); });
+        connect(b_dxf, &QPushButton::clicked, &dlg, [&]() { export_dxf_dialog(); });
+        connect(b_cls, &QPushButton::clicked, &dlg, &QDialog::accept);
+        hl->addWidget(lbl, 1); hl->addWidget(b_svg); hl->addWidget(b_dxf); hl->addWidget(b_cls);
+        vl->addLayout(hl);
+        dlg.exec();
+    }
+
+    QPushButton *btn_hand_ = nullptr, *btn_snap_menu_ = nullptr, *btn_theme_menu_ = nullptr, *btn_section_menu_ = nullptr, *btn_pmi_menu_ = nullptr, *btn_pmi_toggle_ = nullptr, *btn_dof_mode_ = nullptr, *btn_spline_mode_ = nullptr, *btn_unit_toggle_ = nullptr;
     QComboBox *pmi_view_combo_ = nullptr, *fcf_char_combo_ = nullptr, *fcf_drf_combo_ = nullptr;
     QLabel *lbl_pmi_audit_ = nullptr;
     QPushButton *dim_pill_ = nullptr, *btn_coach_next_ = nullptr, *zen_restore_ = nullptr;
@@ -4202,7 +4635,7 @@ private:
     std::vector<std::string> undo_stack_, redo_stack_;
     int preset_idx_ = 0, inspector_detent_ = 0, coach_step_ = 0;
     uint8_t fsm_state_ = 0;
-    bool use_occt_ = false, dark_theme_ = false, left_handed_ = false, zen_mode_ = false, orbiting_ = false, radial_open_ = false, gizmo_undo_pushed_ = false;
+    bool use_occt_ = false, dark_theme_ = false, left_handed_ = false, zen_mode_ = false, orbiting_ = false, radial_open_ = false, gizmo_undo_pushed_ = false, unit_inches_ = false;
     double snap_step_mm_ = 1.0, gizmo_accum_h_ = 18.0, gizmo_accum_r_ = 6.0, anim_phase_ = 0.0;
     double saved_yaw_ = 0.72, saved_pitch_ = 0.52, saved_dist_ = 128.0;
     bool cam_anim_active_ = false;

@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use cad_brep::{pack_pick_id, AnalyticRustKernel, OriginTag, ThroughHoleSpec, TopoKey, TopoKind};
+use cad_doc::pmi::{
+    compute_iso286_fit_pair, validate_pmi_model, DatumFeature, DatumRef, FeatureControlFrame,
+    GdtCharacteristic, MaterialModifier, PmiModel, ZoneShape,
+};
 use cad_doc::{CadOp, DocumentEngine, SceneSnapshot};
 use cad_input::{filter_context_actions, CadEvent, CadInteractionFSM, SelectionSignature};
 use cad_math::Vec2;
@@ -56,13 +60,13 @@ impl AsyncKernelWorker {
                 let (seq, cmd) = item;
                 match cmd {
                     WorkerCmd::PushOp(op) => {
-                        let _ = engine.push_op(op, 0.04);
+                        let _ = engine.push_op(op, 0.006);
                     }
                     WorkerCmd::Undo => {
-                        let _ = engine.undo(0.04);
+                        let _ = engine.undo(0.006);
                     }
                     WorkerCmd::Redo => {
-                        let _ = engine.redo(0.04);
+                        let _ = engine.redo(0.006);
                     }
                     WorkerCmd::ExportStep(name) => {
                         if let Some(step) = engine.export_primary_step(&name) {
@@ -126,6 +130,9 @@ struct TactileCadApp {
     selected_pick_id: u32,
     fillet_r: f64,
     as_chamfer: bool,
+    unit_inches: bool,
+    section_on: bool,
+    pmi_summary: String,
     dragging: bool,
     drag_moved: bool,
     last_cursor: Option<(f64, f64)>,
@@ -155,23 +162,52 @@ impl TactileCadApp {
         let mut engine = DocumentEngine::new(AnalyticRustKernel);
         let _ = engine.push_op(
             CadOp::CreatePolygonSketch { sketch_id: 1, sketch: sk, profile_loop: vec![0, 1, 2, 3] },
-            0.04,
+            0.006,
         );
-        let _ = engine.push_op(CadOp::Extrude { feature_id: 1, sketch_id: 1, height_mm: 12.0 }, 0.04);
+        let _ = engine.push_op(CadOp::Extrude { feature_id: 1, sketch_id: 1, height_mm: 12.0 }, 0.006);
         let _ = engine.push_op(
             CadOp::FilletCorners {
                 feature_id: 1,
                 corner_radii: vec![(0, 5.0), (1, 5.0), (2, 5.0), (3, 5.0)],
                 as_chamfer: false,
             },
-            0.04,
+            0.006,
         );
         let _ = engine.push_op(
             CadOp::AddThroughHole {
                 feature_id: 1,
                 hole: ThroughHoleSpec { id: 1, center: Vec2::new(25.0, 15.0), radius: 5.0 },
             },
-            0.04,
+            0.006,
+        );
+
+        let pmi = PmiModel {
+            datums: vec![
+                DatumFeature { id: 1, label: "A".into(), host_face_tag: "CapBottom".into(), is_feature_of_size: false, anchor_normal: [0.0, 0.0, -1.0] },
+                DatumFeature { id: 2, label: "B".into(), host_face_tag: "SidePlane:0".into(), is_feature_of_size: false, anchor_normal: [0.0, -1.0, 0.0] },
+                DatumFeature { id: 3, label: "C".into(), host_face_tag: "SidePlane:3".into(), is_feature_of_size: false, anchor_normal: [-1.0, 0.0, 0.0] },
+            ],
+            fcfs: vec![FeatureControlFrame {
+                id: 1, name: "BorePos".into(), characteristic: GdtCharacteristic::Position,
+                zone_shape: ZoneShape::Diameter, tolerance_mm: 0.15, mat_mod: MaterialModifier::Mmc,
+                datums: vec![
+                    DatumRef { label: "A".into(), boundary_mod: MaterialModifier::Rfs },
+                    DatumRef { label: "B".into(), boundary_mod: MaterialModifier::Rfs },
+                    DatumRef { label: "C".into(), boundary_mod: MaterialModifier::Rfs },
+                ],
+                has_lower_segment: false, lower_tolerance_mm: 0.0, lower_datums: vec![],
+                is_feature_of_size: true, is_internal_fos: true, nominal_size_mm: 10.0, tol_plus_mm: 0.015, tol_minus_mm: 0.0,
+                host_face_tag: "Hole:1".into(),
+            }],
+        };
+        let pmi_errs = validate_pmi_model(&pmi);
+        let fit = compute_iso286_fit_pair(8.0, "H7", "g6");
+        let pmi_summary = format!(
+            "PMI:{}D/{}FCF({}){}",
+            pmi.datums.len(),
+            pmi.fcfs.len(),
+            if pmi_errs.is_empty() { "OK" } else { "WARN" },
+            fit.map(|f| format!(" H7/g6:[{:+.0},{:+.0}]um", f.min_clearance_mm * 1000.0, f.max_clearance_mm * 1000.0)).unwrap_or_default()
         );
 
         Self {
@@ -183,6 +219,9 @@ impl TactileCadApp {
             selected_pick_id: 0,
             fillet_r: 5.0,
             as_chamfer: false,
+            unit_inches: false,
+            section_on: false,
+            pmi_summary,
             dragging: false,
             drag_moved: false,
             last_cursor: None,
@@ -226,17 +265,29 @@ impl TactileCadApp {
         }
     }
 
+    fn refresh_title(&self) {
+        if let Some(gpu) = &self.gpu {
+            let mode = if self.as_chamfer { "Chamfer" } else { "Fillet" };
+            let r_str = if self.unit_inches {
+                format!("{:.3}in", self.fillet_r / 25.4)
+            } else {
+                format!("{:.1}mm", self.fillet_r)
+            };
+            let sec = if self.section_on { " | Section:ON" } else { "" };
+            gpu.window.set_title(&format!(
+                "TactileCAD wgpu 4xMSAA | {mode} R={r_str}{sec} | {} | [U]Units [X]Sec [C]Chamfer [S]STEP",
+                self.pmi_summary
+            ));
+        }
+    }
+
     fn sync_pending_snapshot(&mut self) {
         if let Some(snap) = self.worker.poll_snapshot(&mut self.uploaded_seq) {
             if let Some(gpu) = &mut self.gpu {
                 gpu.renderer.upload_meshes(&gpu.device, &snap.meshes);
-                let mode = if self.as_chamfer { "Chamfer" } else { "Fillet" };
-                gpu.window.set_title(&format!(
-                    "TactileCAD (wgpu Async) | {mode} R={:.1}mm | State={:?} | Click HUD or Touch",
-                    self.fillet_r, self.fsm.state
-                ));
                 gpu.window.request_redraw();
             }
+            self.refresh_title();
         }
     }
 }
@@ -496,6 +547,15 @@ impl ApplicationHandler for TactileCadApp {
                         }));
                     }
                     PhysicalKey::Code(KeyCode::KeyC) => self.execute_hud_action(HudAction::ToggleChamfer),
+                    PhysicalKey::Code(KeyCode::KeyU) => {
+                        self.unit_inches = !self.unit_inches;
+                        self.refresh_title();
+                    }
+                    PhysicalKey::Code(KeyCode::KeyX) => {
+                        self.section_on = !self.section_on;
+                        self.refresh_title();
+                        if let Some(gpu) = &self.gpu { gpu.window.request_redraw(); }
+                    }
                     PhysicalKey::Code(KeyCode::KeyZ) => self.execute_hud_action(HudAction::Undo),
                     PhysicalKey::Code(KeyCode::KeyY) => self.execute_hud_action(HudAction::Redo),
                     PhysicalKey::Code(KeyCode::KeyS) => self.execute_hud_action(HudAction::ExportStep),
@@ -507,12 +567,14 @@ impl ApplicationHandler for TactileCadApp {
                 if let Some(gpu) = &self.gpu {
                     if let Ok(frame) = gpu.surface.get_current_texture() {
                         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                        gpu.renderer.render(
+                        let clip = if self.section_on { [0.0, 0.0, 1.0, -7.5] } else { [0.0, 0.0, 0.0, 1.0] };
+                        gpu.renderer.render_with_clip(
                             &gpu.device,
                             &gpu.queue,
                             &view,
                             &self.camera,
                             self.selected_pick_id,
+                            clip,
                         );
                         frame.present();
                     }

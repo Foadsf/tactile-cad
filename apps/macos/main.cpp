@@ -41,8 +41,31 @@ extern "C" {
 namespace {
 
 std::atomic<bool> g_server_running{true};
+std::atomic<bool> g_rt_loaded{false};
 int g_listen_fd = -1;
 uint16_t g_server_port = 0;
+
+double extract_json_tol(const std::string& body, double fallback = 0.005) {
+    const auto pos = body.find("\"tol\"");
+    if (pos == std::string::npos) return fallback;
+    const auto colon = body.find(':', pos + 5);
+    if (colon == std::string::npos) return fallback;
+    char* endp = nullptr;
+    const double v = std::strtod(body.c_str() + colon + 1, &endp);
+    if (endp == body.c_str() + colon + 1 || v < 0.002 || v > 0.35) return fallback;
+    return v;
+}
+
+void trigger_macos_haptic() {
+    if (!g_rt_loaded.load()) return;
+    id mgr_cls = reinterpret_cast<id>(CLS("NSHapticFeedbackManager"));
+    if (!mgr_cls) return;
+    id performer = MSG(id)(mgr_cls, S("defaultPerformer"));
+    if (performer) {
+        // NSHapticFeedbackPatternLevelChange (2), NSHapticFeedbackPerformanceTimeDefault (0)
+        MSG(void, NSInteger, NSUInteger)(performer, S("performFeedbackPattern:performanceTime:"), 2, 0);
+    }
+}
 
 std::string json_escape(const std::string& s) {
     std::string out;
@@ -148,7 +171,7 @@ void handle_client(int fd) {
 
     if (method == "GET") {
         if (path == "/api/health") {
-            const std::string j = "{\"ok\":true,\"tcad_cli\":\"embedded-macos-cpp20\",\"tcad_occt_cli\":null,\"tcad_wasm\":\"embedded\"}";
+            const std::string j = "{\"ok\":true,\"tcad_cli\":\"embedded-macos-cpp20\",\"tcad_occt_cli\":null,\"tcad_wasm\":\"embedded\",\"macos_haptic\":true}";
             send_http(fd, 200, "OK", "application/json", j.data(), j.size());
             return;
         }
@@ -166,22 +189,29 @@ void handle_client(int fd) {
     }
 
     if (method == "POST") {
+        if (path == "/api/haptic") {
+            trigger_macos_haptic();
+            const std::string ok = "{\"ok\":true}";
+            send_http(fd, 200, "OK", "application/json", ok.data(), ok.size());
+            return;
+        }
         if (path == "/api/build") {
             const std::string proj = extract_json_project(body);
-            const size_t mlen = tcad_eval_project_json(proj.c_str(), 0.03, nullptr, 0);
+            const double tol = extract_json_tol(body, 0.005);
+            const size_t mlen = tcad_eval_project_json(proj.c_str(), tol, nullptr, 0);
             if (mlen == 0) {
                 const std::string err = "{\"ok\":false,\"error\":\"C++20 evaluation failed\"}";
                 send_http(fd, 422, "Unprocessable Entity", "application/json", err.data(), err.size());
                 return;
             }
             std::string mesh_json(mlen + 1, '\0');
-            tcad_eval_project_json(proj.c_str(), 0.03, mesh_json.data(), mesh_json.size());
+            tcad_eval_project_json(proj.c_str(), tol, mesh_json.data(), mesh_json.size());
             mesh_json.resize(mlen);
 
-            const size_t slen = tcad_export_project_artifact(proj.c_str(), "step", 0.03, nullptr, 0);
+            const size_t slen = tcad_export_project_artifact(proj.c_str(), "step", tol, nullptr, 0);
             std::string step_str(slen, '\0');
             if (slen > 0) {
-                tcad_export_project_artifact(proj.c_str(), "step", 0.03, reinterpret_cast<uint8_t*>(step_str.data()), slen);
+                tcad_export_project_artifact(proj.c_str(), "step", tol, reinterpret_cast<uint8_t*>(step_str.data()), slen);
             }
             const std::string resp = "{\"ok\":true,\"mesh\":" + mesh_json + ",\"step\":\"" + json_escape(step_str) + "\"}";
             send_http(fd, 200, "OK", "application/json", resp.data(), resp.size());
@@ -288,6 +318,7 @@ int main(int argc, char** argv) {
     }
 
     if (!rt_load()) return 1;
+    g_rt_loaded.store(true);
     if (!dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY | RTLD_GLOBAL)) {
         std::fprintf(stderr, "dlopen(WebKit) failed: %s\n", dlerror());
         return 1;

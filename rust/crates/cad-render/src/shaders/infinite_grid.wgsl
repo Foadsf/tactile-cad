@@ -4,6 +4,7 @@ struct CameraUniform {
     eye_pos: vec3<f32>,
     selected_pick_id: u32,
     clip_plane: vec4<f32>,
+    viewport_px: vec4<f32>,
 };
 
 @group(0) @binding(0)

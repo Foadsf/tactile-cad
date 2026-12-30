@@ -11,6 +11,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Base64
+import android.view.MotionEvent
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -35,6 +36,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private val foldHingeJson = AtomicReference<String>("null")
+    private var lastStylusMs: Long = 0L
+    private var lastStylusPushMs: Long = 0L
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingSaveBytes: ByteArray? = null
 
@@ -137,6 +140,48 @@ class MainActivity : AppCompatActivity() {
                     }
             }
         }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (handleNativeStylusAndPalm(ev)) return true
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        handleNativeStylusAndPalm(ev)
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    private fun handleNativeStylusAndPalm(ev: MotionEvent): Boolean {
+        if (!::webView.isInitialized || ev.pointerCount <= 0) return false
+        val tool = ev.getToolType(0)
+        val isStylus = (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER)
+        val now = System.currentTimeMillis()
+        if (isStylus) {
+            lastStylusMs = now
+            val tilt = ev.getAxisValue(MotionEvent.AXIS_TILT)
+            val orient = ev.getAxisValue(MotionEvent.AXIS_ORIENTATION)
+            val tiltX = (Math.sin(tilt.toDouble()) * Math.sin(orient.toDouble()) * 57.2958)
+            val tiltY = (Math.sin(tilt.toDouble()) * Math.cos(orient.toDouble()) * 57.2958)
+            val pressure = ev.pressure.toDouble().coerceIn(0.0, 1.0)
+            val barrel = (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+            val hist = ev.historySize
+            if (barrel || (now - lastStylusPushMs >= 32L)) {
+                lastStylusPushMs = now
+                val js = "window.__TCAD_NATIVE_STYLUS__&&window.__TCAD_NATIVE_STYLUS__({isStylus:true,isPalm:false,pressure:%.3f,tiltX:%.2f,tiltY:%.2f,barrelPressed:%b,historicalCount:%d});"
+                    .format(java.util.Locale.US, pressure, tiltX, tiltY, barrel, hist)
+                webView.evaluateJavascript(js, null)
+            }
+            return false
+        }
+        // Hardware Palm Rejection: suppress large palm contact ellipse (>18 mm) while stylus is active
+        val xdpi = resources.displayMetrics.xdpi.coerceAtLeast(96f)
+        val majorMm = (ev.touchMajor / xdpi) * 25.4f
+        val stylusRecent = (now - lastStylusMs) < 420L
+        if (stylusRecent && majorMm > 18.0f) {
+            return true
+        }
+        return false
     }
 
     inner class AndroidCadJsBridge {

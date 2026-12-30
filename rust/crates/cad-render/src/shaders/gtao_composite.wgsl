@@ -1,8 +1,8 @@
-// 2-Pass Depth-Texture 12-Tap Horizon GTAO/SSAO Composite Shader (wgpu)
+// 2-Pass Depth-Texture 12-Tap Horizon GTAO/SSAO Composite Shader (wgpu 4x MSAA Depth)
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 @group(0) @binding(0) var scene_tex : texture_2d<f32>;
-@group(0) @binding(1) var depth_tex : texture_depth_2d;
+@group(0) @binding(1) var depth_tex : texture_depth_multisampled_2d;
 @group(0) @binding(2) var lin_samp  : sampler;
 
 struct VsOut {

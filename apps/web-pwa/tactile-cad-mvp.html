@@ -1603,7 +1603,7 @@ function ensureSsaoFbo(w, h) {
 const pickProg = makeProgram(`#version 300 es
 layout(location=0) in vec3 aPos; layout(location=2) in uint aPickId;
 uniform mat4 uViewProj; out vec3 vWorld; flat out uint vPick;
-void main() { vWorld = aPos; vPick = aPickId; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `#version 300 es
+void main() { vWorld = aPos; vPick = aPickId; gl_PointSize = 7.0; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `#version 300 es
 precision highp float; in vec3 vWorld; flat in uint vPick; uniform vec4 uClipPlane; out vec4 fragColor;
 void main() {
   if (dot(uClipPlane.xyz, uClipPlane.xyz) > 0.001) {
@@ -1676,7 +1676,8 @@ const posVbo = gl.createBuffer(), normVbo = gl.createBuffer(), pickVbo = gl.crea
 const edgeVao = gl.createVertexArray(), edgeVbo = gl.createBuffer(), edgePickVbo = gl.createBuffer();
 const edgeRibbonVao = gl.createVertexArray();
 const edgeRibAVbo = gl.createBuffer(), edgeRibBVbo = gl.createBuffer(), edgeRibCVbo = gl.createBuffer(), edgeRibPickVbo = gl.createBuffer();
-let indexCount = 0, edgeVertCount = 0, edgeRibbonVertCount = 0;
+const vertexVao = gl.createVertexArray(), vertexVbo = gl.createBuffer(), vertexPickVbo = gl.createBuffer();
+let indexCount = 0, edgeVertCount = 0, edgeRibbonVertCount = 0, vertexVertCount = 0;
 
 function computeMeshBounds(mesh) {
   const p = mesh.positions || [];
@@ -1753,6 +1754,33 @@ function uploadMesh(mesh, fitCamera = false) {
   gl.bindBuffer(gl.ARRAY_BUFFER, edgeRibPickVbo); gl.bufferData(gl.ARRAY_BUFFER, ribP, gl.DYNAMIC_DRAW);
   gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 0, 0); gl.enableVertexAttribArray(3);
 
+  // Populate Pass-3 B-Rep Vertices & Edge Midpoints (TopologyKind::Vertex = 1) for hierarchical GPU pick
+  const vSeen = new Set(), vPosArr = [], vPidArr = [];
+  const vCoords = new Map();
+  let vid = 1;
+  const addV = (x, y, z) => {
+    const k = `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
+    if (vSeen.has(k)) return;
+    vSeen.add(k);
+    const pid = ((1 << 28) | ((vid++) & 0x0FFFFFFF)) >>> 0;
+    vPosArr.push(x, y, z); vPidArr.push(pid);
+    vCoords.set(pid, [x, y, z]);
+  };
+  for (let s = 0; s < segCount; ++s) {
+    const iA = s * 6, iB = s * 6 + 3;
+    const ax = ep[iA], ay = ep[iA + 1], az = ep[iA + 2];
+    const bx = ep[iB], by = ep[iB + 1], bz = ep[iB + 2];
+    addV(ax, ay, az); addV(bx, by, bz);
+    addV(0.5 * (ax + bx), 0.5 * (ay + by), 0.5 * (az + bz));
+  }
+  mesh.vertex_coords = vCoords;
+  vertexVertCount = vPidArr.length;
+  gl.bindVertexArray(vertexVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vertexVbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vPosArr), gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vertexPickVbo); gl.bufferData(gl.ARRAY_BUFFER, new Uint32Array(vPidArr), gl.DYNAMIC_DRAW);
+  gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 0, 0); gl.enableVertexAttribArray(2);
+
   const b = computeMeshBounds(mesh);
   state.meshBounds = b;
   if (fitCamera) {
@@ -1783,6 +1811,8 @@ const state = {
   hoveredPickId: 0,
   failingPickId: 0,
   theme: "light",
+  unitInches: false,
+  webgpuAvailable: Boolean(typeof navigator !== "undefined" && navigator.gpu),
   handedness: 0, // 0 = Right-handed, 1 = Left-handed
   snapStepMm: 1.0, // cycles 1.0 -> 0.5 -> 0.1
   sectionEnabled: false,
@@ -1921,9 +1951,29 @@ function fireHaptic(ms = 8) {
       window.AndroidCadBridge.haptic(ms);
       return;
     }
+    if (state.backend.macosHaptic) {
+      fetch("/api/haptic", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ms }) }).catch(() => {});
+      return;
+    }
     if (navigator.vibrate) navigator.vibrate(ms);
   } catch {}
 }
+
+// Native Android MotionEvent Stylus/Palm/240Hz bridge hook (called from MainActivity.kt)
+window.__TCAD_NATIVE_STYLUS__ = (ev) => {
+  if (!ev) return;
+  if (ev.isPalm) return; // Hardware palm ellipse suppressed at MotionEvent layer
+  state.stylus.active = Boolean(ev.isStylus);
+  if (typeof ev.pressure === "number") state.stylus.pressure = ev.pressure;
+  if (typeof ev.tiltX === "number") state.stylus.tiltX = ev.tiltX;
+  if (typeof ev.tiltY === "number") state.stylus.tiltY = ev.tiltY;
+  if (typeof ev.historicalCount === "number") state.stylus.coalescedCount += ev.historicalCount;
+  if (ev.barrelPressed && state.fsmState === CadState.SketchActive) {
+    state.sketchConstraintMode = (state.sketchConstraintMode + 1) % 3;
+    showGestureEcho(state.sketchConstraintMode === 0 ? "S-Pen Barrel: DOF=0" : (state.sketchConstraintMode === 1 ? "S-Pen Barrel: Under" : "S-Pen Barrel: Over"));
+    updateHud(); renderScene();
+  }
+};
 
 function addTouchRipple(x, y, color = "#0c7a6b") {
   state.ripples.push({ x, y, t0: performance.now(), color });
@@ -2917,6 +2967,12 @@ function gpuPickAt(clientX, clientY) {
     gl.bindVertexArray(edgeVao); gl.drawArrays(gl.LINES, 0, edgeVertCount);
     gl.depthRange(0.0, 1.0);
   }
+  // Pass 3: B-Rep Vertices & Edge Midpoints (TopologyKind = 1) with highest depth priority
+  if (vertexVertCount > 0) {
+    gl.depthRange(0.0, 0.9988);
+    gl.bindVertexArray(vertexVao); gl.drawArrays(gl.POINTS, 0, vertexVertCount);
+    gl.depthRange(0.0, 1.0);
+  }
   // Hierarchical 25x25 fat-finger / 13x13 stylus pick patch resolved via compiled WASM tcad_wasm_resolve_pick_patch
   const patchSz = state.stylus.active ? 13 : 25;
   const rx = Math.max(0, Math.min(Math.max(0, w - patchSz), px - Math.floor(patchSz / 2)));
@@ -3214,12 +3270,26 @@ function renderNumpad(cols, rows) {
     : ["7","8","9","BS","4","5","6","+","1","2","3","-","C","0",".","OK"];
   np.innerHTML = "";
 
-  // Tactile Rotary Scrub Dial across top of CAD Numpad
+  // Tactile Rotary Scrub Dial + Live mm/in Unit Toggle across top of CAD Numpad
   const dial = document.createElement("div");
   dial.className = "scrub-dial";
   dial.id = "scrub-dial";
-  const curVal = parseFloat(state.numpadExpr) || (state.doc.features[0]?.height_or_depth || 18);
-  dial.innerHTML = `<canvas width="260" height="34"></canvas><span>SCRUB DIAL</span><span id="scrub-val">${curVal.toFixed(1)} mm</span>`;
+  const curValMm = state.doc.features[0]?.height_or_depth || 18;
+  const fmtUnit = (mm) => state.unitInches ? `${(mm / 25.4).toFixed(3)} in` : `${mm.toFixed(1)} mm`;
+  dial.innerHTML = `<canvas width="230" height="34"></canvas><span>SCRUB</span><span id="scrub-val">${fmtUnit(curValMm)}</span><button id="numpad-unit-btn" style="margin-left:6px;padding:2px 8px;border-radius:8px;border:1px solid rgba(18,58,99,0.28);background:${state.unitInches ? "#0c7a6b" : "#fff"};color:${state.unitInches ? "#fff" : "#123a63"};font:700 11px ui-monospace,monospace;cursor:pointer;">${state.unitInches ? "in" : "mm"}</button>`;
+  const unitBtn = dial.querySelector("#numpad-unit-btn");
+  if (unitBtn) {
+    unitBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    unitBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      state.unitInches = !state.unitInches;
+      const h = state.doc.features[0]?.height_or_depth || 18;
+      state.numpadExpr = state.unitInches ? (h / 25.4).toFixed(3) : h.toFixed(1);
+      renderNumpad(cols, rows);
+      updateHud();
+      showGestureEcho(state.unitInches ? "Units: Inches (in)" : "Units: Millimeters (mm)");
+    };
+  }
   const drawDial = (phase) => {
     const cv = dial.querySelector("canvas");
     const cx = cv.getContext("2d");
@@ -3237,12 +3307,12 @@ function renderNumpad(cols, rows) {
     const midX = 0.5 * (xMin + xMax);
     cx.beginPath(); cx.moveTo(midX, 5); cx.lineTo(midX, 29); cx.stroke();
   };
-  drawDial(curVal * 4);
+  drawDial(curValMm * 4);
   let scrubDrag = null;
   dial.addEventListener("pointerdown", (ev) => {
     ev.stopPropagation();
     dial.setPointerCapture(ev.pointerId);
-    const v0 = parseFloat(state.numpadExpr) || (state.doc.features[0]?.height_or_depth || 18);
+    const v0 = state.doc.features[0]?.height_or_depth || 18;
     scrubDrag = { x0: ev.clientX, v0, lastSnapped: v0, pushed: false };
   });
   dial.addEventListener("pointermove", (ev) => {
@@ -3254,9 +3324,9 @@ function renderNumpad(cols, rows) {
     if (Math.abs(snapped - scrubDrag.lastSnapped) >= step * 0.5) {
       if (!scrubDrag.pushed) { pushUndo(); scrubDrag.pushed = true; }
       scrubDrag.lastSnapped = snapped;
-      state.numpadExpr = snapped.toFixed(1);
-      dial.querySelector("#scrub-val").textContent = `${snapped.toFixed(1)} mm`;
-      document.getElementById("dimension-pill").textContent = `${snapped.toFixed(1)} mm`;
+      state.numpadExpr = state.unitInches ? (snapped / 25.4).toFixed(3) : snapped.toFixed(1);
+      dial.querySelector("#scrub-val").textContent = fmtUnit(snapped);
+      document.getElementById("dimension-pill").textContent = fmtUnit(snapped);
       if (state.doc.features[0]?.height_or_depth) {
         state.doc.features[0].height_or_depth = snapped;
         fireHaptic(5);
@@ -3280,10 +3350,11 @@ function renderNumpad(cols, rows) {
       else if (k === "BS") state.numpadExpr = state.numpadExpr.slice(0, -1);
       else if (k === "OK") {
         // Safe arithmetic expression parser (+ - * /)
-        let val = NaN;
+        let rawVal = NaN;
         if (/^[0-9.\s+\-*/()]+$/.test(state.numpadExpr)) {
-          try { val = Function(`"use strict"; return (${state.numpadExpr});`)(); } catch {}
+          try { rawVal = Function(`"use strict"; return (${state.numpadExpr});`)(); } catch {}
         }
+        const val = state.unitInches ? (rawVal * 25.4) : rawVal;
         if (Number.isFinite(val) && val >= 1 && val <= 120) {
           if (state.editingSketchDim && state.sketchShape) {
             if (state.sketchShape.kind === "circle") state.sketchShape.r = val;
@@ -3291,14 +3362,14 @@ function renderNumpad(cols, rows) {
             state.editingSketchDim = false;
             state.fsmState = CadState.SketchActive;
             if (typeof runSketchDogLeg === "function") runSketchDogLeg(state.sketchShape);
-            showToast(`Solved Sketch Dimension: ${val.toFixed(2)} mm (DOF=0)`);
+            showToast(`Solved Sketch Dimension: ${fmtUnit(val)} (DOF=0)`);
             updateHud(); renderScene();
             return;
           } else if (state.doc.features[0]?.height_or_depth) {
             pushUndo();
             state.doc.features[0].height_or_depth = val;
             rebuild(false, 0.005);
-            showToast(`Committed ${val.toFixed(2)} mm`);
+            showToast(`Committed ${fmtUnit(val)}`);
           }
         }
         state.fsmState = state.selectedPickId ? CadState.EntitySelected : CadState.IdleNavigate;
@@ -3320,7 +3391,7 @@ function updateHud() {
       const hj = JSON.parse(window.AndroidCadBridge.getFoldHingeJson() || "null");
       if (hj && hj.w > 0 && hj.h > 0) foldHingePx = hj;
     }
-    const segs = !foldHingePx ? window.viewport?.segments : null;
+    const segs = !foldHingePx ? (window.viewport?.segments || window.visualViewport?.segments) : null;
     if (segs && segs.length >= 2) {
       const a = segs[0], b = segs[1];
       if (b.left > a.right) foldHingePx = { x: a.right, y: 0, w: b.left - a.right, h: window.innerHeight };
@@ -3889,7 +3960,17 @@ glCanvas.addEventListener("pointermove", (e) => {
     if (state.gizmoIsEdge) {
       const fil = state.doc.features.find(f => f.type === "CornerFillet");
       if (fil?.corner_radii) {
-        const rawR = state.gizmoStartR + (e.clientX - state.gizmoStartX) * 0.12;
+        const dx = e.clientX - state.gizmoStartX, dy = state.gizmoStartY - e.clientY;
+        // Guide Section 3: outward/vertical edge drag = Chamfer, diagonal/horizontal = Fillet
+        if (Math.abs(dx) + Math.abs(dy) > 10) {
+          const wantChamfer = Math.abs(dy) > Math.abs(dx) * 1.45;
+          if (Boolean(fil.as_chamfer) !== wantChamfer) {
+            fil.as_chamfer = wantChamfer;
+            showGestureEcho(wantChamfer ? "Edge Drag: Chamfer" : "Edge Drag: Fillet");
+          }
+        }
+        const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
+        const rawR = state.gizmoStartR + delta * 0.12;
         const snapped = Math.max(1, Math.min(14, Math.round(rawR / step) * step));
         if (Math.abs(snapped - state.lastSnapVal) >= step * 0.5) {
           state.lastSnapVal = snapped;
@@ -4630,6 +4711,28 @@ window.__TACTILE_CAD__ = {
     const hit = wasmResolvePickPatch(patch, 3, 3, 1.5);
     return { wasmLoaded: Boolean(state.wasm), hitHex: "0x" + hit.toString(16), kind: hit >>> 28, id: hit & 0x0FFFFFFF };
   },
+  pickHierarchyBench: () => {
+    const t0 = performance.now();
+    const cx = window.innerWidth * 0.5, cy = window.innerHeight * 0.5;
+    let vert = 0, edge = 0, face = 0;
+    const center = gpuPickAt(cx, cy);
+    const singleMs = performance.now() - t0;
+    for (let dy = -120; dy <= 120 && (!vert || !edge || !face); dy += 12) {
+      for (let dx = -160; dx <= 160 && (!vert || !edge || !face); dx += 12) {
+        const p = gpuPickAt(cx + dx, cy + dy);
+        const k = p >>> 28;
+        if (k === 1 && !vert) vert = p;
+        else if (k === 2 && !edge) edge = p;
+        else if (k === 4 && !face) face = p;
+      }
+    }
+    return { center, vert, edge, face, singleMs, vertexCount: vertexVertCount, webgpuAvailable: state.webgpuAvailable };
+  },
+  toggleUnits: () => {
+    state.unitInches = !state.unitInches;
+    updateHud();
+    return state.unitInches ? "in" : "mm";
+  },
   test3mfZipBytes: () => state.mesh ? Array.from(build3mfZip(state.mesh).slice(0, 4)) : [],
 };
 
@@ -4661,6 +4764,7 @@ window.__TACTILE_CAD__ = {
       const h = await r.json();
       state.backend.cli = Boolean(h.tcad_cli);
       state.backend.occt = Boolean(h.tcad_occt_cli);
+      state.backend.macosHaptic = Boolean(h.macos_haptic);
       document.getElementById("backend-dot").classList.toggle("offline", !state.backend.cli);
       document.getElementById("brand-label").textContent = "TactileCAD";
     }
