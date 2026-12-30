@@ -746,28 +746,71 @@ inline std::string export_svg_2d(const TessellatedBody& mesh, const std::string&
     os << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
        << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << total_w << "mm\" height=\"" << total_h
        << "mm\" viewBox=\"0 0 " << total_w << " " << total_h << "\">\n"
-       << "  <title>" << label << " - 3-View Engineering Blueprint (mm)</title>\n"
+       << "  <title>" << label << " - 3-View HLR Engineering Blueprint (mm)</title>\n"
        << "  <rect x=\"0\" y=\"0\" width=\"" << total_w << "\" height=\"" << total_h << "\" fill=\"#f7f9fc\"/>\n"
        << "  <rect x=\"3\" y=\"3\" width=\"" << (total_w - 6.0) << "\" height=\"" << (total_h - 6.0)
-       << "\" fill=\"none\" stroke=\"#94a3b8\" stroke-width=\"0.4\"/>\n"
-       << "  <g stroke=\"#123a63\" stroke-width=\"0.40\" stroke-linecap=\"round\" fill=\"none\">\n";
+       << "\" fill=\"none\" stroke=\"#94a3b8\" stroke-width=\"0.4\"/>\n";
 
-    auto svg_line = [&](double ax, double ay, double bx, double by) {
+    // Analytic orthographic triangle-ray hidden-line classifier (view 0=Top +Z, 1=Front -Y, 2=Right +X)
+    auto is_point_occluded = [&](double px, double py, double pz, int view) -> bool {
+        auto proj = [&](double vx, double vy, double vz, double& u, double& v, double& depth) {
+            if (view == 0) { u = vx; v = vy; depth = vz; }       // Top: larger Z is closer
+            else if (view == 1) { u = vx; v = vz; depth = -vy; } // Front: smaller Y is closer
+            else { u = vy; v = vz; depth = vx; }                 // Right: larger X is closer
+        };
+        double pu, pv, pd;
+        proj(px, py, pz, pu, pv, pd);
+        const double eps = 0.08;
+        for (std::size_t t = 0; t + 2 < mesh.triangle_indices.size(); t += 3) {
+            const auto& v0 = mesh.vertices[mesh.triangle_indices[t]].position;
+            const auto& v1 = mesh.vertices[mesh.triangle_indices[t + 1]].position;
+            const auto& v2 = mesh.vertices[mesh.triangle_indices[t + 2]].position;
+            double au, av, ad, bu, bv, bd, cu, cv, cd;
+            proj(v0[0], v0[1], v0[2], au, av, ad);
+            proj(v1[0], v1[1], v1[2], bu, bv, bd);
+            proj(v2[0], v2[1], v2[2], cu, cv, cd);
+            if (std::max({ad, bd, cd}) <= pd + eps) continue;
+            const double min_u = std::min({au, bu, cu}), max_u = std::max({au, bu, cu});
+            const double min_v = std::min({av, bv, cv}), max_v = std::max({av, bv, cv});
+            if (pu < min_u - 1e-6 || pu > max_u + 1e-6 || pv < min_v - 1e-6 || pv > max_v + 1e-6) continue;
+            const double denom = (bv - cv) * (au - cu) + (cu - bu) * (av - cv);
+            if (std::abs(denom) < 1e-9) continue;
+            const double w0 = ((bv - cv) * (pu - cu) + (cu - bu) * (pv - cv)) / denom;
+            const double w1 = ((cv - av) * (pu - cu) + (au - cu) * (pv - cv)) / denom;
+            const double w2 = 1.0 - w0 - w1;
+            if (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4) {
+                const double tri_depth = w0 * ad + w1 * bd + w2 * cd;
+                if (tri_depth > pd + eps) return true;
+            }
+        }
+        return false;
+    };
+
+    std::ostringstream vis_os, hid_os;
+    vis_os << std::fixed << std::setprecision(3);
+    hid_os << std::fixed << std::setprecision(3);
+    auto emit_seg = [&](bool hidden, double ax, double ay, double bx, double by) {
         if ((bx - ax) * (bx - ax) + (by - ay) * (by - ay) < 1e-8) return;
-        os << "    <line x1=\"" << ax << "\" y1=\"" << ay << "\" x2=\"" << bx << "\" y2=\"" << by << "\"/>\n";
+        (hidden ? hid_os : vis_os) << "    <line x1=\"" << ax << "\" y1=\"" << ay << "\" x2=\"" << bx << "\" y2=\"" << by << "\"/>\n";
     };
 
     for (std::size_t i = 0; i + 1 < mesh.edge_line_vertices.size(); i += 2) {
         const auto& a = mesh.edge_line_vertices[i].position;
         const auto& b = mesh.edge_line_vertices[i + 1].position;
+        const double mx = 0.5 * (a[0] + b[0]), my = 0.5 * (a[1] + b[1]), mz = 0.5 * (a[2] + b[2]);
         // Top View (XY)
-        svg_line(pad + (a[0] - x0), pad + (y1 - a[1]), pad + (b[0] - x0), pad + (y1 - b[1]));
+        emit_seg(is_point_occluded(mx, my, mz, 0), pad + (a[0] - x0), pad + (y1 - a[1]), pad + (b[0] - x0), pad + (y1 - b[1]));
         // Front View (XZ)
-        svg_line(pad + (a[0] - x0), pad + D + gap + (z1 - a[2]), pad + (b[0] - x0), pad + D + gap + (z1 - b[2]));
+        emit_seg(is_point_occluded(mx, my, mz, 1), pad + (a[0] - x0), pad + D + gap + (z1 - a[2]), pad + (b[0] - x0), pad + D + gap + (z1 - b[2]));
         // Right View (YZ)
-        svg_line(pad + W + gap + (a[1] - y0), pad + D + gap + (z1 - a[2]), pad + W + gap + (b[1] - y0), pad + D + gap + (z1 - b[2]));
+        emit_seg(is_point_occluded(mx, my, mz, 2), pad + W + gap + (a[1] - y0), pad + D + gap + (z1 - a[2]), pad + W + gap + (b[1] - y0), pad + D + gap + (z1 - b[2]));
     }
-    os << "  </g>\n"
+    os << "  <g id=\"hidden-edges\" stroke=\"#64748b\" stroke-width=\"0.28\" stroke-dasharray=\"2.0 1.4\" stroke-linecap=\"round\" fill=\"none\">\n"
+       << hid_os.str()
+       << "  </g>\n"
+       << "  <g id=\"visible-edges\" stroke=\"#123a63\" stroke-width=\"0.44\" stroke-linecap=\"round\" fill=\"none\">\n"
+       << vis_os.str()
+       << "  </g>\n"
        << "  <g stroke=\"#0c7a6b\" stroke-width=\"0.30\" stroke-dasharray=\"1.2 0.8\" fill=\"none\">\n"
        << "    <line x1=\"" << pad << "\" y1=\"" << (pad + D + gap + H + 5.0) << "\" x2=\"" << (pad + W) << "\" y2=\"" << (pad + D + gap + H + 5.0) << "\"/>\n"
        << "    <line x1=\"" << (pad - 5.0) << "\" y1=\"" << pad << "\" x2=\"" << (pad - 5.0) << "\" y2=\"" << (pad + D) << "\"/>\n"

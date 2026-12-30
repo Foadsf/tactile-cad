@@ -245,7 +245,36 @@ static void test_tcad_zip_container_and_wave3_schema() {
     const auto reopened_asm = deserialize_project_tcad(serialize_project_tcad(doc));
     REQUIRE(reopened_asm.bodies.size() == 1 && reopened_asm.mates.size() == 1 && reopened_asm.mates[0].kind == "Coincident");
 
-    std::cout << "[PASS] Cached ZIP .tcad Container (" << zip_bytes.size() << " B) + Wave 3/5 Multi-Body Assembly Schema OK\n";
+    // Wave 6 Core C++20 Parity: Loft + Sweep + Mirror + Multi-Body Assembly + HLR Hidden-Line 3-View SVG
+    ProjectDocument parity;
+    parity.name = "Wave6CoreParity";
+    FeatureNode pbase; pbase.id = 1; pbase.type = FeatureType::BaseExtrude;
+    pbase.profile_pts = {{0, 0}, {50, 0}, {50, 40}, {0, 40}}; pbase.height_or_depth = 12.0;
+    parity.features.push_back(pbase);
+    const auto base_res = build_project(parity, 0.05);
+
+    FeatureNode ploft; ploft.id = 2; ploft.type = FeatureType::Loft;
+    ploft.wp_origin = {25, 20, 12}; ploft.radius = 8.0; ploft.top_scale = 0.5; ploft.height_or_depth = 10.0;
+    parity.features.push_back(ploft);
+    FeatureNode psweep; psweep.id = 3; psweep.type = FeatureType::Sweep;
+    psweep.radius = 2.0; psweep.sweep_path_pts = {{8, 8, 12}, {8, 8, 22}, {18, 8, 25}};
+    parity.features.push_back(psweep);
+    FeatureNode pmir; pmir.id = 4; pmir.type = FeatureType::Mirror;
+    pmir.pattern_origin = {-2.0, 0.0, 0.0}; pmir.pattern_axis = {1.0, 0.0, 0.0};
+    parity.features.push_back(pmir);
+    parity.bodies.push_back(cover);
+    parity.mates.push_back(mate);
+
+    const auto full_res = build_project(parity, 0.05);
+    // Mirrored base + loft + sweep + 50x40x4 box (8000 mm^3) must exceed 2x base_res (48000 mm^3)
+    REQUIRE(full_res.mesh_volume_mm3 > base_res.mesh_volume_mm3 * 2.0 + 7500.0);
+    const std::string hlr_svg = export_svg_2d(full_res.mesh, "Wave6CoreParity");
+    REQUIRE(hlr_svg.find("id=\"visible-edges\"") != std::string::npos);
+    REQUIRE(hlr_svg.find("id=\"hidden-edges\"") != std::string::npos);
+    REQUIRE(hlr_svg.find("stroke-dasharray=\"2.0 1.4\"") != std::string::npos);
+
+    std::cout << "[PASS] Cached ZIP .tcad Container (" << zip_bytes.size() << " B) + Wave 6 Core Parity (Loft+Sweep+Mirror+MultiBody vol="
+              << full_res.mesh_volume_mm3 << " mm^3, HLR SVG=" << hlr_svg.size() << " B)\n";
 }
 
 int main() {

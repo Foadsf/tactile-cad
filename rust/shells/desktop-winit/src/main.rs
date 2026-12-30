@@ -1,18 +1,110 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use cad_brep::{pack_pick_id, AnalyticRustKernel, OriginTag, ThroughHoleSpec, TopoKey, TopoKind};
-use cad_doc::{CadOp, DocumentEngine};
+use cad_doc::{CadOp, DocumentEngine, SceneSnapshot};
 use cad_input::{filter_context_actions, CadEvent, CadInteractionFSM, SelectionSignature};
 use cad_math::Vec2;
-use cad_render::{CadRenderer, OrbitCamera};
+use cad_render::{CadRenderer, HudAction, OrbitCamera};
 use cad_solver::{Constraint, Sketch2D};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
+
+enum WorkerCmd {
+    PushOp(CadOp),
+    Undo,
+    Redo,
+    ExportStep(String),
+}
+
+struct AsyncKernelWorker {
+    pending: Arc<(Mutex<Option<(u64, WorkerCmd)>>, Condvar)>,
+    latest_snap: Arc<Mutex<Arc<SceneSnapshot>>>,
+    seq_issued: Arc<AtomicU64>,
+    seq_done: Arc<AtomicU64>,
+}
+
+impl AsyncKernelWorker {
+    fn spawn(mut engine: DocumentEngine<AnalyticRustKernel>) -> Self {
+        let initial = engine.latest_snapshot();
+        let pending = Arc::new((Mutex::new(None::<(u64, WorkerCmd)>), Condvar::new()));
+        let latest_snap = Arc::new(Mutex::new(initial));
+        let seq_issued = Arc::new(AtomicU64::new(0));
+        let seq_done = Arc::new(AtomicU64::new(0));
+
+        let p_bg = pending.clone();
+        let s_bg = latest_snap.clone();
+        let d_bg = seq_done.clone();
+        std::thread::Builder::new()
+            .name("tcad-brep-worker".into())
+            .spawn(move || loop {
+                let (lock, cvar) = &*p_bg;
+                let item = {
+                    let mut guard = lock.lock().unwrap();
+                    while guard.is_none() {
+                        guard = cvar.wait(guard).unwrap();
+                    }
+                    guard.take().unwrap()
+                };
+                let (seq, cmd) = item;
+                match cmd {
+                    WorkerCmd::PushOp(op) => {
+                        let _ = engine.push_op(op, 0.04);
+                    }
+                    WorkerCmd::Undo => {
+                        let _ = engine.undo(0.04);
+                    }
+                    WorkerCmd::Redo => {
+                        let _ = engine.redo(0.04);
+                    }
+                    WorkerCmd::ExportStep(name) => {
+                        if let Some(step) = engine.export_primary_step(&name) {
+                            let path = format!("{name}.step");
+                            let _ = std::fs::write(&path, &step);
+                            eprintln!("Exported {path} ({} bytes)", step.len());
+                        }
+                    }
+                }
+                if let Ok(mut slot) = s_bg.lock() {
+                    *slot = engine.latest_snapshot();
+                }
+                d_bg.store(seq, Ordering::Release);
+            })
+            .expect("spawn brep worker");
+
+        Self { pending, latest_snap, seq_issued, seq_done }
+    }
+
+    /// Latest-wins non-blocking submission: drops stale queued ops when dragging fast.
+    fn submit(&self, cmd: WorkerCmd) {
+        let seq = self.seq_issued.fetch_add(1, Ordering::AcqRel) + 1;
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some((seq, cmd));
+            cvar.notify_one();
+        }
+    }
+
+    fn poll_snapshot(&self, uploaded_seq: &mut u64) -> Option<Arc<SceneSnapshot>> {
+        let done = self.seq_done.load(Ordering::Acquire);
+        if done > *uploaded_seq {
+            if let Ok(guard) = self.latest_snap.try_lock() {
+                *uploaded_seq = done;
+                return Some(guard.clone());
+            }
+        }
+        None
+    }
+
+    fn current_snapshot(&self) -> Arc<SceneSnapshot> {
+        self.latest_snap.lock().unwrap().clone()
+    }
+}
 
 struct GpuState {
     window: Arc<Window>,
@@ -25,13 +117,15 @@ struct GpuState {
 
 struct TactileCadApp {
     gpu: Option<GpuState>,
-    engine: DocumentEngine<AnalyticRustKernel>,
+    worker: AsyncKernelWorker,
+    uploaded_seq: u64,
     camera: OrbitCamera,
     fsm: CadInteractionFSM,
     selected_pick_id: u32,
     fillet_r: f64,
     as_chamfer: bool,
     dragging: bool,
+    drag_moved: bool,
     last_cursor: Option<(f64, f64)>,
     cursor_px: (f64, f64),
     touches: HashMap<u64, (f64, f64)>,
@@ -80,13 +174,15 @@ impl TactileCadApp {
 
         Self {
             gpu: None,
-            engine,
+            worker: AsyncKernelWorker::spawn(engine),
+            uploaded_seq: 0,
             camera: OrbitCamera::default(),
             fsm: CadInteractionFSM::default(),
             selected_pick_id: 0,
             fillet_r: 5.0,
             as_chamfer: false,
             dragging: false,
+            drag_moved: false,
             last_cursor: None,
             cursor_px: (0.0, 0.0),
             touches: HashMap::new(),
@@ -97,16 +193,48 @@ impl TactileCadApp {
         }
     }
 
-    fn sync_gpu_mesh(&mut self) {
-        if let Some(gpu) = &mut self.gpu {
-            let snap = self.engine.latest_snapshot();
-            gpu.renderer.upload_meshes(&gpu.device, &snap.meshes);
-            let mode = if self.as_chamfer { "Chamfer" } else { "Fillet" };
-            gpu.window.set_title(&format!(
-                "TactileCAD (wgpu) | {mode} R={:.1}mm | State={:?} | Touch+Mouse Ready",
-                self.fillet_r, self.fsm.state
-            ));
+    fn execute_hud_action(&mut self, action: HudAction) {
+        let top_key = TopoKey { feature_id: 1, kind: TopoKind::Face, origin: OriginTag::CapTop };
+        match action {
+            HudAction::PushPlus => {
+                self.worker.submit(WorkerCmd::PushOp(CadOp::DirectPushFace { target_face: top_key, delta_height_mm: 2.0 }));
+            }
+            HudAction::PushMinus => {
+                self.worker.submit(WorkerCmd::PushOp(CadOp::DirectPushFace { target_face: top_key, delta_height_mm: -2.0 }));
+            }
+            HudAction::ToggleChamfer => {
+                self.as_chamfer = !self.as_chamfer;
+                let r = self.fillet_r;
+                let ch = self.as_chamfer;
+                self.worker.submit(WorkerCmd::PushOp(CadOp::FilletCorners {
+                    feature_id: 1,
+                    corner_radii: vec![(0, r), (1, r), (2, r), (3, r)],
+                    as_chamfer: ch,
+                }));
+            }
+            HudAction::Undo => self.worker.submit(WorkerCmd::Undo),
+            HudAction::Redo => self.worker.submit(WorkerCmd::Redo),
+            HudAction::ExportStep => self.worker.submit(WorkerCmd::ExportStep("TactileCAD_Part".into())),
+            HudAction::ResetView => {
+                self.camera = OrbitCamera::default();
+            }
+        }
+        if let Some(gpu) = &self.gpu {
             gpu.window.request_redraw();
+        }
+    }
+
+    fn sync_pending_snapshot(&mut self) {
+        if let Some(snap) = self.worker.poll_snapshot(&mut self.uploaded_seq) {
+            if let Some(gpu) = &mut self.gpu {
+                gpu.renderer.upload_meshes(&gpu.device, &snap.meshes);
+                let mode = if self.as_chamfer { "Chamfer" } else { "Fillet" };
+                gpu.window.set_title(&format!(
+                    "TactileCAD (wgpu Async) | {mode} R={:.1}mm | State={:?} | Click HUD or Touch",
+                    self.fillet_r, self.fsm.state
+                ));
+                gpu.window.request_redraw();
+            }
         }
     }
 }
@@ -117,7 +245,7 @@ impl ApplicationHandler for TactileCadApp {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("TactileCAD (wgpu) - Drag: Orbit | Click: GPU Pick | Up/Down: Push/Pull | F/G: Fillet | Z/Y: Undo/Redo | S: STEP Export");
+            .with_title("TactileCAD (wgpu Async) - Click Bottom HUD Capsules | Drag: Orbit | Tap/RightClick: GPU Pick");
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         let size = window.inner_size();
 
@@ -160,12 +288,17 @@ impl ApplicationHandler for TactileCadApp {
         surface.configure(&device, &config);
 
         let mut renderer = CadRenderer::new(&device, format, config.width, config.height);
-        renderer.upload_meshes(&device, &self.engine.latest_snapshot().meshes);
+        renderer.upload_meshes(&device, &self.worker.current_snapshot().meshes);
 
         self.gpu = Some(GpuState { window, surface, device, queue, config, renderer });
     }
 
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        self.sync_pending_snapshot();
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        self.sync_pending_snapshot();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(new_size) => {
@@ -181,22 +314,53 @@ impl ApplicationHandler for TactileCadApp {
                 self.cursor_px = (position.x, position.y);
                 if self.dragging {
                     if let Some((lx, ly)) = self.last_cursor {
+                        if (position.x - lx).hypot(position.y - ly) > 2.0 {
+                            self.drag_moved = true;
+                        }
                         self.camera.orbit(position.x - lx, position.y - ly);
                         if let Some(gpu) = &self.gpu {
                             gpu.window.request_redraw();
                         }
                     }
-                    self.last_cursor = Some((position.x, position.y));
+                    self.last_cursor = Some(self.cursor_px);
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
                 ElementState::Pressed => {
                     self.dragging = true;
+                    self.drag_moved = false;
                     self.last_cursor = Some(self.cursor_px);
                 }
                 ElementState::Released => {
+                    let was_click = !self.drag_moved;
                     self.dragging = false;
                     self.last_cursor = None;
+                    if was_click {
+                        let hud_act = self.gpu.as_ref().and_then(|gpu| {
+                            CadRenderer::hit_test_hud_capsule(
+                                self.cursor_px.0 as f32,
+                                self.cursor_px.1 as f32,
+                                gpu.config.width,
+                                gpu.config.height,
+                                self.selected_pick_id,
+                            )
+                        });
+                        if let Some(act) = hud_act {
+                            self.execute_hud_action(act);
+                        } else if let Some(gpu) = &self.gpu {
+                            let hit = gpu.renderer.pick_at(
+                                &gpu.device,
+                                &gpu.queue,
+                                &self.camera,
+                                self.cursor_px.0.max(0.0) as u32,
+                                self.cursor_px.1.max(0.0) as u32,
+                                10,
+                            );
+                            self.selected_pick_id = hit.map(|(k, id)| pack_pick_id(k, id)).unwrap_or(0);
+                            let _ = self.fsm.dispatch(if hit.is_some() { CadEvent::TapHit } else { CadEvent::TapEmptyCanvas });
+                            gpu.window.request_redraw();
+                        }
+                    }
                 }
             },
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
@@ -221,7 +385,6 @@ impl ApplicationHandler for TactileCadApp {
                     } else {
                         self.selected_pick_id = 0;
                         let _ = self.fsm.dispatch(CadEvent::TapEmptyCanvas);
-                        eprintln!("GPU Pick -> Empty Canvas | State={:?}", self.fsm.state);
                     }
                     gpu.window.request_redraw();
                 }
@@ -270,13 +433,19 @@ impl ApplicationHandler for TactileCadApp {
                             let quick = self.touch_start.map(|s| s.elapsed().as_millis() < 320).unwrap_or(false);
                             if !self.touch_moved && quick {
                                 if self.touch_peak == 2 {
-                                    let _ = self.engine.undo(0.04);
-                                    self.sync_gpu_mesh();
+                                    self.execute_hud_action(HudAction::Undo);
                                 } else if self.touch_peak == 3 {
-                                    let _ = self.engine.redo(0.04);
-                                    self.sync_gpu_mesh();
+                                    self.execute_hud_action(HudAction::Redo);
                                 } else if self.touch_peak == 1 {
-                                    if let Some(gpu) = &self.gpu {
+                                    let hud_act = self.gpu.as_ref().and_then(|gpu| {
+                                        CadRenderer::hit_test_hud_capsule(
+                                            pos.0 as f32, pos.1 as f32,
+                                            gpu.config.width, gpu.config.height, self.selected_pick_id,
+                                        )
+                                    });
+                                    if let Some(act) = hud_act {
+                                        self.execute_hud_action(act);
+                                    } else if let Some(gpu) = &self.gpu {
                                         let hit = gpu.renderer.pick_at(
                                             &gpu.device, &gpu.queue, &self.camera,
                                             pos.0.max(0.0) as u32, pos.1.max(0.0) as u32, 18,
@@ -303,80 +472,36 @@ impl ApplicationHandler for TactileCadApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let top_key = TopoKey { feature_id: 1, kind: TopoKind::Face, origin: OriginTag::CapTop };
                 match event.physical_key {
-                    PhysicalKey::Code(KeyCode::ArrowUp) => {
-                        let _ = self.engine.push_op(
-                            CadOp::DirectPushFace { target_face: top_key, delta_height_mm: 2.0 },
-                            0.04,
-                        );
-                        self.sync_gpu_mesh();
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowDown) => {
-                        let _ = self.engine.push_op(
-                            CadOp::DirectPushFace { target_face: top_key, delta_height_mm: -2.0 },
-                            0.04,
-                        );
-                        self.sync_gpu_mesh();
-                    }
+                    PhysicalKey::Code(KeyCode::ArrowUp) => self.execute_hud_action(HudAction::PushPlus),
+                    PhysicalKey::Code(KeyCode::ArrowDown) => self.execute_hud_action(HudAction::PushMinus),
                     PhysicalKey::Code(KeyCode::KeyF) => {
                         self.fillet_r = (self.fillet_r + 1.0).min(12.0);
                         let r = self.fillet_r;
-                        let _ = self.engine.push_op(
-                            CadOp::FilletCorners {
-                                feature_id: 1,
-                                corner_radii: vec![(0, r), (1, r), (2, r), (3, r)],
-                                as_chamfer: false,
-                            },
-                            0.04,
-                        );
-                        self.sync_gpu_mesh();
+                        self.worker.submit(WorkerCmd::PushOp(CadOp::FilletCorners {
+                            feature_id: 1,
+                            corner_radii: vec![(0, r), (1, r), (2, r), (3, r)],
+                            as_chamfer: self.as_chamfer,
+                        }));
                     }
                     PhysicalKey::Code(KeyCode::KeyG) => {
                         self.fillet_r = (self.fillet_r - 1.0).max(0.0);
                         let r = self.fillet_r;
-                        let _ = self.engine.push_op(
-                            CadOp::FilletCorners {
-                                feature_id: 1,
-                                corner_radii: vec![(0, r), (1, r), (2, r), (3, r)],
-                                as_chamfer: false,
-                            },
-                            0.04,
-                        );
-                        self.sync_gpu_mesh();
+                        self.worker.submit(WorkerCmd::PushOp(CadOp::FilletCorners {
+                            feature_id: 1,
+                            corner_radii: vec![(0, r), (1, r), (2, r), (3, r)],
+                            as_chamfer: self.as_chamfer,
+                        }));
                     }
-                    PhysicalKey::Code(KeyCode::KeyC) => {
-                        self.as_chamfer = !self.as_chamfer;
-                        let r = self.fillet_r;
-                        let ch = self.as_chamfer;
-                        let _ = self.engine.push_op(
-                            CadOp::FilletCorners {
-                                feature_id: 1,
-                                corner_radii: vec![(0, r), (1, r), (2, r), (3, r)],
-                                as_chamfer: ch,
-                            },
-                            0.04,
-                        );
-                        self.sync_gpu_mesh();
-                    }
-                    PhysicalKey::Code(KeyCode::KeyZ) => {
-                        let _ = self.engine.undo(0.04);
-                        self.sync_gpu_mesh();
-                    }
-                    PhysicalKey::Code(KeyCode::KeyY) => {
-                        let _ = self.engine.redo(0.04);
-                        self.sync_gpu_mesh();
-                    }
-                    PhysicalKey::Code(KeyCode::KeyS) => {
-                        if let Some(step) = self.engine.export_primary_step("TactileCAD_Part") {
-                            let _ = std::fs::write("TactileCAD_Part.step", &step);
-                            eprintln!("Exported TactileCAD_Part.step ({} bytes)", step.len());
-                        }
-                    }
+                    PhysicalKey::Code(KeyCode::KeyC) => self.execute_hud_action(HudAction::ToggleChamfer),
+                    PhysicalKey::Code(KeyCode::KeyZ) => self.execute_hud_action(HudAction::Undo),
+                    PhysicalKey::Code(KeyCode::KeyY) => self.execute_hud_action(HudAction::Redo),
+                    PhysicalKey::Code(KeyCode::KeyS) => self.execute_hud_action(HudAction::ExportStep),
                     _ => {}
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.sync_pending_snapshot();
                 if let Some(gpu) = &self.gpu {
                     if let Ok(frame) = gpu.surface.get_current_texture() {
                         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());

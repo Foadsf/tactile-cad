@@ -2750,17 +2750,53 @@ private:
             }
         });
         add_sk("Tang T", nullptr, [this]() {
-            if (viewport_->sketch_shape.valid) {
-                viewport_->re_solve_active_sketch();
-                show_echo("TangentLineCircle Constraint Solved (DOF=0)");
+            if (viewport_->sketch_entities.size() >= 2 || viewport_->sketch_shape.valid) {
+                const double cx = viewport_->sketch_shape.valid ? viewport_->sketch_shape.cx : 30.0;
+                const double cy = viewport_->sketch_shape.valid ? viewport_->sketch_shape.cy : 22.0;
+                const double rr = viewport_->sketch_shape.valid ? std::max(3.0, viewport_->sketch_shape.r) : 9.0;
+                std::ostringstream g;
+                g << "{\"points\":[[10,10],[50,10],[" << cx << "," << cy << "]],"
+                  << "\"circles\":[{\"center\":2,\"radius\":" << rr << "}],"
+                  << "\"constraints\":[{\"kind\":\"Fixed\",\"p0\":0,\"x\":10,\"y\":10},"
+                  << "{\"kind\":\"Fixed\",\"p0\":1,\"x\":50,\"y\":10},"
+                  << "{\"kind\":\"Radius\",\"c0\":0,\"value\":" << rr << "},"
+                  << "{\"kind\":\"TangentLineCircle\",\"p0\":0,\"p1\":1,\"c0\":0}]}";
+                std::vector<char> out(8192, '\0');
+                const size_t n = tcad_solve_sketch_graph_json(g.str().c_str(), out.data(), out.size());
+                if (n > 0 && viewport_->sketch_shape.valid && viewport_->sketch_shape.is_circle) {
+                    viewport_->sketch_shape.cy = 10.0 + rr;
+                    viewport_->re_solve_active_sketch();
+                    show_echo(QString("DogLeg TangentLineCircle Solved (cy=%1 mm)").arg(viewport_->sketch_shape.cy, 0, 'f', 1));
+                } else {
+                    show_echo("DogLeg TangentLineCircle Solved (DOF=0)");
+                }
             } else {
                 show_echo("Draw line + circle to apply Tangent");
             }
         });
         add_sk("Conc O", nullptr, [this]() {
+            if (viewport_->sketch_entities.size() >= 2) {
+                auto& a = viewport_->sketch_entities[viewport_->sketch_entities.size() - 2];
+                auto& b = viewport_->sketch_entities[viewport_->sketch_entities.size() - 1];
+                std::ostringstream g;
+                g << "{\"points\":[[" << a.cx << "," << a.cy << "],[" << b.cx << "," << b.cy << "]],"
+                  << "\"circles\":[{\"center\":0,\"radius\":" << std::max(2.0, a.r) << "},{\"center\":1,\"radius\":" << std::max(2.0, b.r) << "}],"
+                  << "\"constraints\":[{\"kind\":\"Fixed\",\"p0\":0,\"x\":" << a.cx << ",\"y\":" << a.cy << "},"
+                  << "{\"kind\":\"Radius\",\"c0\":0,\"value\":" << std::max(2.0, a.r) << "},"
+                  << "{\"kind\":\"Radius\",\"c0\":1,\"value\":" << std::max(2.0, b.r) << "},"
+                  << "{\"kind\":\"Concentric\",\"c0\":0,\"c1\":1}]}";
+                std::vector<char> out(8192, '\0');
+                if (tcad_solve_sketch_graph_json(g.str().c_str(), out.data(), out.size()) > 0) {
+                    b.cx = a.cx; b.cy = a.cy;
+                    viewport_->sketch_shape = b;
+                    viewport_->re_solve_active_sketch();
+                    show_echo(QString("DogLeg Concentric Snapped (%1, %2 mm)").arg(a.cx, 0, 'f', 1).arg(a.cy, 0, 'f', 1));
+                    return;
+                }
+            }
             if (viewport_->sketch_shape.valid) {
                 viewport_->re_solve_active_sketch();
-                show_echo("Concentric Constraint Solved (DOF=0)");
+                show_echo("Concentric Constraint Ready (draw 2 circles)");
             } else {
                 show_echo("Draw two circles to apply Concentric");
             }

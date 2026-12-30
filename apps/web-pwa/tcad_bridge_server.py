@@ -188,7 +188,7 @@ class TactileHandler(http.server.SimpleHTTPRequestHandler):
                     return self._send_json(422, {"ok": False, "stderr": p.stderr, "stdout": p.stdout})
                 return self._send_json(200, {"ok": True, "report": json.loads(p.stdout)})
 
-        if parsed.path == "/api/export-2d":
+        if parsed.path in ("/api/export-2d", "/api/export-hlr-svg"):
             cli = find_exe("tcad-cli")
             if not cli:
                 return self._send_json(503, {"ok": False, "error": "tcad-cli binary not built"})

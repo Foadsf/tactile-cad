@@ -201,14 +201,14 @@ void handle_client(int fd) {
             send_http(fd, 200, "OK", "application/json", resp.data(), resp.size());
             return;
         }
-        if (path == "/api/export-2d") {
+        if (path == "/api/export-2d" || path == "/api/export-hlr-svg") {
             const std::string proj = extract_json_project(body);
             const size_t dlen = tcad_export_project_artifact(proj.c_str(), "dxf", 0.03, nullptr, 0);
             const size_t slen = tcad_export_project_artifact(proj.c_str(), "svg", 0.03, nullptr, 0);
             std::string dxf(dlen, '\0'), svg(slen, '\0');
             if (dlen > 0) tcad_export_project_artifact(proj.c_str(), "dxf", 0.03, reinterpret_cast<uint8_t*>(dxf.data()), dlen);
             if (slen > 0) tcad_export_project_artifact(proj.c_str(), "svg", 0.03, reinterpret_cast<uint8_t*>(svg.data()), slen);
-            const std::string resp = "{\"ok\":true,\"dxf\":\"" + json_escape(dxf) + "\",\"svg\":\"" + json_escape(svg) + "\"}";
+            const std::string resp = "{\"ok\":true,\"hlr\":true,\"dxf\":\"" + json_escape(dxf) + "\",\"svg\":\"" + json_escape(svg) + "\"}";
             send_http(fd, 200, "OK", "application/json", resp.data(), resp.size());
             return;
         }

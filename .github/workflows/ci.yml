@@ -52,11 +52,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run Rust workspace unit tests (5 core crates + cad-render)
+      - name: Install Mesa lavapipe (headless software Vulkan) for wgpu pixel-parity CI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1
+      - name: Run Rust workspace unit tests + headless wgpu lavapipe render-parity test
         run: |
           cd rust
           cargo test --workspace
-          cargo test --manifest-path crates/cad-render/Cargo.toml
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+            cargo test --manifest-path crates/cad-render/Cargo.toml -- --nocapture
 
   wasm-and-pwa-playwright:
     runs-on: ubuntu-24.04
@@ -81,12 +86,24 @@ jobs:
           node -e '
             const createCore = require("./build/tcad_core.js");
             createCore().then((M) => {
-              const proj = JSON.stringify({name:"WasmCI",features:[{id:1,type:"BaseExtrude",profile_pts:[[0,0],[40,0],[40,30],[0,30]],height_or_depth:12}]});
-              const out = JSON.parse(M.ccall("tcad_core_eval_project","string",["string","number"],[proj,0.04]));
-              if (!out.manifold_valid || !(out.volume_mm3 > 14000)) process.exit(1);
-              const slen = M.ccall("tcad_core_export_artifact","number",["string","string","number"],[proj,"svg",0.04]);
-              if (!(slen > 500)) process.exit(1);
-              console.log("[PASS] Full C++20 WASM Core verified: vol=" + out.volume_mm3 + " mm^3, 3-view SVG=" + slen + " B");
+              const proj = JSON.stringify({
+                name:"WasmCI",
+                features:[
+                  {id:1,type:"BaseExtrude",profile_pts:[[0,0],[40,0],[40,30],[0,30]],height_or_depth:12},
+                  {id:2,type:"Loft",wp_origin:[20,15,12],radius:6,top_scale:0.5,height_or_depth:8},
+                  {id:3,type:"Sweep",radius:2,sweep_path_pts:[[6,6,12],[6,6,20],[14,6,22]]}
+                ],
+                bodies:[{id:1,name:"Cap",prim_kind:"Box",position:[0,0,22],size:[20,20,4]}]
+              });
+              const out = JSON.parse(M.ccall("tcad_core_eval_project","string",["string","number"],[proj,0.05]));
+              if (!out.manifold_valid || !(out.volume_mm3 > 16000)) process.exit(1);
+              const slen = M.ccall("tcad_core_export_artifact","number",["string","string","number"],[proj,"svg",0.05]);
+              if (!(slen > 1000)) process.exit(1);
+              const hud = JSON.parse(M.ccall("tcad_core_solve_hud_layout","string",
+                ["number","number","number","number","number","number","number","number","number","number","number","number","number","number","number"],
+                [390,844,192,0,0,0,0,0,0,0,0,0,0,0,0]));
+              if (!hud.invariants_valid || !(hud.unobstructed_canvas_ratio >= 0.85)) process.exit(1);
+              console.log("[PASS] Full C++20 WASM Core verified: Loft+Sweep+MultiBody vol=" + out.volume_mm3.toFixed(1) + " mm^3, HLR SVG=" + slen + " B, WASM LayoutSolver canvas=" + hud.unobstructed_canvas_ratio);
             });
           '
 
@@ -128,6 +145,7 @@ jobs:
                       assert not errs, f"JS errors on {name}: {errs}"
                       assert st["morphology"] == morph, f"Expected {morph}, got {st['morphology']}"
                       assert st["meshSource"] == "cpp20-wasm-core"
+                      assert st["layout"].get("cppSolved") is True, f"Expected compiled C++20 WASM LayoutSolver on {name}"
                       assert st["volume"] > 60000
                       if name == "Desktop":
                           rt = page.evaluate("() => window.__TACTILE_CAD__.applySketchPairConstraint('TangentLineCircle')")

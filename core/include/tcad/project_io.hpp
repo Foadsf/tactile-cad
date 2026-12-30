@@ -275,6 +275,156 @@ inline std::size_t resolve_host_face_index(const Solid& solid, const std::string
     throw std::runtime_error("Host face tag not found: " + tag);
 }
 
+namespace detail {
+
+inline void append_tri_and_normal(TessellatedBody& mesh, const Vec3& a, const Vec3& b, const Vec3& c, std::uint32_t pick_id) {
+    const Vec3 n = (b - a).cross(c - a).norm();
+    const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
+    mesh.vertices.push_back({{static_cast<float>(a.x), static_cast<float>(a.y), static_cast<float>(a.z)},
+                             {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z)}, pick_id});
+    mesh.vertices.push_back({{static_cast<float>(b.x), static_cast<float>(b.y), static_cast<float>(b.z)},
+                             {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z)}, pick_id});
+    mesh.vertices.push_back({{static_cast<float>(c.x), static_cast<float>(c.y), static_cast<float>(c.z)},
+                             {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z)}, pick_id});
+    mesh.triangle_indices.push_back(base);
+    mesh.triangle_indices.push_back(base + 1);
+    mesh.triangle_indices.push_back(base + 2);
+}
+
+inline void append_edge_seg(TessellatedBody& mesh, const Vec3& a, const Vec3& b, std::uint32_t edge_pick_id) {
+    mesh.edge_line_vertices.push_back({{static_cast<float>(a.x), static_cast<float>(a.y), static_cast<float>(a.z)}, edge_pick_id});
+    mesh.edge_line_vertices.push_back({{static_cast<float>(b.x), static_cast<float>(b.y), static_cast<float>(b.z)}, edge_pick_id});
+}
+
+inline void append_box_mesh(TessellatedBody& mesh, const Vec3& pos, const Vec3& sz, std::uint32_t face_pick_id, std::uint32_t edge_pick_id) {
+    const double x0 = pos.x, y0 = pos.y, z0 = pos.z;
+    const double x1 = pos.x + std::max(0.5, sz.x), y1 = pos.y + std::max(0.5, sz.y), z1 = pos.z + std::max(0.5, sz.z);
+    const Vec3 p[8] = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+        {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}
+    };
+    const int quads[6][4] = {
+        {0, 3, 2, 1}, {4, 5, 6, 7},
+        {0, 1, 5, 4}, {1, 2, 6, 5},
+        {2, 3, 7, 6}, {3, 0, 4, 7}
+    };
+    for (const auto& q : quads) {
+        append_tri_and_normal(mesh, p[q[0]], p[q[1]], p[q[2]], face_pick_id);
+        append_tri_and_normal(mesh, p[q[0]], p[q[2]], p[q[3]], face_pick_id);
+    }
+    const int edges[12][2] = {
+        {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
+    };
+    for (const auto& e : edges) append_edge_seg(mesh, p[e[0]], p[e[1]], edge_pick_id);
+}
+
+inline void append_frustum_mesh(TessellatedBody& mesh, const Vec3& base_center, double r_bot, double r_top, double h,
+                                std::uint32_t face_pick_id, std::uint32_t edge_pick_id, int segs = 28) {
+    const double rb = std::max(0.5, r_bot);
+    const double rt = std::max(0.25, r_top);
+    const double hh = std::max(0.5, h);
+    const Vec3 c0 = base_center;
+    const Vec3 c1{base_center.x, base_center.y, base_center.z + hh};
+    std::vector<Vec3> b_ring(static_cast<std::size_t>(segs)), t_ring(static_cast<std::size_t>(segs));
+    for (int i = 0; i < segs; ++i) {
+        const double a = (2.0 * 3.14159265358979323846 * i) / static_cast<double>(segs);
+        const double ca = std::cos(a), sa = std::sin(a);
+        b_ring[static_cast<std::size_t>(i)] = {c0.x + rb * ca, c0.y + rb * sa, c0.z};
+        t_ring[static_cast<std::size_t>(i)] = {c1.x + rt * ca, c1.y + rt * sa, c1.z};
+    }
+    for (int i = 0; i < segs; ++i) {
+        const int j = (i + 1) % segs;
+        const auto ui = static_cast<std::size_t>(i), uj = static_cast<std::size_t>(j);
+        append_tri_and_normal(mesh, b_ring[ui], b_ring[uj], t_ring[uj], face_pick_id);
+        append_tri_and_normal(mesh, b_ring[ui], t_ring[uj], t_ring[ui], face_pick_id);
+        append_tri_and_normal(mesh, c0, b_ring[uj], b_ring[ui], face_pick_id);
+        append_tri_and_normal(mesh, c1, t_ring[ui], t_ring[uj], face_pick_id);
+        append_edge_seg(mesh, b_ring[ui], b_ring[uj], edge_pick_id);
+        append_edge_seg(mesh, t_ring[ui], t_ring[uj], edge_pick_id);
+    }
+}
+
+inline void append_tube_sweep_mesh(TessellatedBody& mesh, const std::vector<Vec3>& path, double radius,
+                                   std::uint32_t face_pick_id, std::uint32_t edge_pick_id, int segs = 16) {
+    if (path.size() < 2) return;
+    const double r = std::max(0.4, radius);
+    std::vector<std::vector<Vec3>> rings;
+    rings.reserve(path.size());
+    for (std::size_t k = 0; k < path.size(); ++k) {
+        Vec3 tang = (k + 1 < path.size()) ? (path[k + 1] - path[k]) : (path[k] - path[k - 1]);
+        if (k > 0 && k + 1 < path.size()) tang = (path[k + 1] - path[k - 1]);
+        if (tang.len() < 1e-9) tang = {0.0, 0.0, 1.0};
+        tang = tang.norm();
+        const Vec3 ref = (std::abs(tang.z) < 0.9) ? Vec3{0.0, 0.0, 1.0} : Vec3{1.0, 0.0, 0.0};
+        const Vec3 u = tang.cross(ref).norm();
+        const Vec3 v = tang.cross(u).norm();
+        std::vector<Vec3> ring(static_cast<std::size_t>(segs));
+        for (int i = 0; i < segs; ++i) {
+            const double a = (2.0 * 3.14159265358979323846 * i) / static_cast<double>(segs);
+            ring[static_cast<std::size_t>(i)] = path[k] + u * (r * std::cos(a)) + v * (r * std::sin(a));
+        }
+        rings.push_back(std::move(ring));
+    }
+    for (std::size_t k = 0; k + 1 < rings.size(); ++k) {
+        for (int i = 0; i < segs; ++i) {
+            const int j = (i + 1) % segs;
+            const auto ui = static_cast<std::size_t>(i), uj = static_cast<std::size_t>(j);
+            append_tri_and_normal(mesh, rings[k][ui], rings[k][uj], rings[k + 1][uj], face_pick_id);
+            append_tri_and_normal(mesh, rings[k][ui], rings[k + 1][uj], rings[k + 1][ui], face_pick_id);
+        }
+        append_edge_seg(mesh, path[k], path[k + 1], edge_pick_id);
+    }
+    for (int i = 0; i < segs; ++i) {
+        const int j = (i + 1) % segs;
+        const auto ui = static_cast<std::size_t>(i), uj = static_cast<std::size_t>(j);
+        append_tri_and_normal(mesh, path.front(), rings.front()[uj], rings.front()[ui], face_pick_id);
+        append_tri_and_normal(mesh, path.back(), rings.back()[ui], rings.back()[uj], face_pick_id);
+        append_edge_seg(mesh, rings.front()[ui], rings.front()[uj], edge_pick_id);
+        append_edge_seg(mesh, rings.back()[ui], rings.back()[uj], edge_pick_id);
+    }
+}
+
+inline void append_mirror_mesh(TessellatedBody& mesh, const Vec3& origin, const Vec3& axis) {
+    const Vec3 n = (axis.len() > 1e-9) ? axis.norm() : Vec3{1.0, 0.0, 0.0};
+    auto reflect_pt = [&](const std::array<float, 3>& p) -> std::array<float, 3> {
+        const Vec3 v{p[0] - origin.x, p[1] - origin.y, p[2] - origin.z};
+        const double d = v.dot(n);
+        const Vec3 r{p[0] - 2.0 * d * n.x, p[1] - 2.0 * d * n.y, p[2] - 2.0 * d * n.z};
+        return {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.z)};
+    };
+    auto reflect_dir = [&](const std::array<float, 3>& dir) -> std::array<float, 3> {
+        const Vec3 v{dir[0], dir[1], dir[2]};
+        const double d = v.dot(n);
+        const Vec3 r{v.x - 2.0 * d * n.x, v.y - 2.0 * d * n.y, v.z - 2.0 * d * n.z};
+        return {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.z)};
+    };
+    const std::uint32_t v_base = static_cast<std::uint32_t>(mesh.vertices.size());
+    const std::size_t orig_idx_n = mesh.triangle_indices.size();
+    const std::size_t orig_edge_n = mesh.edge_line_vertices.size();
+    mesh.vertices.reserve(v_base * 2);
+    for (std::uint32_t i = 0; i < v_base; ++i) {
+        auto v = mesh.vertices[i];
+        v.position = reflect_pt(v.position);
+        v.normal = reflect_dir(v.normal);
+        mesh.vertices.push_back(v);
+    }
+    mesh.triangle_indices.reserve(orig_idx_n * 2);
+    for (std::size_t i = 0; i + 2 < orig_idx_n; i += 3) {
+        // Flip winding under reflection so outward orientation & positive volume are preserved
+        mesh.triangle_indices.push_back(v_base + mesh.triangle_indices[i]);
+        mesh.triangle_indices.push_back(v_base + mesh.triangle_indices[i + 2]);
+        mesh.triangle_indices.push_back(v_base + mesh.triangle_indices[i + 1]);
+    }
+    mesh.edge_line_vertices.reserve(orig_edge_n * 2);
+    for (std::size_t i = 0; i < orig_edge_n; ++i) {
+        auto ev = mesh.edge_line_vertices[i];
+        ev.position = reflect_pt(ev.position);
+        mesh.edge_line_vertices.push_back(ev);
+    }
+}
+
+} // namespace detail
+
 /// Evaluates a ProjectDocument deterministically up to `rollback_count`, skipping suppressed nodes.
 inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord_tol_mm = 0.04) {
     const std::size_t limit = std::min(doc.rollback_count, doc.features.size());
@@ -319,7 +469,8 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
         solid = revolve_profile_on_workplane(base_node->id, base_wp, base_node->profile_pts, chord_tol_mm);
     }
 
-    // Apply sequential 3D secondary features (Shell, FaceBoss, FacePocket, PlaneClip3D)
+    // Apply sequential 3D secondary features (Shell, FaceBoss, FacePocket, PlaneClip3D, PrimitiveBoolean, Patterns)
+    std::vector<const FeatureNode*> analytic_mesh_ops;
     for (const auto* op : post_ops) {
         if (op->type == FeatureType::Shell) {
             apply_shell_top_open(solid, op->id, base_poly_ccw, active_fillets, op->wall_thickness, chord_tol_mm);
@@ -341,37 +492,20 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
         } else if (op->type == FeatureType::PlaneClip3D) {
             solid = clip_polyhedral_solid_by_halfspace(solid, op->id, op->clip_origin, op->clip_normal);
         } else if (op->type == FeatureType::PrimitiveBoolean) {
-            // Evaluate Box/Cylinder/Cone primitive Fuse/Cut on CapTop in pure DCEL
             const std::size_t host_idx = resolve_host_face_index(solid, "CapTop");
             const bool is_cut = (op->bool_op == "Cut");
             const double r = std::max(1.0, op->radius);
-            std::vector<ProfileSegment2D> prof = (op->prim_kind == "Box")
-                ? make_rect_profile_2d(op->wp_origin.x - r, op->wp_origin.y - r, 2.0 * r, 2.0 * r, 0.0)
-                : make_circle_profile_2d({op->wp_origin.x, op->wp_origin.y}, r);
-            apply_face_boss_or_pocket(solid, op->id, host_idx, prof, op->height_or_depth, is_cut, chord_tol_mm);
-        } else if (op->type == FeatureType::Loft) {
-            // Pure DCEL fallback: extrude top-cap loft boss using profile_pts or centered rectangle
-            const std::size_t host_idx = resolve_host_face_index(solid, "CapTop");
-            std::vector<Vec2> pts = op->profile_pts;
-            if (pts.size() < 3) {
-                const double r = std::max(2.0, op->radius);
-                pts = {{op->wp_origin.x - r, op->wp_origin.y - r},
-                       {op->wp_origin.x + r, op->wp_origin.y - r},
-                       {op->wp_origin.x + r, op->wp_origin.y + r},
-                       {op->wp_origin.x - r, op->wp_origin.y + r}};
+            if (!is_cut && op->prim_kind == "Cone") {
+                analytic_mesh_ops.push_back(op);
+            } else {
+                std::vector<ProfileSegment2D> prof = (op->prim_kind == "Box")
+                    ? make_rect_profile_2d(op->wp_origin.x - r, op->wp_origin.y - r, 2.0 * r, 2.0 * r, 0.0)
+                    : make_circle_profile_2d({op->wp_origin.x, op->wp_origin.y}, r);
+                apply_face_boss_or_pocket(solid, op->id, host_idx, prof, op->height_or_depth, is_cut, chord_tol_mm);
             }
-            if (polygon_signed_area_2d(pts) < 0.0) std::reverse(pts.begin(), pts.end());
-            apply_face_boss_or_pocket(solid, op->id, host_idx, fillet_polygon_corners(pts, {}, false), op->height_or_depth, false, chord_tol_mm);
-        } else if (op->type == FeatureType::Sweep) {
-            // Pure DCEL fallback: circular boss approximating pipe base on CapTop
-            const std::size_t host_idx = resolve_host_face_index(solid, "CapTop");
-            const double r = std::max(1.0, op->radius);
-            const Vec2 c = op->sweep_path_pts.empty() ? Vec2{op->wp_origin.x, op->wp_origin.y}
-                                                      : Vec2{op->sweep_path_pts.front().x, op->sweep_path_pts.front().y};
-            apply_face_boss_or_pocket(solid, op->id, host_idx, make_circle_profile_2d(c, r), std::max(2.0, op->height_or_depth), false, chord_tol_mm);
-        } else if (op->type == FeatureType::LinearPattern || op->type == FeatureType::CircularPattern || op->type == FeatureType::Mirror) {
-            // Pattern/Mirror are evaluated analytically in OpenCASCADE; in DCEL fallback add patterned circular lugs on CapTop if safe
-            const std::size_t host_idx = resolve_host_face_index(solid, "CapTop");
+        } else if (op->type == FeatureType::Loft || op->type == FeatureType::Sweep || op->type == FeatureType::Mirror) {
+            analytic_mesh_ops.push_back(op);
+        } else if (op->type == FeatureType::LinearPattern || op->type == FeatureType::CircularPattern) {
             if (op->type == FeatureType::CircularPattern && op->pattern_count >= 2 && op->radius >= 1.5) {
                 const double orbit_r = std::max(6.0, op->pattern_spacing_mm);
                 const std::uint32_t cnt = std::min<std::uint32_t>(op->pattern_count, 8u);
@@ -392,7 +526,7 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
                     const Vec2 c{op->pattern_origin.x + ax.x * op->pattern_spacing_mm * k,
                                  op->pattern_origin.y + ax.y * op->pattern_spacing_mm * k};
                     try {
-                        apply_face_boss_or_pocket(solid, op->id * 100u + k, host_idx,
+                        apply_face_boss_or_pocket(solid, op->id * 100u + k, resolve_host_face_index(solid, "CapTop"),
                                                   make_circle_profile_2d(c, std::min(op->radius, 3.0)),
                                                   std::max(2.0, op->height_or_depth), false, chord_tol_mm);
                     } catch (...) {}
@@ -404,6 +538,55 @@ inline ProjectBuildResult build_project(const ProjectDocument& doc, double chord
     ProjectBuildResult res;
     res.manifold = solid.verify_manifold();
     res.mesh = tessellate_solid(solid, chord_tol_mm);
+
+    // Evaluate analytic Loft, Pipe Sweep, Cone Boss, and Mirror directly in core C++20 (Android/macOS/Web/Desktop parity!)
+    for (const auto* op : analytic_mesh_ops) {
+        const std::uint32_t f_pick = (4u << 28) | (500u + op->id);
+        const std::uint32_t e_pick = (2u << 28) | (500u + op->id);
+        if (op->type == FeatureType::Loft) {
+            const double rb = std::max(2.0, op->radius);
+            const double rt = std::max(0.8, rb * std::clamp(op->top_scale, 0.15, 2.0));
+            detail::append_frustum_mesh(res.mesh, op->wp_origin, rb, rt, std::max(1.0, op->height_or_depth), f_pick, e_pick);
+        } else if (op->type == FeatureType::PrimitiveBoolean && op->prim_kind == "Cone") {
+            const double rb = std::max(1.5, op->radius);
+            detail::append_frustum_mesh(res.mesh, op->wp_origin, rb, 0.35, std::max(1.0, op->height_or_depth), f_pick, e_pick);
+        } else if (op->type == FeatureType::Sweep) {
+            std::vector<Vec3> path = op->sweep_path_pts;
+            if (path.size() < 2) {
+                path = {op->wp_origin,
+                        {op->wp_origin.x, op->wp_origin.y, op->wp_origin.z + std::max(4.0, op->height_or_depth)},
+                        {op->wp_origin.x + 12.0, op->wp_origin.y, op->wp_origin.z + std::max(4.0, op->height_or_depth) + 4.0}};
+            }
+            detail::append_tube_sweep_mesh(res.mesh, path, std::max(0.8, op->radius), f_pick, e_pick);
+        } else if (op->type == FeatureType::Mirror) {
+            detail::append_mirror_mesh(res.mesh, op->pattern_origin, op->pattern_axis);
+        }
+    }
+
+    // Evaluate Multi-Body Assembly instances + AssemblyMate offsets directly in core C++20!
+    for (const auto& b : doc.bodies) {
+        Vec3 pos = b.position;
+        for (const auto& m : doc.mates) {
+            if (m.body_b == b.id) {
+                const Vec3 ax = (m.axis.len() > 1e-9) ? m.axis.norm() : Vec3{0.0, 0.0, 1.0};
+                if (m.kind == "Coincident" || m.kind == "Distance") {
+                    pos = m.anchor_a + ax * m.offset_mm;
+                } else if (m.kind == "Concentric") {
+                    pos = {m.anchor_a.x, m.anchor_a.y, pos.z};
+                }
+            }
+        }
+        const std::uint32_t f_pick = (4u << 28) | (1000u + b.id);
+        const std::uint32_t e_pick = (2u << 28) | (1000u + b.id);
+        if (b.prim_kind == "Cylinder") {
+            detail::append_frustum_mesh(res.mesh, pos, b.size_or_r_h.x, b.size_or_r_h.x, b.size_or_r_h.z, f_pick, e_pick);
+        } else if (b.prim_kind == "Cone") {
+            detail::append_frustum_mesh(res.mesh, pos, b.size_or_r_h.x, b.size_or_r_h.y, b.size_or_r_h.z, f_pick, e_pick);
+        } else {
+            detail::append_box_mesh(res.mesh, pos, b.size_or_r_h, f_pick, e_pick);
+        }
+    }
+
     res.mesh_volume_mm3 = res.mesh.mesh_volume_mm3();
     res.mesh_surface_area_mm2 = res.mesh.mesh_surface_area_mm2();
     res.active_feature_count = active_cnt;

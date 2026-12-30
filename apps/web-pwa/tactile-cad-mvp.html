@@ -1407,9 +1407,11 @@ const state = {
   sketchDof: null,
   sketchPlane: { origin: [0, 0, 18], normal: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0], custom: false },
   sketchEntities: [], // multi-entity 2D sketch graph (Line, Circle, Rect)
+  sketchPredictedPts: [], // Pointer Events L3 getPredictedEvents() low-latency ink
   sketchConstraints: [], // [{ kind, glyph, x, y, a, b }]
   selectedSketchIds: [], // indices into sketchEntities for tap-pair constraint authoring
-  stylus: { active: false, pressure: 0, tiltX: 0, tiltY: 0, coalescedCount: 0 },
+  cppHudLayout: null, // compiled C++20 WASM tcad_core_solve_hud_layout result
+  stylus: { active: false, pressure: 0, tiltX: 0, tiltY: 0, coalescedCount: 0, predictedCount: 0 },
   buildAbort: null,
   zenMode: false,
   hintsDismissed: false,
@@ -1877,6 +1879,51 @@ function drawOverlay(vp, dpr) {
         if (!sp) return;
         if (i === 0) ovCtx.moveTo(sp.x, sp.y); else ovCtx.lineTo(sp.x, sp.y);
       });
+      ovCtx.stroke();
+    }
+    if (state.sketchPredictedPts.length > 0 && state.sketchRawStroke.length > 0) {
+      // Low-latency Pointer Events L3 getPredictedEvents() translucent lead-in ink
+      const tail = state.sketchRawStroke[state.sketchRawStroke.length - 1];
+      const sp0 = project3D([tail[0], tail[1], zPlane + 0.22], vp, window.innerWidth, window.innerHeight);
+      if (sp0) {
+        ovCtx.save();
+        ovCtx.strokeStyle = "rgba(14, 165, 233, 0.45)";
+        ovCtx.lineWidth = 2.0;
+        ovCtx.setLineDash([4, 3]);
+        ovCtx.beginPath(); ovCtx.moveTo(sp0.x, sp0.y);
+        for (const pt of state.sketchPredictedPts) {
+          const sp = project3D([pt[0], pt[1], zPlane + 0.22], vp, window.innerWidth, window.innerHeight);
+          if (sp) ovCtx.lineTo(sp.x, sp.y);
+        }
+        ovCtx.stroke();
+        ovCtx.restore();
+      }
+    }
+    // Render persisted multi-entity sketch geometry (user-drawn circles, rects, lines)
+    for (let ei = 0; ei < state.sketchEntities.length; ++ei) {
+      const ent = state.sketchEntities[ei];
+      const isSel = state.selectedSketchIds.includes(ei);
+      ovCtx.strokeStyle = isSel ? "#b86e18" : "rgba(12, 122, 107, 0.72)";
+      ovCtx.lineWidth = isSel ? 3.0 : 2.0;
+      ovCtx.beginPath();
+      if (ent.kind === "circle") {
+        for (let k = 0; k <= 36; ++k) {
+          const ang = (2 * Math.PI * k) / 36;
+          const sp = project3D([ent.cx + ent.r * Math.cos(ang), ent.cy + ent.r * Math.sin(ang), zPlane + 0.26], vp, window.innerWidth, window.innerHeight);
+          if (sp) { if (k === 0) ovCtx.moveTo(sp.x, sp.y); else ovCtx.lineTo(sp.x, sp.y); }
+        }
+        ovCtx.closePath();
+      } else if (ent.kind === "line") {
+        const p0 = project3D([ent.x0, ent.y0, zPlane + 0.26], vp, window.innerWidth, window.innerHeight);
+        const p1 = project3D([ent.x1, ent.y1, zPlane + 0.26], vp, window.innerWidth, window.innerHeight);
+        if (p0 && p1) { ovCtx.moveTo(p0.x, p0.y); ovCtx.lineTo(p1.x, p1.y); }
+      } else if (ent.kind === "rect") {
+        const pts = [[ent.x, ent.y], [ent.x + ent.w, ent.y], [ent.x + ent.w, ent.y + ent.h], [ent.x, ent.y + ent.h], [ent.x, ent.y]];
+        pts.forEach((p, idx) => {
+          const sp = project3D([p[0], p[1], zPlane + 0.26], vp, window.innerWidth, window.innerHeight);
+          if (sp) { if (idx === 0) ovCtx.moveTo(sp.x, sp.y); else ovCtx.lineTo(sp.x, sp.y); }
+        });
+      }
       ovCtx.stroke();
     }
     if (state.sketchShape) {
@@ -2742,6 +2789,32 @@ function updateHud() {
     state: state.fsmState, inspectorDetent: state.inspectorDetent,
     actionCount, anchor: null, touch: state.touchPoint,
   });
+  // Single-source-of-truth compiled C++20 LayoutSolver via Emscripten WASM when available
+  if (state.cppWasm && typeof state.cppWasm.ccall === "function") {
+    try {
+      const hx = foldHingePx ? foldHingePx.x : 0, hy = foldHingePx ? foldHingePx.y : 0;
+      const hw = foldHingePx ? foldHingePx.w : 0, hh = foldHingePx ? foldHingePx.h : 0;
+      const tx = state.touchPoint ? state.touchPoint.x : 0, ty = state.touchPoint ? state.touchPoint.y : 0;
+      const rawCpp = state.cppWasm.ccall(
+        "tcad_core_solve_hud_layout", "string",
+        ["number","number","number","number","number","number","number","number","number","number","number","number","number","number","number"],
+        [env.widthPx, env.heightPx, env.dpiX, env.modality, env.handedness,
+         state.fsmState, state.inspectorDetent,
+         foldHingePx ? 1 : 0, hx, hy, hw, hh,
+         state.touchPoint ? 1 : 0, tx, ty]
+      );
+      if (rawCpp && rawCpp.startsWith("{")) {
+        const cppL = JSON.parse(rawCpp);
+        state.cppHudLayout = cppL;
+        layout.cppSolved = true;
+        layout.invariantsValid = Boolean(cppL.invariants_valid);
+        if (cppL.loupe && cppL.loupe.visible && layout.loupe) {
+          layout.loupe.x = cppL.loupe.x; layout.loupe.y = cppL.loupe.y;
+          layout.loupe.w = cppL.loupe.w; layout.loupe.h = cppL.loupe.h;
+        }
+      }
+    } catch {}
+  }
   state.layout = layout;
 
   const topBar = document.getElementById("top-bar");
@@ -3042,6 +3115,15 @@ glCanvas.addEventListener("pointermove", (e) => {
       const wp = screenToTopPlane(s.clientX, s.clientY);
       if (wp) state.sketchRawStroke.push(wp);
     }
+    state.sketchPredictedPts = [];
+    if (typeof e.getPredictedEvents === "function") {
+      const pred = e.getPredictedEvents();
+      state.stylus.predictedCount += pred.length;
+      for (const ps of pred) {
+        const wp = screenToTopPlane(ps.clientX, ps.clientY);
+        if (wp) state.sketchPredictedPts.push(wp);
+      }
+    }
     // 250 ms Hold-to-Regularize mid-stroke (snaps live while nib is held steady!)
     clearTimeout(state.sketchHoldTimer);
     if (state.sketchRawStroke.length >= 6) {
@@ -3160,7 +3242,14 @@ glCanvas.addEventListener("pointerup", (e) => {
   if (pointers.size < 2) mid0 = null;
 
   if (state.fsmState === CadState.SketchActive && state.sketchRawStroke.length >= 4 && pointers.size === 0) {
+    state.sketchPredictedPts = [];
     state.sketchShape = regularizeSketchStroke(state.sketchRawStroke);
+    if (state.sketchShape) {
+      const ent = { ...state.sketchShape, id: state.sketchEntities.length + 1 };
+      state.sketchEntities.push(ent);
+      const idx = state.sketchEntities.length - 1;
+      state.selectedSketchIds = state.selectedSketchIds.slice(-1).concat([idx]);
+    }
     solveSketchConstraintsAsync(state.sketchShape);
     completeCoachStep(2);
     updateHud(); renderScene();
@@ -3652,42 +3741,69 @@ window.__TACTILE_CAD__ = {
     return (await r.json()).report;
   },
   applySketchPairConstraint: async (kind) => {
-    // Supports TangentLineCircle, Concentric, Parallel, Perpendicular, EqualLength, SymmetricLine, Angle
+    // Live multi-entity DogLeg constraint solver acting directly on user-drawn state.sketchEntities
     const glyphMap = {
       TangentLineCircle: "T", Concentric: "◎", Parallel: "∥",
       Perpendicular: "⊥", EqualLength: "=", SymmetricLine: "↔", Angle: "∠",
     };
-    const graph = (kind === "TangentLineCircle") ? {
-      points: [[10, 10], [50, 10], [30, 22]],
-      circles: [{ center: 2, radius: 9.0 }],
-      constraints: [
-        { kind: "Fixed", p0: 0, x: 10, y: 10 },
-        { kind: "Fixed", p0: 1, x: 50, y: 10 },
-        { kind: "Radius", c0: 0, value: 9.0 },
-        { kind: "TangentLineCircle", p0: 0, p1: 1, c0: 0 },
-      ],
-    } : (kind === "Concentric") ? {
-      points: [[30, 20], [34, 23]],
-      circles: [{ center: 0, radius: 12.0 }, { center: 1, radius: 6.0 }],
-      constraints: [
-        { kind: "Fixed", p0: 0, x: 30, y: 20 },
-        { kind: "Radius", c0: 0, value: 12.0 },
-        { kind: "Radius", c0: 1, value: 6.0 },
-        { kind: "Concentric", c0: 0, c1: 1 },
-      ],
-    } : {
-      points: [[10, 10], [35, 10.4], [10, 24], [35.3, 24.1]],
-      constraints: [
-        { kind: "Fixed", p0: 0, x: 10, y: 10 },
-        { kind: "Horizontal", p0: 0, p1: 1 },
-        { kind: "Distance", p0: 0, p1: 1, value: 25.0 },
-        { kind: kind, p0: 0, p1: 1, p2: 2, p3: 3, value: Math.PI / 4 },
-      ],
-    };
+    let graph = null;
+    let targetEntities = [];
+    if (kind === "TangentLineCircle") {
+      let line = state.sketchEntities.find(e => e.kind === "line");
+      let circ = state.sketchEntities.find(e => e.kind === "circle");
+      if (!line) { line = { id: state.sketchEntities.length + 1, kind: "line", x0: 10, y0: 10, x1: 50, y1: 10 }; state.sketchEntities.push(line); }
+      if (!circ) { circ = { id: state.sketchEntities.length + 1, kind: "circle", cx: 30, cy: 22, r: 9.0 }; state.sketchEntities.push(circ); }
+      targetEntities = [line, circ];
+      graph = {
+        points: [[line.x0, line.y0], [line.x1, line.y1], [circ.cx, circ.cy]],
+        circles: [{ center: 2, radius: circ.r }],
+        constraints: [
+          { kind: "Fixed", p0: 0, x: line.x0, y: line.y0 },
+          { kind: "Fixed", p0: 1, x: line.x1, y: line.y1 },
+          { kind: "Radius", c0: 0, value: circ.r },
+          { kind: "TangentLineCircle", p0: 0, p1: 1, c0: 0 },
+        ],
+      };
+    } else if (kind === "Concentric") {
+      const circles = state.sketchEntities.filter(e => e.kind === "circle");
+      let c0 = circles[circles.length - 2], c1 = circles[circles.length - 1];
+      if (!c0) { c0 = { id: state.sketchEntities.length + 1, kind: "circle", cx: 30, cy: 20, r: 12.0 }; state.sketchEntities.push(c0); }
+      if (!c1 || c1 === c0) { c1 = { id: state.sketchEntities.length + 1, kind: "circle", cx: c0.cx + 4, cy: c0.cy + 3, r: 6.0 }; state.sketchEntities.push(c1); }
+      targetEntities = [c0, c1];
+      graph = {
+        points: [[c0.cx, c0.cy], [c1.cx, c1.cy]],
+        circles: [{ center: 0, radius: c0.r }, { center: 1, radius: c1.r }],
+        constraints: [
+          { kind: "Fixed", p0: 0, x: c0.cx, y: c0.cy },
+          { kind: "Radius", c0: 0, value: c0.r },
+          { kind: "Radius", c0: 1, value: c1.r },
+          { kind: "Concentric", c0: 0, c1: 1 },
+        ],
+      };
+    } else {
+      graph = {
+        points: [[10, 10], [35, 10.4], [10, 24], [35.3, 24.1]],
+        constraints: [
+          { kind: "Fixed", p0: 0, x: 10, y: 10 },
+          { kind: "Horizontal", p0: 0, p1: 1 },
+          { kind: "Distance", p0: 0, p1: 1, value: 25.0 },
+          { kind: kind, p0: 0, p1: 1, p2: 2, p3: 3, value: Math.PI / 4 },
+        ],
+      };
+    }
     const rep = await window.__TACTILE_CAD__.solveSketchGraph(graph);
-    if (rep) {
+    if (rep && Array.isArray(rep.points)) {
       state.sketchDof = rep;
-      const pt = rep.points?.[0] || [30, 20];
+      if (kind === "TangentLineCircle" && targetEntities.length === 2 && rep.points.length >= 3) {
+        targetEntities[1].cx = Number(rep.points[2][0].toFixed(3));
+        targetEntities[1].cy = Number(rep.points[2][1].toFixed(3));
+        state.sketchShape = targetEntities[1];
+      } else if (kind === "Concentric" && targetEntities.length === 2 && rep.points.length >= 2) {
+        targetEntities[1].cx = Number(rep.points[1][0].toFixed(3));
+        targetEntities[1].cy = Number(rep.points[1][1].toFixed(3));
+        state.sketchShape = targetEntities[1];
+      }
+      const pt = rep.points[rep.points.length - 1] || rep.points[0] || [30, 20];
       state.sketchConstraints.push({ kind, glyph: glyphMap[kind] || "C", x: pt[0], y: pt[1] });
       renderScene();
     }
@@ -3750,6 +3866,15 @@ window.__TACTILE_CAD__ = {
   });
   try {
     if (localStorage.getItem("tactilecad_coach_seen_v1") === "1") state.coachStep = -1;
+    const saved = localStorage.getItem("tactilecad_autosave_v3");
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (parsed && Array.isArray(parsed.features) && parsed.features.length > 0) {
+        state.undoStack.push(JSON.stringify(state.doc));
+        state.doc = parsed;
+        showToast(`Recovered autosaved '${parsed.name || "Part"}'`);
+      }
+    }
   } catch {}
   populateGestureSheet();
   await initWasmCore();

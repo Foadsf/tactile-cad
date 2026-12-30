@@ -34,6 +34,17 @@ struct HudUniform {
     _pad: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudAction {
+    PushPlus,
+    PushMinus,
+    ToggleChamfer,
+    Undo,
+    Redo,
+    ExportStep,
+    ResetView,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct HudCapsule {
@@ -703,6 +714,100 @@ impl CadRenderer {
         out
     }
 
+    /// Maps a click/tap coordinate against the rendered SDF HUD capsules into a semantic CAD action.
+    pub fn hit_test_hud_capsule(px: f32, py: f32, width: u32, height: u32, selected_pick_id: u32) -> Option<HudAction> {
+        let caps = Self::default_hud_capsules(width, height, selected_pick_id);
+        let selected = selected_pick_id != 0;
+        // Top-left identity pill -> ResetView
+        if let Some(id_pill) = caps.first() {
+            let [x, y, w, h] = id_pill.rect_px;
+            if px >= x && px <= x + w && py >= y && py <= y + h {
+                return Some(HudAction::ResetView);
+            }
+        }
+        // Bottom context bar buttons start at index 3
+        let actions: &[HudAction] = if selected {
+            &[HudAction::PushPlus, HudAction::PushMinus, HudAction::ToggleChamfer, HudAction::Undo, HudAction::ExportStep]
+        } else {
+            &[HudAction::PushPlus, HudAction::ToggleChamfer, HudAction::Undo, HudAction::Redo]
+        };
+        for (idx, act) in actions.iter().enumerate() {
+            if let Some(c) = caps.get(3 + idx) {
+                let [x, y, w, h] = c.rect_px;
+                if px >= x && px <= x + w && py >= y && py <= y + h {
+                    return Some(*act);
+                }
+            }
+        }
+        None
+    }
+
+    /// Renders a full 2-pass frame (Studio PBR + Edges + Grid + Depth GTAO + SDF HUD) offscreen and returns RGBA8 bytes.
+    pub fn render_offscreen_rgba8(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        camera: &OrbitCamera,
+        selected_pick_id: u32,
+    ) -> Vec<u8> {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen-rgba8"),
+            size: wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.surface_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.render(device, queue, &view, camera, selected_pick_id);
+
+        let unpadded = self.width * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded = ((unpadded + align - 1) / align) * align;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offscreen-readback"),
+            size: (padded * self.height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("offscreen-copy") });
+        enc.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &readback,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+        );
+        queue.submit(std::iter::once(enc.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| { let _ = tx.send(res); });
+        device.poll(wgpu::Maintain::Wait);
+        let mut out = Vec::with_capacity((self.width * self.height * 4) as usize);
+        if rx.recv().ok().and_then(|r| r.ok()).is_some() {
+            let mapped = slice.get_mapped_range();
+            for row in 0..self.height as usize {
+                let s = row * padded as usize;
+                out.extend_from_slice(&mapped[s..s + (self.width as usize * 4)]);
+            }
+        }
+        readback.unmap();
+        out
+    }
+
     pub fn render(
         &self,
         device: &wgpu::Device,
@@ -1006,5 +1111,74 @@ mod tests {
             assert!(c.rect_px[0] >= 0.0 && c.rect_px[1] >= 0.0);
             assert!(c.rect_px[0] + c.rect_px[2] <= 1280.0);
         }
+        // Hit-testing interactive SDF HUD capsules
+        let b0 = sel[3].rect_px;
+        assert_eq!(
+            CadRenderer::hit_test_hud_capsule(b0[0] + b0[2] * 0.5, b0[1] + b0[3] * 0.5, 1280, 720, pack_pick_id(TopoKind::Edge, 4)),
+            Some(HudAction::PushPlus)
+        );
+        assert_eq!(CadRenderer::hit_test_hud_capsule(640.0, 360.0, 1280, 720, 0), None);
+    }
+
+    #[test]
+    fn test_headless_wgpu_render_parity() {
+        use cad_brep::{fillet_polygon_corners, AnalyticRustKernel, GeometryKernel, ThroughHoleSpec};
+        use cad_math::Vec2;
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .or_else(|| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: true,
+            }))
+        });
+        let Some(adapter) = adapter else {
+            eprintln!("[SKIP] No hardware or software wgpu adapter available");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("headless-parity-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+                memory_hints: wgpu::MemoryHints::default(),
+            },
+            None,
+        ))
+        .expect("request headless wgpu device");
+
+        let kernel = AnalyticRustKernel;
+        let poly = vec![Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0), Vec2::new(50.0, 30.0), Vec2::new(0.0, 30.0)];
+        let segs = fillet_polygon_corners(&poly, &[(0, 4.0), (1, 4.0), (2, 4.0), (3, 4.0)], false).expect("fillet");
+        let holes = vec![ThroughHoleSpec { id: 1, center: Vec2::new(25.0, 15.0), radius: 5.0 }];
+        let solid = kernel.build_extruded_part(1, &segs, &holes, 14.0).expect("plate");
+        let mesh = kernel.tessellate(&solid, 0.05);
+
+        let mut renderer = CadRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 320, 200);
+        renderer.upload_meshes(&device, &[mesh]);
+
+        let cam = OrbitCamera::default();
+        let rgba = renderer.render_offscreen_rgba8(&device, &queue, &cam, 0);
+        assert_eq!(rgba.len(), 320 * 200 * 4);
+        // Verify rendered image contains distinct shaded geometry + HUD pixels (not uniform clear)
+        let mut non_bg = 0usize;
+        for px in rgba.chunks_exact(4) {
+            if (px[0] as i32 - 244).abs() > 14 || (px[1] as i32 - 241).abs() > 14 || (px[2] as i32 - 234).abs() > 14 {
+                non_bg += 1;
+            }
+        }
+        assert!(non_bg > 2000, "Expected >2000 shaded/HUD pixels in headless wgpu parity render, got {non_bg}");
+        let hit = renderer.pick_at(&device, &queue, &cam, 160, 100, 18);
+        assert!(hit.is_some(), "Expected valid R32Uint GPU pick hit at viewport center");
+        eprintln!("[WGPU HEADLESS PARITY PASS] adapter='{}' non_bg_pixels={} center_pick={:?}", adapter.get_info().name, non_bg, hit);
     }
 }
