@@ -386,47 +386,50 @@ jobs:
             apps/native-qt/src/main.cpp build/libtactile_cad.a build/occt_bridge.o \
             $QT_LIBS $OCCT_LIBS -lglew32 -lopengl32 -o build/tcad-studio.exe
 
+          # 3. Stage portable Windows bundle & deploy ALL Qt6/OCCT/GLEW/UCRT64 DLLs inside MSYS2 UCRT64
+          STAGE="build/TactileCAD-v${VER}-windows-x86_64"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/assets/icons" "$STAGE/platforms" "$STAGE/licenses"
+          cp build/tcad-studio.exe "$STAGE/"
+          cp build/tcad-occt-cli.exe "$STAGE/"
+          cp "dist/windows/tcad-cli-v${VER}-windows-x86_64.exe" "$STAGE/tcad-cli.exe"
+          cp assets/icons/*.png "$STAGE/assets/icons/"
+          cp LICENSE-MIT LICENSE-APACHE adapters/occt/LICENSE-LGPL-2.1 "$STAGE/licenses/"
+
+          if command -v windeployqt6 >/dev/null 2>&1; then
+            windeployqt6 --no-translations --no-compiler-runtime "$STAGE/tcad-studio.exe" || true
+          fi
+          if [ ! -f "$STAGE/platforms/qwindows.dll" ] && [ -f "/ucrt64/share/qt6/plugins/platforms/qwindows.dll" ]; then
+            cp /ucrt64/share/qt6/plugins/platforms/qwindows.dll "$STAGE/platforms/"
+          fi
+          # Transitive DLL closure from /ucrt64/bin (covers OCCT, Qt6, GLEW, HarfBuzz, ICU, FreeType, MinGW runtime)
+          for pass in 1 2; do
+            ldd "$STAGE/tcad-studio.exe" "$STAGE/tcad-occt-cli.exe" "$STAGE"/platforms/*.dll "$STAGE"/*.dll 2>/dev/null \
+              | awk '/=> \/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
+                [ -f "$dll" ] && cp -u "$dll" "$STAGE/"
+              done
+          done
+          echo "Bundled $(ls -1 "$STAGE"/*.dll | wc -l) UCRT64/Qt6/OCCT DLLs into portable Windows stage"
+
       - name: Build Rust wgpu Windows x86_64 monolithic binary & package portable ZIP
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $VER = "${{ needs.meta.outputs.version }}"
           cargo build --release --manifest-path rust\shells\desktop-winit\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
           Copy-Item "rust\shells\desktop-winit\target\release\tactile-cad-desktop.exe" "dist\windows\tactile-cad-desktop-v${VER}-windows-x86_64.exe" -Force
 
           $stage = "build\TactileCAD-v${VER}-windows-x86_64"
-          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-          New-Item -ItemType Directory -Force "$stage\assets\icons","$stage\platforms","$stage\licenses" | Out-Null
-          Copy-Item "build\tcad-studio.exe" "$stage\"
-          Copy-Item "build\tcad-occt-cli.exe" "$stage\"
-          Copy-Item "dist\windows\tcad-cli-v${VER}-windows-x86_64.exe" "$stage\tcad-cli.exe"
-          Copy-Item "dist\windows\tactile-cad-desktop-v${VER}-windows-x86_64.exe" "$stage\tactile-cad-desktop.exe"
-          Copy-Item "assets\icons\*.png" "$stage\assets\icons\"
-          Copy-Item "LICENSE-MIT","LICENSE-APACHE","adapters\occt\LICENSE-LGPL-2.1" "$stage\licenses\"
+          Copy-Item "dist\windows\tactile-cad-desktop-v${VER}-windows-x86_64.exe" "$stage\tactile-cad-desktop.exe" -Force
 
-          # Deploy Qt6 + OCCT + GLEW + UCRT64 runtime DLLs so it runs from any USB stick with zero install
-          $ucrt = "C:\msys64\ucrt64\bin"
-          $env:PATH = "$ucrt;$env:PATH"
-          if (Test-Path "$ucrt\windeployqt6.exe") {
-            & "$ucrt\windeployqt6.exe" --no-translations --no-compiler-runtime "$stage\tcad-studio.exe"
-          }
-          if (-not (Test-Path "$stage\platforms\qwindows.dll") -and (Test-Path "C:\msys64\ucrt64\share\qt6\plugins\platforms\qwindows.dll")) {
-            Copy-Item "C:\msys64\ucrt64\share\qt6\plugins\platforms\qwindows.dll" "$stage\platforms\" -Force
-          }
-          $lddTargets = @("$stage\tcad-studio.exe", "$stage\tcad-occt-cli.exe")
-          if (Test-Path "$stage\platforms\qwindows.dll") { $lddTargets += "$stage\platforms\qwindows.dll" }
-          $lddOut = & "C:\msys64\usr\bin\ldd.exe" @lddTargets
-          foreach ($line in $lddOut) {
-            if ($line -match "=>\s+(/ucrt64/bin/[^\s]+\.dll)") {
-              $winDll = "C:\msys64" + ($Matches[1] -replace "/", "\")
-              if (Test-Path $winDll) { Copy-Item $winDll "$stage\" -Force }
-            }
-          }
-          # Verify self-contained portability with clean system-only PATH (no MSYS2 in PATH!)
+          # Verify self-contained portability with clean Windows-only PATH (ZERO MSYS2 on PATH!)
           $savedPath = $env:PATH
           $env:PATH = "C:\Windows\System32;C:\Windows"
           & "$stage\tcad-cli.exe" layout-solve --w 390 --h 844 --dpi 160 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Clean-PATH tcad-cli.exe failed ($LASTEXITCODE)" }
           & "$stage\tcad-occt-cli.exe" housing --w 60 --d 40 --h 15 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Clean-PATH tcad-occt-cli.exe failed ($LASTEXITCODE)" }
           $env:PATH = $savedPath
 
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\windows\tactile-cad-v${VER}-windows-x86_64-portable.zip" -Force
