@@ -223,6 +223,40 @@ struct TopoNameTable {
         }
     }
 
+    // Pure geometric canonical sort key so topological names NEVER depend on OCCT heap pointer-hash iteration order!
+    static std::tuple<int, long long, long long, long long, long long, long long, long long, long long>
+    canonical_shape_key(const TopoDS_Shape& s) {
+        auto q = [](double v) -> long long { return static_cast<long long>(std::llround(v * 100.0)); };
+        if (s.ShapeType() == TopAbs_FACE) {
+            const TopoDS_Face f = TopoDS::Face(s);
+            BRepAdaptor_Surface surf(f, Standard_True);
+            const int stype = static_cast<int>(surf.GetType());
+            GProp_GProps gp; BRepGProp::SurfaceProperties(f, gp, 1e-4);
+            const gp_Pnt c = gp.CentreOfMass();
+            const double area = gp.Mass();
+            double nx = 0.0, ny = 0.0, nz = 0.0;
+            if (surf.GetType() == GeomAbs_Plane) {
+                gp_Dir n = surf.Plane().Axis().Direction();
+                if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+                nx = n.X(); ny = n.Y(); nz = n.Z();
+            }
+            return {stype, q(area), q(c.X()), q(c.Y()), q(c.Z()), q(nx * 10.0), q(ny * 10.0), q(nz * 10.0)};
+        }
+        if (s.ShapeType() == TopAbs_EDGE) {
+            const TopoDS_Edge e = TopoDS::Edge(s);
+            if (BRep_Tool::Degenerated(e)) return {-1, 0, 0, 0, 0, 0, 0, 0};
+            BRepAdaptor_Curve crv(e);
+            const int ctype = static_cast<int>(crv.GetType());
+            const double f0 = crv.FirstParameter(), f1 = crv.LastParameter();
+            const gp_Pnt a = crv.Value(f0), b = crv.Value(f1), m = crv.Value(0.5 * (f0 + f1));
+            GProp_GProps gp; BRepGProp::LinearProperties(e, gp);
+            const double len = gp.Mass();
+            const gp_Pnt pmin = (std::make_tuple(q(a.X()), q(a.Y()), q(a.Z())) <= std::make_tuple(q(b.X()), q(b.Y()), q(b.Z()))) ? a : b;
+            return {ctype, q(len), q(m.X()), q(m.Y()), q(m.Z()), q(pmin.X()), q(pmin.Y()), q(pmin.Z())};
+        }
+        return {0, 0, 0, 0, 0, 0, 0, 0};
+    }
+
     // Propagate names through any BRepBuilderAPI_MakeShape (Boolean, Fillet, Chamfer, Shell, Prism)
     template <typename OpT>
     void propagate_from_op(OpT& op, const TopoDS_Shape& new_body) {
@@ -246,11 +280,16 @@ struct TopoNameTable {
             if (old_s.IsNull()) continue;
             const TopTools_ListOfShape& mod = op.Modified(old_s);
             if (!mod.IsEmpty()) {
+                std::vector<TopoDS_Shape> ms;
                 for (TopTools_ListIteratorOfListOfShape it(mod); it.More(); it.Next()) {
-                    if (it.Value().ShapeType() == old_s.ShapeType()) {
-                        assign_unique(it.Value(), old_name);
-                    }
+                    if (it.Value().ShapeType() == old_s.ShapeType()) ms.push_back(it.Value());
                 }
+                if (ms.size() > 1) {
+                    std::sort(ms.begin(), ms.end(), [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+                        return canonical_shape_key(a) < canonical_shape_key(b);
+                    });
+                }
+                for (const auto& s : ms) assign_unique(s, old_name);
             } else if (!op.IsDeleted(old_s)) {
                 assign_unique(old_s, old_name);
             }
@@ -285,11 +324,16 @@ struct TopoNameTable {
             if (BRepTools_History::IsSupportedType(old_s)) {
                 const TopTools_ListOfShape& mod = hist->Modified(old_s);
                 if (!mod.IsEmpty()) {
+                    std::vector<TopoDS_Shape> ms;
                     for (TopTools_ListIteratorOfListOfShape it(mod); it.More(); it.Next()) {
-                        if (it.Value().ShapeType() == old_s.ShapeType()) {
-                            assign_unique(it.Value(), old_name);
-                        }
+                        if (it.Value().ShapeType() == old_s.ShapeType()) ms.push_back(it.Value());
                     }
+                    if (ms.size() > 1) {
+                        std::sort(ms.begin(), ms.end(), [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+                            return canonical_shape_key(a) < canonical_shape_key(b);
+                        });
+                    }
+                    for (const auto& s : ms) assign_unique(s, old_name);
                     continue;
                 }
                 if (hist->IsRemoved(old_s)) continue;
@@ -305,17 +349,29 @@ struct TopoNameTable {
         TopTools_IndexedMapOfShape faces, edges;
         TopExp::MapShapes(body, TopAbs_FACE, faces);
         TopExp::MapShapes(body, TopAbs_EDGE, edges);
-        int fi = 0;
+
+        std::vector<TopoDS_Shape> unnamed_faces;
         for (int i = 1; i <= faces.Extent(); ++i) {
-            if (get(faces(i)).empty()) {
-                set(faces(i), "F:" + std::to_string(fid) + ":" + tag + ":" + std::to_string(fi++));
-            }
+            if (get(faces(i)).empty()) unnamed_faces.push_back(faces(i));
         }
-        int ei = 0;
+        std::sort(unnamed_faces.begin(), unnamed_faces.end(), [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+            return canonical_shape_key(a) < canonical_shape_key(b);
+        });
+        int fi = 0;
+        for (const auto& f : unnamed_faces) {
+            set(f, "F:" + std::to_string(fid) + ":" + tag + ":" + std::to_string(fi++));
+        }
+
+        std::vector<TopoDS_Shape> unnamed_edges;
         for (int i = 1; i <= edges.Extent(); ++i) {
-            if (get(edges(i)).empty()) {
-                set(edges(i), "E:" + std::to_string(fid) + ":" + tag + ":" + std::to_string(ei++));
-            }
+            if (get(edges(i)).empty()) unnamed_edges.push_back(edges(i));
+        }
+        std::sort(unnamed_edges.begin(), unnamed_edges.end(), [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+            return canonical_shape_key(a) < canonical_shape_key(b);
+        });
+        int ei = 0;
+        for (const auto& e : unnamed_edges) {
+            set(e, "E:" + std::to_string(fid) + ":" + tag + ":" + std::to_string(ei++));
         }
     }
 };

@@ -262,14 +262,25 @@ int main(int argc, char** argv) {
             }
 
             // Invariant 3: Undo then Redo gives same volume to 0.001%
+            auto dump_doc = [&](const char* tag) {
+                std::cerr << "  [" << tag << "] feats=" << sess.doc().features.size() << " valid=" << sess.outcome().valid << " err='" << sess.outcome().first_error << "'\n";
+                for (const auto& fn : sess.doc().features) {
+                    std::cerr << "    #" << fn.id << " type=" << static_cast<int>(fn.type) << " name=" << fn.name
+                              << " sup=" << fn.suppressed << " op=" << fn.extrude_op << " val=" << fn.height_or_depth
+                              << " r=" << fn.radius << " off=" << fn.offset_mm << " w=" << fn.wall_thickness
+                              << " refs=" << fn.target_refs.size() << " host='" << fn.sketch.host_face_ref << "'\n";
+                }
+            };
             if (!sess.undo() || !vol_close(sess.outcome().volume_mm3, v_before, 1e-5)) {
                 std::cerr << "[N2 FAIL] seed=" << seed << " part=" << pi << " step=" << fi
                           << " Undo mismatch: got " << sess.outcome().volume_mm3 << " expected " << v_before << std::endl;
+                dump_doc("Undo");
                 ++invariant_failures; part_ok = false; break;
             }
             if (!sess.redo() || !vol_close(sess.outcome().volume_mm3, v_after, 1e-5)) {
                 std::cerr << "[N2 FAIL] seed=" << seed << " part=" << pi << " step=" << fi
                           << " Redo mismatch: got " << sess.outcome().volume_mm3 << " expected " << v_after << std::endl;
+                dump_doc("Redo");
                 ++invariant_failures; part_ok = false; break;
             }
 
@@ -278,12 +289,14 @@ int main(int argc, char** argv) {
             if (!vol_close(sess.outcome().volume_mm3, v_before, 1e-5)) {
                 std::cerr << "[N2 FAIL] seed=" << seed << " part=" << pi << " step=" << fi
                           << " Suppress mismatch: got " << sess.outcome().volume_mm3 << " expected " << v_before << std::endl;
+                dump_doc("Suppress");
                 ++invariant_failures; part_ok = false; break;
             }
             sess.toggle_suppress(new_fid);
             if (!vol_close(sess.outcome().volume_mm3, v_after, 1e-5)) {
                 std::cerr << "[N2 FAIL] seed=" << seed << " part=" << pi << " step=" << fi
                           << " Restore mismatch: got " << sess.outcome().volume_mm3 << " expected " << v_after << std::endl;
+                dump_doc("Restore");
                 ++invariant_failures; part_ok = false; break;
             }
             // If feature failed, delete it so subsequent random features build on clean history
