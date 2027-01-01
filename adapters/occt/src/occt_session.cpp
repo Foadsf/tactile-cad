@@ -23,6 +23,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -329,44 +330,87 @@ PlaneFrame make_datum_frame(const std::string& plane_mode) {
     return {gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0)};
 }
 
-bool compute_planar_face_frame(const TopoDS_Face& face, PlaneFrame& out) {
+bool compute_planar_face_frame(const TopoDS_Face& face, PlaneFrame& out,
+                               double* u_span_out = nullptr, double* v_span_out = nullptr,
+                               const TopoDS_Shape* solid_opt = nullptr) {
     BRepAdaptor_Surface surf(face, Standard_True);
     if (surf.GetType() != GeomAbs_Plane) return false;
     const gp_Pln pln = surf.Plane();
     gp_Dir n = pln.Axis().Direction();
-    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    // Use BRepGProp_Face::Normal which respects the face's exact topological orientation
+    {
+        const double um = 0.5 * (surf.FirstUParameter() + surf.LastUParameter());
+        const double vm = 0.5 * (surf.FirstVParameter() + surf.LastVParameter());
+        gp_Pnt sp;
+        gp_Vec nv;
+        BRepGProp_Face gpf(face);
+        gpf.Normal(um, vm, sp, nv);
+        if (nv.SquareMagnitude() > 1e-12) {
+            n = gp_Dir(nv);
+        } else if (face.Orientation() == TopAbs_REVERSED) {
+            n.Reverse();
+        }
+    }
+    // If the owning solid is provided, verify outwardness geometrically via point classification
+    if (solid_opt && !solid_opt->IsNull()) {
+        GProp_GProps fp;
+        BRepGProp::SurfaceProperties(face, fp);
+        const gp_Pnt probe = fp.CentreOfMass().Translated(gp_Vec(n) * 0.05);
+        BRepClass3d_SolidClassifier clf(*solid_opt, probe, 1e-4);
+        if (clf.State() == TopAbs_IN) {
+            n.Reverse();
+        }
+    }
 
-    // Use deterministic world-aligned origin & UV axes when parallel to principal planes
-    // so coordinates typed on top face (e.g. (15,20), (45,20)) align intuitively with world X/Y!
-    const gp_Pnt loc = pln.Location();
-    if (std::abs(n.Z()) > 0.9999) {
-        out.origin = gp_Pnt(0.0, 0.0, loc.Z());
-        out.normal = n;
-        out.u = gp_Dir(1.0, 0.0, 0.0);
-        out.v = (n.Z() > 0.0) ? gp_Dir(0.0, 1.0, 0.0) : gp_Dir(0.0, -1.0, 0.0);
-        return true;
+    // Right-handed screen-aligned basis for ANY planar face (R2 & K2):
+    // Looking from +n toward the face with up_ref pointing up on screen:
+    //   u = normalize(up_ref x n) -> strictly +X right on screen
+    //   v = normalize(n x u)      -> strictly +Y up on screen (and u x v == n)
+    gp_Vec up_ref = (std::abs(n.Z()) < 0.99)
+        ? gp_Vec(0.0, 0.0, 1.0)
+        : ((n.Z() > 0.0) ? gp_Vec(0.0, 1.0, 0.0) : gp_Vec(0.0, -1.0, 0.0));
+    gp_Vec u_vec = up_ref.Crossed(gp_Vec(n));
+    if (u_vec.SquareMagnitude() < 1e-12) {
+        u_vec = gp_Vec(1.0, 0.0, 0.0);
+    } else {
+        u_vec.Normalize();
     }
-    if (std::abs(n.X()) > 0.9999) {
-        out.origin = gp_Pnt(loc.X(), 0.0, 0.0);
-        out.normal = n;
-        out.u = (n.X() > 0.0) ? gp_Dir(0.0, 1.0, 0.0) : gp_Dir(0.0, -1.0, 0.0);
-        out.v = gp_Dir(0.0, 0.0, 1.0);
-        return true;
+    gp_Vec v_vec = gp_Vec(n).Crossed(u_vec);
+    v_vec.Normalize();
+
+    // Project all boundary vertices & curve samples onto (u, v) to place origin at the face's
+    // screen bottom-left corner so [0..u_span] x [0..v_span] covers the entire face (R2 & K2).
+    const gp_Pnt p_ref = pln.Location();
+    double min_u = 1e18, max_u = -1e18, min_v = 1e18, max_v = -1e18;
+    auto acc_pt = [&](const gp_Pnt& p) {
+        const gp_Vec d(p_ref, p);
+        const double uu = d.Dot(u_vec);
+        const double vv = d.Dot(v_vec);
+        min_u = std::min(min_u, uu); max_u = std::max(max_u, uu);
+        min_v = std::min(min_v, vv); max_v = std::max(max_v, vv);
+    };
+    for (TopExp_Explorer ee(face, TopAbs_EDGE); ee.More(); ee.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(ee.Current());
+        if (BRep_Tool::Degenerated(edge)) continue;
+        BRepAdaptor_Curve crv(edge);
+        const double t0 = crv.FirstParameter(), t1 = crv.LastParameter();
+        const int nsamples = (crv.GetType() == GeomAbs_Line) ? 2 : 32;
+        for (int k = 0; k <= nsamples; ++k) {
+            const double t = t0 + (t1 - t0) * (static_cast<double>(k) / nsamples);
+            acc_pt(crv.Value(t));
+        }
     }
-    if (std::abs(n.Y()) > 0.9999) {
-        out.origin = gp_Pnt(0.0, loc.Y(), 0.0);
-        out.normal = n;
-        out.u = (n.Y() < 0.0) ? gp_Dir(1.0, 0.0, 0.0) : gp_Dir(-1.0, 0.0, 0.0);
-        out.v = gp_Dir(0.0, 0.0, 1.0);
-        return true;
+    if (min_u > max_u) {
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(face, props);
+        acc_pt(props.CentreOfMass());
     }
-    GProp_GProps props;
-    BRepGProp::SurfaceProperties(face, props);
-    out.origin = props.CentreOfMass();
+    out.origin = p_ref.Translated(u_vec * min_u + v_vec * min_v);
     out.normal = n;
-    gp_Ax2 ax(out.origin, n);
-    out.u = ax.XDirection();
-    out.v = ax.YDirection();
+    out.u = gp_Dir(u_vec);
+    out.v = gp_Dir(v_vec);
+    if (u_span_out) *u_span_out = std::max(0.0, max_u - min_u);
+    if (v_span_out) *v_span_out = std::max(0.0, max_v - min_v);
     return true;
 }
 
@@ -650,6 +694,37 @@ bool validate_solid_shape(const TopoDS_Shape& shape, std::string& err) {
     return true;
 }
 
+double loop_unsigned_area_2d(const WireLoopSpec& s) {
+    if (s.is_circle) return M_PI * s.r * s.r;
+    return std::abs(polygon_signed_area_2d(s.poly));
+}
+
+Vec2 loop_sample_point_2d(const WireLoopSpec& s) {
+    if (s.is_circle) return {s.cx + s.r, s.cy};
+    if (!s.poly.empty()) return s.poly[0];
+    return {0.0, 0.0};
+}
+
+bool point_strictly_inside_loop_2d(const Vec2& pt, const WireLoopSpec& outer) {
+    if (outer.is_circle) {
+        const double d = std::hypot(pt.x - outer.cx, pt.y - outer.cy);
+        return d < outer.r - 1e-4;
+    }
+    // Ray-casting point-in-polygon
+    const auto& poly = outer.poly;
+    if (poly.size() < 3) return false;
+    bool inside = false;
+    const size_t n = poly.size();
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        const double xi = poly[i].x, yi = poly[i].y;
+        const double xj = poly[j].x, yj = poly[j].y;
+        const bool intersect = ((yi > pt.y) != (yj > pt.y)) &&
+            (pt.x < (xj - xi) * (pt.y - yi) / ((yj - yi) + 1e-18) + xi);
+        if (intersect) inside = !inside;
+    }
+    return inside;
+}
+
 // Compute extent of `body` along a direction from `origin` so CutThrough penetrates cleanly
 double through_extent_along(const TopoDS_Shape& body, const gp_Pnt& origin, const gp_Dir& dir) {
     Bnd_Box bb;
@@ -663,7 +738,8 @@ double through_extent_along(const TopoDS_Shape& body, const gp_Pnt& origin, cons
         const double p = gp_Vec(origin, gp_Pnt(x, y, z)).Dot(gp_Vec(dir));
         max_proj = std::max(max_proj, p);
     }
-    return max_proj + 4.0;
+    const double diag = std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0));
+    return std::max(max_proj, diag) + 6.0;
 }
 
 } // namespace
@@ -758,11 +834,14 @@ struct OcctModelSession::Impl {
                 ++outcome.planar_face_count;
                 info.is_planar = true;
                 PlaneFrame pf;
-                if (compute_planar_face_frame(face, pf)) {
+                double us = 0.0, vs = 0.0;
+                if (compute_planar_face_frame(face, pf, &us, &vs, &shape)) {
                     info.origin[0] = pf.origin.X(); info.origin[1] = pf.origin.Y(); info.origin[2] = pf.origin.Z();
                     info.normal[0] = pf.normal.X(); info.normal[1] = pf.normal.Y(); info.normal[2] = pf.normal.Z();
                     info.u_dir[0] = pf.u.X(); info.u_dir[1] = pf.u.Y(); info.u_dir[2] = pf.u.Z();
                     info.v_dir[0] = pf.v.X(); info.v_dir[1] = pf.v.Y(); info.v_dir[2] = pf.v.Z();
+                    info.u_span = us;
+                    info.v_span = vs;
                 }
             } else if (surf.GetType() == GeomAbs_Cylinder) {
                 ++outcome.cylindrical_face_count;
@@ -992,7 +1071,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                             if (host_s.IsNull()) {
                                 fail_feature("Sketch host face no longer exists");
                                 plane_ok = false;
-                            } else if (!compute_planar_face_frame(TopoDS::Face(host_s), frame)) {
+                            } else if (!compute_planar_face_frame(TopoDS::Face(host_s), frame, nullptr, nullptr, &body)) {
                                 fail_feature("Sketch host face is not planar");
                                 plane_ok = false;
                             }
@@ -1024,9 +1103,36 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                             const double ext_len = is_through
                                 ? (through_extent_along(body, frame.origin, ext_dir) + lift)
                                 : (depth + lift);
+                            const double vol_before_feat = prev_has_body ? shape_volume(body) : 0.0;
 
+                            // Compute nested loop hierarchy (R1 & K1):
+                            // Even depth (0, 2, ...) = solid outer wire; odd depth (1, 3, ...) = void hole inside direct parent.
+                            const size_t nloops = loops.size();
+                            std::vector<double> areas(nloops, 0.0);
+                            std::vector<int> depth_of(nloops, 0);
+                            std::vector<int> parent_of(nloops, -1);
+                            for (size_t li = 0; li < nloops; ++li) areas[li] = loop_unsigned_area_2d(loops[li]);
+                            for (size_t li = 0; li < nloops; ++li) {
+                                const Vec2 probe = loop_sample_point_2d(loops[li]);
+                                double best_parent_area = 1e30;
+                                for (size_t lj = 0; lj < nloops; ++lj) {
+                                    if (li == lj) continue;
+                                    if (areas[lj] <= areas[li] + 1e-4) continue;
+                                    if (point_strictly_inside_loop_2d(probe, loops[lj])) {
+                                        depth_of[li]++;
+                                        if (areas[lj] < best_parent_area) {
+                                            best_parent_area = areas[lj];
+                                            parent_of[li] = static_cast<int>(lj);
+                                        }
+                                    }
+                                }
+                            }
+
+                            const gp_Pln face_pln(gp_Ax3(plane_to_3d(frame, 0.0, 0.0, lift), frame.normal, frame.u));
                             bool all_loops_ok = true;
-                            for (size_t li = 0; li < loops.size() && all_loops_ok; ++li) {
+                            for (size_t li = 0; li < nloops && all_loops_ok; ++li) {
+                                if (depth_of[li] % 2 != 0) continue; // odd-depth loops are holes inside their even parent
+
                                 TopoDS_Wire w;
                                 std::vector<TopoDS_Edge> pedges;
                                 std::vector<TopoDS_Vertex> pverts;
@@ -1036,7 +1142,24 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                     all_loops_ok = false;
                                     break;
                                 }
-                                BRepBuilderAPI_MakeFace mf(w, Standard_True);
+                                BRepBuilderAPI_MakeFace mf(face_pln, w, Standard_True);
+                                // Add all direct odd-depth hole loops as reversed inner wires
+                                for (size_t ci = 0; ci < nloops; ++ci) {
+                                    if (parent_of[ci] == static_cast<int>(li) && (depth_of[ci] % 2 == 1)) {
+                                        TopoDS_Wire hw;
+                                        std::vector<TopoDS_Edge> he;
+                                        std::vector<TopoDS_Vertex> hv;
+                                        std::string herr;
+                                        if (!build_loop_wire(loops[ci], frame, lift, hw, he, hv, herr)) {
+                                            fail_feature(herr);
+                                            all_loops_ok = false;
+                                            break;
+                                        }
+                                        mf.Add(TopoDS::Wire(hw.Reversed()));
+                                        for (const auto& e : he) pedges.push_back(e);
+                                    }
+                                }
+                                if (!all_loops_ok) break;
                                 if (!mf.IsDone()) {
                                     fail_feature("Could not form planar face from sketch loop");
                                     all_loops_ok = false;
@@ -1053,7 +1176,6 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
 
                                 // Record tool's semantic names BEFORE boolean
                                 TopoNameTable tool_names;
-                                const std::string lpfx = std::to_string(fn.id) + ":" + std::to_string(li);
                                 if (!prism.FirstShape().IsNull()) tool_names.set(prism.FirstShape(), "F:" + std::to_string(fn.id) + ":cap_bottom");
                                 if (!prism.LastShape().IsNull())  tool_names.set(prism.LastShape(),  "F:" + std::to_string(fn.id) + ":cap_top");
                                 for (size_t ei = 0; ei < pedges.size(); ++ei) {
@@ -1116,6 +1238,16 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                     names.fill_unnamed(body, fn.id, "boss");
                                 }
                             }
+
+                            // R3: A cut that removes nothing, or an extrude that adds nothing, must fail with reason!
+                            if (all_loops_ok && prev_has_body) {
+                                const double vol_after_feat = shape_volume(body);
+                                if (is_cut && (vol_before_feat - vol_after_feat) < 1e-4) {
+                                    fail_feature("Cut missed the part: no material was removed");
+                                } else if (!is_cut && (vol_after_feat - vol_before_feat) < 1e-4) {
+                                    fail_feature("Extrude added no material: profile lies inside the existing part");
+                                }
+                            }
                         }
                     }
                 }
@@ -1127,7 +1259,10 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                     for (const auto& p : fn.profile_pts) poly.Add(gp_Pnt(p.x, 0.0, p.y));
                     poly.Close();
                     TopoDS_Face prof = BRepBuilderAPI_MakeFace(poly.Wire(), Standard_True).Face();
-                    TopoDS_Shape rev = BRepPrimAPI_MakeRevol(prof, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape();
+                    const double ang_deg = std::clamp(fn.revolve_angle_deg, 1.0, 360.0);
+                    TopoDS_Shape rev = (ang_deg >= 359.99)
+                        ? BRepPrimAPI_MakeRevol(prof, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape()
+                        : BRepPrimAPI_MakeRevol(prof, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), ang_deg * M_PI / 180.0).Shape();
                     std::string verr;
                     if (!validate_solid_shape(rev, verr)) {
                         fail_feature("Revolve failed: " + verr);
@@ -1349,7 +1484,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                     } else {
                         const TopoDS_Face face = TopoDS::Face(fs);
                         PlaneFrame pf;
-                        if (!compute_planar_face_frame(face, pf)) {
+                        if (!compute_planar_face_frame(face, pf, nullptr, nullptr, &body)) {
                             fail_feature("Push/Pull only supports planar faces");
                         } else {
                             const gp_Vec nvec(pf.normal);

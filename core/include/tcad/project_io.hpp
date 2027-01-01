@@ -161,9 +161,10 @@ struct SketchPointData {
 
 struct SketchEntityData {
     std::uint32_t id{1};
-    std::string kind{"Line"}; // "Line" | "Circle" | "Rect"
+    std::string kind{"Line"}; // "Line" | "Circle" | "Rect" | "Arc" | "Slot"
     std::uint32_t p0{0}, p1{0}, p2{0}, p3{0};
     double radius{5.0};
+    bool construction{false};
     bool has_dim_size{false};
     double dim_size{0.0};
     bool has_dim_height{false};
@@ -174,13 +175,15 @@ struct SketchEntityData {
 };
 
 struct SketchConstraintData {
+    std::uint32_t id{0};
     std::string kind{"Coincident"};
     std::uint32_t a{0}, b{0}, c{0}, d{0};
+    std::uint32_t ent0{0}, ent1{0}, ent2{0};
     double value{0.0};
 };
 
 struct SketchData {
-    std::string plane_mode{"XY"}; // "XY" | "XZ" | "YZ" | "Face"
+    std::string plane_mode{"XY"}; // "XY" | "XZ" | "YZ" | "Face" | "DatumPlane"
     std::string host_face_ref;
     std::vector<SketchPointData> points;
     std::vector<SketchEntityData> entities;
@@ -188,7 +191,7 @@ struct SketchData {
 };
 
 // ---------------------------------------------------------------------------
-// Editable Parametric Project Document (.tcad v1.3)
+// Editable Parametric Project Document (.tcad v1.4)
 // ---------------------------------------------------------------------------
 enum class FeatureType {
     BaseExtrude,
@@ -208,6 +211,8 @@ enum class FeatureType {
     SketchExtrude,
     FaceOffset,
     ImportStep,
+    SketchRevolve,
+    DatumPlane,
 };
 
 struct FeatureNode {
@@ -251,13 +256,21 @@ struct FeatureNode {
     std::string edge_filter_mode{"all_vertical"};
     std::vector<Vec3> selected_edge_midpoints;
 
-    // Loft / Sweep / Pattern / Mirror parameters
+    // Loft / Sweep / Pattern / Mirror / Revolve parameters
     double top_scale{0.65};
     std::vector<Vec3> sweep_path_pts;
     std::uint32_t pattern_count{3};
+    std::uint32_t pattern_count_y{1};
     double pattern_spacing_mm{24.0};
+    double pattern_spacing_y_mm{20.0};
     Vec3 pattern_axis{1.0, 0.0, 0.0};
+    Vec3 pattern_axis_y{0.0, 1.0, 0.0};
     Vec3 pattern_origin{0.0, 0.0, 0.0};
+    std::uint32_t pattern_target_id{0};
+    double revolve_angle_deg{360.0};
+    std::string revolve_axis{"Y"}; // "X" | "Y" | "Z" | "Line:<ent_id>"
+    std::string mirror_plane_mode{"YZ"}; // "XY" | "XZ" | "YZ" | "Face" | "DatumPlane"
+    bool mirror_body{false};
 
     // Target host face selector (for FaceBoss / FacePocket: "CapTop", "CapBottom", "SidePlane:0", "PocketFloor:N", "BossCap:N", "CustomPlane")
     std::string host_face_tag{"CapTop"};
@@ -745,6 +758,8 @@ inline std::string feature_type_to_str(FeatureType t) {
         case FeatureType::SketchExtrude: return "SketchExtrude";
         case FeatureType::FaceOffset: return "FaceOffset";
         case FeatureType::ImportStep: return "ImportStep";
+        case FeatureType::SketchRevolve: return "SketchRevolve";
+        case FeatureType::DatumPlane: return "DatumPlane";
     }
     return "BaseExtrude";
 }
@@ -767,6 +782,8 @@ inline FeatureType str_to_feature_type(const std::string& s) {
     if (s == "SketchExtrude") return FeatureType::SketchExtrude;
     if (s == "FaceOffset") return FeatureType::FaceOffset;
     if (s == "ImportStep") return FeatureType::ImportStep;
+    if (s == "SketchRevolve") return FeatureType::SketchRevolve;
+    if (s == "DatumPlane") return FeatureType::DatumPlane;
     throw std::runtime_error("Unknown feature type: " + s);
 }
 
@@ -801,9 +818,17 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
           << "      \"edge_filter_mode\": \"" << f.edge_filter_mode << "\",\n"
           << "      \"top_scale\": " << f.top_scale << ",\n"
           << "      \"pattern_count\": " << f.pattern_count << ",\n"
+          << "      \"pattern_count_y\": " << f.pattern_count_y << ",\n"
           << "      \"pattern_spacing_mm\": " << f.pattern_spacing_mm << ",\n"
+          << "      \"pattern_spacing_y_mm\": " << f.pattern_spacing_y_mm << ",\n"
           << "      \"pattern_axis\": [" << f.pattern_axis.x << ", " << f.pattern_axis.y << ", " << f.pattern_axis.z << "],\n"
+          << "      \"pattern_axis_y\": [" << f.pattern_axis_y.x << ", " << f.pattern_axis_y.y << ", " << f.pattern_axis_y.z << "],\n"
           << "      \"pattern_origin\": [" << f.pattern_origin.x << ", " << f.pattern_origin.y << ", " << f.pattern_origin.z << "],\n"
+          << "      \"pattern_target_id\": " << f.pattern_target_id << ",\n"
+          << "      \"revolve_angle_deg\": " << f.revolve_angle_deg << ",\n"
+          << "      \"revolve_axis\": \"" << json_escape_str(f.revolve_axis) << "\",\n"
+          << "      \"mirror_plane_mode\": \"" << json_escape_str(f.mirror_plane_mode) << "\",\n"
+          << "      \"mirror_body\": " << (f.mirror_body ? "true" : "false") << ",\n"
           << "      \"clip_origin\": [" << f.clip_origin.x << ", " << f.clip_origin.y << ", " << f.clip_origin.z << "],\n"
           << "      \"clip_normal\": [" << f.clip_normal.x << ", " << f.clip_normal.y << ", " << f.clip_normal.z << "],\n"
           << "      \"profile_pts\": [";
@@ -850,6 +875,7 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
                 o << (k ? ", " : "") << "{\"id\":" << en.id << ",\"kind\":\"" << json_escape_str(en.kind)
                   << "\",\"p0\":" << en.p0 << ",\"p1\":" << en.p1 << ",\"p2\":" << en.p2 << ",\"p3\":" << en.p3
                   << ",\"radius\":" << en.radius
+                  << ",\"construction\":" << (en.construction ? "true" : "false")
                   << ",\"has_dim_size\":" << (en.has_dim_size ? "true" : "false") << ",\"dim_size\":" << en.dim_size
                   << ",\"has_dim_height\":" << (en.has_dim_height ? "true" : "false") << ",\"dim_height\":" << en.dim_height
                   << ",\"has_dim_pos\":" << (en.has_dim_pos ? "true" : "false") << ",\"dim_x\":" << en.dim_x << ",\"dim_y\":" << en.dim_y << "}";
@@ -857,8 +883,9 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
             o << "],\n        \"constraints\": [";
             for (std::size_t k = 0; k < f.sketch.constraints.size(); ++k) {
                 const auto& cn = f.sketch.constraints[k];
-                o << (k ? ", " : "") << "{\"kind\":\"" << json_escape_str(cn.kind)
+                o << (k ? ", " : "") << "{\"id\":" << cn.id << ",\"kind\":\"" << json_escape_str(cn.kind)
                   << "\",\"a\":" << cn.a << ",\"b\":" << cn.b << ",\"c\":" << cn.c << ",\"d\":" << cn.d
+                  << ",\"ent0\":" << cn.ent0 << ",\"ent1\":" << cn.ent1 << ",\"ent2\":" << cn.ent2
                   << ",\"value\":" << cn.value << "}";
             }
             o << "]\n      }";
@@ -939,9 +966,17 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
         if (fv.has("edge_filter_mode")) f.edge_filter_mode = fv.at("edge_filter_mode").as_str();
         if (fv.has("top_scale")) f.top_scale = fv.at("top_scale").as_num();
         if (fv.has("pattern_count")) f.pattern_count = static_cast<std::uint32_t>(std::max(1.0, fv.at("pattern_count").as_num()));
+        if (fv.has("pattern_count_y")) f.pattern_count_y = static_cast<std::uint32_t>(std::max(1.0, fv.at("pattern_count_y").as_num()));
         if (fv.has("pattern_spacing_mm")) f.pattern_spacing_mm = fv.at("pattern_spacing_mm").as_num();
+        if (fv.has("pattern_spacing_y_mm")) f.pattern_spacing_y_mm = fv.at("pattern_spacing_y_mm").as_num();
         if (fv.has("pattern_axis")) f.pattern_axis = read_v3(fv.at("pattern_axis"));
+        if (fv.has("pattern_axis_y")) f.pattern_axis_y = read_v3(fv.at("pattern_axis_y"));
         if (fv.has("pattern_origin")) f.pattern_origin = read_v3(fv.at("pattern_origin"));
+        if (fv.has("pattern_target_id")) f.pattern_target_id = static_cast<std::uint32_t>(fv.at("pattern_target_id").as_num());
+        if (fv.has("revolve_angle_deg")) f.revolve_angle_deg = fv.at("revolve_angle_deg").as_num();
+        if (fv.has("revolve_axis")) f.revolve_axis = fv.at("revolve_axis").as_str();
+        if (fv.has("mirror_plane_mode")) f.mirror_plane_mode = fv.at("mirror_plane_mode").as_str();
+        if (fv.has("mirror_body")) f.mirror_body = fv.at("mirror_body").as_bool();
         if (fv.has("clip_origin")) f.clip_origin = read_v3(fv.at("clip_origin"));
         if (fv.has("clip_normal")) f.clip_normal = read_v3(fv.at("clip_normal"));
         if (fv.has("profile_pts")) {
@@ -992,6 +1027,7 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
                     if (ev.has("p2")) en.p2 = static_cast<std::uint32_t>(ev.at("p2").as_num());
                     if (ev.has("p3")) en.p3 = static_cast<std::uint32_t>(ev.at("p3").as_num());
                     if (ev.has("radius")) en.radius = ev.at("radius").as_num();
+                    if (ev.has("construction")) en.construction = ev.at("construction").as_bool();
                     if (ev.has("has_dim_size")) en.has_dim_size = ev.at("has_dim_size").as_bool();
                     if (ev.has("dim_size")) en.dim_size = ev.at("dim_size").as_num();
                     if (ev.has("has_dim_height")) en.has_dim_height = ev.at("has_dim_height").as_bool();
@@ -1005,11 +1041,15 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
             if (sv.has("constraints") && sv.at("constraints").is_arr()) {
                 for (const auto& cv : sv.at("constraints").as_arr()) {
                     SketchConstraintData cn;
+                    if (cv.has("id")) cn.id = static_cast<std::uint32_t>(cv.at("id").as_num());
                     if (cv.has("kind")) cn.kind = cv.at("kind").as_str();
                     if (cv.has("a")) cn.a = static_cast<std::uint32_t>(cv.at("a").as_num());
                     if (cv.has("b")) cn.b = static_cast<std::uint32_t>(cv.at("b").as_num());
                     if (cv.has("c")) cn.c = static_cast<std::uint32_t>(cv.at("c").as_num());
                     if (cv.has("d")) cn.d = static_cast<std::uint32_t>(cv.at("d").as_num());
+                    if (cv.has("ent0")) cn.ent0 = static_cast<std::uint32_t>(cv.at("ent0").as_num());
+                    if (cv.has("ent1")) cn.ent1 = static_cast<std::uint32_t>(cv.at("ent1").as_num());
+                    if (cv.has("ent2")) cn.ent2 = static_cast<std::uint32_t>(cv.at("ent2").as_num());
                     if (cv.has("value")) cn.value = cv.at("value").as_num();
                     f.sketch.constraints.push_back(std::move(cn));
                 }

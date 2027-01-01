@@ -19,6 +19,8 @@ struct OcctFaceInfo {
     double normal[3]{0.0, 0.0, 1.0};
     double u_dir[3]{1.0, 0.0, 0.0};
     double v_dir[3]{0.0, 1.0, 0.0};
+    double u_span{0.0};
+    double v_span{0.0};
     double centroid[3]{0.0, 0.0, 0.0};
     double area_mm2{0.0};
     double radius_mm{0.0};

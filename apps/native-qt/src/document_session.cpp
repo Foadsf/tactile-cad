@@ -14,11 +14,35 @@ namespace {
 
 tcad::ProjectDocument make_example_doc(int idx) {
     tcad::ProjectDocument doc;
-    doc.schema_version = "1.3";
+    doc.schema_version = "1.4";
+    auto make_rect_sketch = [](double x, double y, double w, double h) {
+        tcad::SketchData sk;
+        sk.plane_mode = "XY";
+        sketch_add_rect(sk, x, y, w, h, true, true);
+        return sk;
+    };
+    auto make_circle_sketch = [](double cx, double cy, double r) {
+        tcad::SketchData sk;
+        sk.plane_mode = "XY";
+        sketch_add_circle(sk, cx, cy, r, true, true);
+        return sk;
+    };
+    auto make_poly_sketch = [](const std::vector<tcad::Vec2>& pts) {
+        tcad::SketchData sk;
+        sk.plane_mode = "XZ";
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const auto& a = pts[i];
+            const auto& b = pts[(i + 1) % pts.size()];
+            sketch_add_line(sk, a.x, a.y, b.x, b.y, 0.05);
+        }
+        return sk;
+    };
+
     if (idx == 0) {
         doc.name = "SensorHousing";
         tcad::FeatureNode base; base.id = 1; base.type = tcad::FeatureType::BaseExtrude; base.name = "Base Plate 80x50x18";
         base.profile_pts = {{0, 0}, {80, 0}, {80, 50}, {0, 50}}; base.height_or_depth = 18.0;
+        base.has_sketch = true; base.sketch = make_rect_sketch(0, 0, 80, 50);
         doc.features.push_back(base);
         tcad::FeatureNode fil; fil.id = 2; fil.type = tcad::FeatureType::CornerFillet; fil.name = "Corner Fillets R6";
         fil.edge_filter_mode = "all_vertical";
@@ -27,27 +51,34 @@ tcad::ProjectDocument make_example_doc(int idx) {
         doc.features.push_back(fil);
         tcad::FeatureNode h1; h1.id = 3; h1.type = tcad::FeatureType::ThroughHole; h1.name = "Mount Bore Left R4";
         h1.circle_center = {12.0, 25.0}; h1.radius = 4.0;
+        h1.has_sketch = true; h1.sketch = make_circle_sketch(12.0, 25.0, 4.0);
         doc.features.push_back(h1);
         tcad::FeatureNode h2; h2.id = 4; h2.type = tcad::FeatureType::ThroughHole; h2.name = "Mount Bore Right R4";
         h2.circle_center = {68.0, 25.0}; h2.radius = 4.0;
+        h2.has_sketch = true; h2.sketch = make_circle_sketch(68.0, 25.0, 4.0);
         doc.features.push_back(h2);
         tcad::FeatureNode pocket; pocket.id = 5; pocket.type = tcad::FeatureType::FacePocket; pocket.name = "PCB Cavity Pocket";
         pocket.host_face_tag = "CapTop"; pocket.profile_pts = {{24, 12}, {56, 12}, {56, 38}, {24, 38}};
         pocket.corner_radius = 3.0; pocket.height_or_depth = 8.0;
+        pocket.has_sketch = true; pocket.sketch = make_rect_sketch(24, 12, 32, 26);
         doc.features.push_back(pocket);
         tcad::FeatureNode pin; pin.id = 6; pin.type = tcad::FeatureType::FaceBoss; pin.name = "PCB Standoff Pin";
         pin.host_face_tag = "PocketFloor:5"; pin.is_circle_profile = true;
         pin.circle_center = {40.0, 25.0}; pin.radius = 3.5; pin.height_or_depth = 5.0;
+        pin.has_sketch = true; pin.sketch = make_circle_sketch(40.0, 25.0, 3.5);
         doc.features.push_back(pin);
     } else if (idx == 1) {
         doc.name = "TurnedFlange";
         tcad::FeatureNode rev; rev.id = 1; rev.type = tcad::FeatureType::BaseRevolve; rev.name = "Stepped Flange Revolve";
         rev.profile_pts = {{10, 0}, {32, 0}, {32, 6}, {22, 6}, {18, 22}, {10, 22}};
+        rev.revolve_angle_deg = 360.0;
+        rev.has_sketch = true; rev.sketch = make_poly_sketch(rev.profile_pts);
         doc.features.push_back(rev);
     } else {
         doc.name = "ShelledEnclosure";
         tcad::FeatureNode base; base.id = 1; base.type = tcad::FeatureType::BaseExtrude; base.name = "Box 60x40x20";
         base.profile_pts = {{0, 0}, {60, 0}, {60, 40}, {0, 40}}; base.height_or_depth = 20.0;
+        base.has_sketch = true; base.sketch = make_rect_sketch(0, 0, 60, 40);
         doc.features.push_back(base);
         tcad::FeatureNode fil; fil.id = 2; fil.type = tcad::FeatureType::CornerFillet; fil.name = "Corner Fillets R6";
         fil.edge_filter_mode = "all_vertical";
@@ -429,7 +460,14 @@ bool DocumentSession::open_tcad(const std::string& path, std::string& err_out) {
         rebuild();
         return true;
     } catch (const std::exception& ex) {
-        err_out = std::string("Cannot open project file: ") + ex.what();
+        const std::string raw_err = ex.what();
+        if (raw_err.find("empty") != std::string::npos) {
+            err_out = "Cannot open file: the file is empty.";
+        } else if (raw_err.find("ZIP") != std::string::npos || raw_err.find("truncated") != std::string::npos || raw_err.find("EOCD") != std::string::npos) {
+            err_out = "Cannot open file: the project archive is incomplete or damaged.";
+        } else {
+            err_out = "Cannot open file: this file is damaged or is not a valid TactileCAD project.";
+        }
         return false;
     }
 }
@@ -639,7 +677,16 @@ bool DocumentSession::edit_feature_value(std::uint32_t fid, double new_val, std:
     } else if (f->type == tcad::FeatureType::FaceOffset) {
         f->offset_mm = new_val;
     } else if (f->type == tcad::FeatureType::ThroughHole) {
-        f->radius = new_val * 0.5;
+        f->radius = std::max(0.1, new_val * 0.5);
+        if (f->has_sketch && !f->sketch.entities.empty() && f->sketch.entities[0].kind == "Circle") {
+            sketch_update_circle(f->sketch, f->sketch.entities[0].id, f->circle_center.x, f->circle_center.y, new_val, true, true);
+        }
+    } else if (f->type == tcad::FeatureType::BaseRevolve || f->type == tcad::FeatureType::SketchRevolve) {
+        f->revolve_angle_deg = std::clamp(new_val, 1.0, 360.0);
+    } else if (f->type == tcad::FeatureType::CircularPattern) {
+        f->pattern_count = static_cast<std::uint32_t>(std::max(1.0, std::round(new_val)));
+    } else if (f->type == tcad::FeatureType::DatumPlane) {
+        f->offset_mm = new_val;
     } else {
         err_out = "Feature does not have an editable numeric parameter";
         return false;
@@ -654,6 +701,26 @@ bool DocumentSession::edit_feature_sketch(std::uint32_t fid, const tcad::SketchD
     if (!f || !f->has_sketch) { err_out = "Feature does not have an editable sketch"; return false; }
     push_undo();
     f->sketch = updated_sk;
+    // Sync legacy feature fields when editing example features (R11 & K8)
+    if (!updated_sk.entities.empty()) {
+        const auto& e0 = updated_sk.entities[0];
+        auto get_pt = [&](std::uint32_t pid) -> tcad::Vec2 {
+            for (const auto& p : updated_sk.points) if (p.id == pid) return {p.x, p.y};
+            return {0.0, 0.0};
+        };
+        if (f->type == tcad::FeatureType::ThroughHole && e0.kind == "Circle") {
+            f->circle_center = get_pt(e0.p0);
+            f->radius = std::max(0.1, e0.radius);
+        } else if (f->type == tcad::FeatureType::FaceBoss && f->is_circle_profile && e0.kind == "Circle") {
+            f->circle_center = get_pt(e0.p0);
+            f->radius = std::max(0.1, e0.radius);
+        } else if ((f->type == tcad::FeatureType::FacePocket || f->type == tcad::FeatureType::BaseExtrude) && e0.kind == "Rect") {
+            f->profile_pts = {get_pt(e0.p0), get_pt(e0.p1), get_pt(e0.p2), get_pt(e0.p3)};
+        } else if (f->type == tcad::FeatureType::BaseRevolve && !updated_sk.points.empty()) {
+            f->profile_pts.clear();
+            for (const auto& p : updated_sk.points) f->profile_pts.push_back({p.x, p.y});
+        }
+    }
     dirty_ = true;
     rebuild();
     return true;
