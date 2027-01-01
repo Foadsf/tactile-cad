@@ -906,15 +906,22 @@ void CadViewportWidget::handle_sketch_pointer_press(const QPoint& pos) {
     sketch_hover_uv = snapped;
 
     if (sketch_tool == SketchToolKind::Select) {
+        for (const auto& dp : sketch_dim_pills) {
+            if (dp.rect_px.contains(QPointF(pos))) {
+                if (on_sketch_dim_tap) on_sketch_dim_tap(dp.constraint_id);
+                if (overlay_) overlay_->update();
+                return;
+            }
+        }
         sketch_press_px_ = pos;
         sketch_select_dragging_ = true;
-        if (on_sketch_click) on_sketch_click(snapped);
+        if (on_sketch_click) on_sketch_click(*uv_opt);
         if (overlay_) overlay_->update();
         return;
     }
     if (sketch_tool == SketchToolKind::Trim || sketch_tool == SketchToolKind::DeleteEnt ||
         sketch_tool == SketchToolKind::Dim || sketch_tool == SketchToolKind::Arc) {
-        if (on_sketch_click) on_sketch_click(snapped);
+        if (on_sketch_click) on_sketch_click(sketch_tool == SketchToolKind::Arc ? snapped : *uv_opt);
         if (overlay_) overlay_->update();
         return;
     }
@@ -1505,6 +1512,32 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
     const int w = std::max(1, width()), h = std::max(1, height());
     const Mat4f vp = compute_vp(w, h);
 
+    // 0. 3D Datum Planes (Part B: translucent teal planes with corner badge)
+    if (!sketch_mode && !datum_planes.empty()) {
+        for (const auto& dp : datum_planes) {
+            const double hs = dp.half_size;
+            const tcad::Vec3 corners[4] = {
+                dp.origin - dp.u * hs - dp.v * hs,
+                dp.origin + dp.u * hs - dp.v * hs,
+                dp.origin + dp.u * hs + dp.v * hs,
+                dp.origin - dp.u * hs + dp.v * hs,
+            };
+            QPolygonF poly;
+            for (const auto& c : corners) {
+                if (auto sp = project_3d(c, vp.m, w, h)) poly << *sp;
+            }
+            if (poly.size() == 4) {
+                p.setBrush(QColor(12, 122, 107, 26));
+                p.setPen(QPen(QColor("#0c7a6b"), 1.6, Qt::DashLine));
+                p.drawPolygon(poly);
+                p.setBrush(Qt::NoBrush);
+                QFont df = p.font(); df.setPixelSize(12); df.setBold(true); p.setFont(df);
+                p.setPen(QColor("#0c7a6b"));
+                p.drawText(poly[2] + QPointF(-70, 16), dp.name);
+            }
+        }
+    }
+
     // 1. Face-anchored 3D Push/Pull handle (sits on chosen face centroid, points along its outward normal: E7 & J5)
     if (handle.visible && !sketch_mode) {
         const auto a = project_3d(handle.base_world, vp.m, w, h);
@@ -1550,7 +1583,8 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
         }
     }
 
-    // 3. Active 2D Sketch Entities + Open Gap Highlight + Endpoint Snap Ring (J1, J2, J3, J4)
+    // 3. Active 2D Sketch Entities + Open Gap Highlight + Endpoint Snap Ring + Dimension Pills
+    sketch_dim_pills.clear();
     if (sketch_mode && sketch_data) {
         std::unordered_map<std::uint32_t, tcad::Vec2> pmap;
         for (const auto& pt : sketch_data->points) pmap[pt.id] = {pt.x, pt.y};
@@ -1559,14 +1593,84 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
             ? QColor("#0c7a6b")
             : ((sketch_summary.status == tcad::ConstraintStatus::UnderConstrained) ? QColor("#2563eb") : QColor("#dc2626"));
 
+        auto sample_3pt_arc = [&](const tcad::Vec2& p0, const tcad::Vec2& pm, const tcad::Vec2& p1, QPainterPath& out_path) {
+            const double ax = p0.x, ay = p0.y, bx = pm.x, by = pm.y, cx = p1.x, cy = p1.y;
+            const double d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+            if (std::fabs(d) < 1e-6) {
+                if (auto s0 = project_3d(sketch_to_world(p0, 0.2), vp.m, w, h)) {
+                    out_path.moveTo(*s0);
+                    if (auto sm = project_3d(sketch_to_world(pm, 0.2), vp.m, w, h)) out_path.lineTo(*sm);
+                    if (auto s1 = project_3d(sketch_to_world(p1, 0.2), vp.m, w, h)) out_path.lineTo(*s1);
+                }
+                return;
+            }
+            const double a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+            const double ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+            const double uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+            const double r = std::hypot(ax - ux, ay - uy);
+            double ang0 = std::atan2(ay - uy, ax - ux);
+            double angm = std::atan2(by - uy, bx - ux);
+            double ang1 = std::atan2(cy - uy, cx - ux);
+            auto norm2pi = [](double a) { while (a < 0) a += 2.0 * kPi; while (a >= 2.0 * kPi) a -= 2.0 * kPi; return a; };
+            const double ccw_m = norm2pi(angm - ang0);
+            const double ccw_1 = norm2pi(ang1 - ang0);
+            const double sweep = (ccw_m <= ccw_1) ? ccw_1 : -(2.0 * kPi - ccw_1);
+            bool started = false;
+            for (int k = 0; k <= 36; ++k) {
+                const double ang = ang0 + sweep * (static_cast<double>(k) / 36.0);
+                const tcad::Vec2 q{ux + r * std::cos(ang), uy + r * std::sin(ang)};
+                if (auto sp = project_3d(sketch_to_world(q, 0.2), vp.m, w, h)) {
+                    if (!started) { out_path.moveTo(*sp); started = true; } else out_path.lineTo(*sp);
+                }
+            }
+        };
+
         for (const auto& e : sketch_data->entities) {
-            const bool is_sel = (e.id == selected_sketch_ent_id);
-            const QColor col = is_sel ? QColor("#b86e18") : line_col;
-            p.setPen(QPen(col, is_sel ? 3.5 : 2.6));
+            const bool is_sel = (e.id == selected_sketch_ent_id) ||
+                                (std::find(selected_sketch_ent_ids.begin(), selected_sketch_ent_ids.end(), e.id) != selected_sketch_ent_ids.end());
+            const QColor col = is_sel ? QColor("#b86e18") : (e.construction ? QColor("#64748b") : line_col);
+            p.setPen(QPen(col, is_sel ? 3.5 : (e.construction ? 2.0 : 2.6), e.construction ? Qt::DashDotLine : Qt::SolidLine));
             if (e.kind == "Line" && pmap.count(e.p0) && pmap.count(e.p1)) {
                 auto a = project_3d(sketch_to_world(pmap[e.p0], 0.2), vp.m, w, h);
                 auto b = project_3d(sketch_to_world(pmap[e.p1], 0.2), vp.m, w, h);
                 if (a && b) p.drawLine(*a, *b);
+            } else if (e.kind == "Arc" && pmap.count(e.p0) && pmap.count(e.p1) && pmap.count(e.p3)) {
+                QPainterPath path;
+                sample_3pt_arc(pmap[e.p0], pmap[e.p3], pmap[e.p1], path);
+                p.setBrush(Qt::NoBrush);
+                p.drawPath(path);
+            } else if (e.kind == "Slot" && pmap.count(e.p0) && pmap.count(e.p1)) {
+                const tcad::Vec2 c0 = pmap[e.p0], c1 = pmap[e.p1];
+                const double dx = c1.x - c0.x, dy = c1.y - c0.y;
+                const double L = std::hypot(dx, dy);
+                const double base_ang = (L > 1e-6) ? std::atan2(dy, dx) : 0.0;
+                const double r = std::max(0.5, e.radius);
+                QPainterPath path;
+                bool started = false;
+                auto push_pt = [&](const tcad::Vec2& q) {
+                    if (auto sp = project_3d(sketch_to_world(q, 0.2), vp.m, w, h)) {
+                        if (!started) { path.moveTo(*sp); started = true; } else path.lineTo(*sp);
+                    }
+                };
+                for (int k = 0; k <= 20; ++k) {
+                    const double ang = base_ang - 0.5 * kPi + kPi * (static_cast<double>(k) / 20.0);
+                    push_pt({c1.x + r * std::cos(ang), c1.y + r * std::sin(ang)});
+                }
+                for (int k = 0; k <= 20; ++k) {
+                    const double ang = base_ang + 0.5 * kPi + kPi * (static_cast<double>(k) / 20.0);
+                    push_pt({c0.x + r * std::cos(ang), c0.y + r * std::sin(ang)});
+                }
+                path.closeSubpath();
+                QColor fill = col; fill.setAlpha(e.construction ? 12 : 30);
+                p.setBrush(fill);
+                p.drawPath(path);
+                p.setBrush(Qt::NoBrush);
+                if (auto sc0 = project_3d(sketch_to_world(c0, 0.25), vp.m, w, h)) {
+                    if (auto sc1 = project_3d(sketch_to_world(c1, 0.25), vp.m, w, h)) {
+                        p.setPen(QPen(QColor("#64748b"), 1.4, Qt::DashLine));
+                        p.drawLine(*sc0, *sc1);
+                    }
+                }
             } else if (e.kind == "Rect" && pmap.count(e.p0) && pmap.count(e.p1) && pmap.count(e.p2) && pmap.count(e.p3)) {
                 QPolygonF poly;
                 const std::uint32_t ids[4] = {e.p0, e.p1, e.p2, e.p3};
@@ -1574,7 +1678,7 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
                     if (auto sp = project_3d(sketch_to_world(pmap[id], 0.2), vp.m, w, h)) poly << *sp;
                 }
                 if (poly.size() == 4) {
-                    QColor fill = col; fill.setAlpha(30);
+                    QColor fill = col; fill.setAlpha(e.construction ? 10 : 30);
                     p.setBrush(fill);
                     p.drawPolygon(poly);
                     p.setBrush(Qt::NoBrush);
@@ -1590,7 +1694,7 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
                         if (!started) { path.moveTo(*sp); started = true; } else path.lineTo(*sp);
                     }
                 }
-                QColor fill = col; fill.setAlpha(30);
+                QColor fill = col; fill.setAlpha(e.construction ? 10 : 30);
                 p.setBrush(fill);
                 p.drawPath(path);
                 p.setBrush(Qt::NoBrush);
@@ -1601,12 +1705,59 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
             }
         }
 
-        // Draw sketch vertices
-        p.setBrush(Qt::white);
-        p.setPen(QPen(QColor("#123a63"), 2.0));
+        // Draw tappable dimension pills for Distance / Radius / Diameter / Angle constraints
+        {
+            QFont df("Consolas"); df.setBold(true); df.setPixelSize(12); p.setFont(df);
+            const QFontMetrics fm(df);
+            for (const auto& cn : sketch_data->constraints) {
+                QString txt;
+                std::optional<QPointF> anchor;
+                if (cn.kind == "Distance" && pmap.count(cn.a) && pmap.count(cn.b)) {
+                    txt = QString("%1 mm").arg(cn.value, 0, 'f', 1);
+                    const tcad::Vec2 pa = pmap[cn.a], pb = pmap[cn.b];
+                    const tcad::Vec2 mid{0.5 * (pa.x + pb.x), 0.5 * (pa.y + pb.y)};
+                    double nx = -(pb.y - pa.y), ny = (pb.x - pa.x);
+                    const double nl = std::hypot(nx, ny);
+                    if (nl > 1e-6) { nx /= nl; ny /= nl; }
+                    if (auto sp = project_3d(sketch_to_world({mid.x + nx * 3.5, mid.y + ny * 3.5}, 0.3), vp.m, w, h)) {
+                        anchor = *sp;
+                    }
+                } else if ((cn.kind == "Radius" || cn.kind == "Diameter") && pmap.count(cn.a)) {
+                    txt = (cn.kind == "Radius")
+                        ? QString("R %1").arg(cn.value, 0, 'f', 1)
+                        : QString("D %1").arg(cn.value, 0, 'f', 1);
+                    const tcad::Vec2 c = pmap[cn.a];
+                    const double off = (cn.kind == "Radius") ? cn.value * 0.7 : cn.value * 0.35;
+                    if (auto sp = project_3d(sketch_to_world({c.x + off, c.y + off}, 0.3), vp.m, w, h)) {
+                        anchor = *sp;
+                    }
+                } else if (cn.kind == "Angle" && pmap.count(cn.a) && pmap.count(cn.b)) {
+                    txt = QString("%1 deg").arg(cn.value, 0, 'f', 1);
+                    const tcad::Vec2 mid{0.5 * (pmap[cn.a].x + pmap[cn.b].x), 0.5 * (pmap[cn.a].y + pmap[cn.b].y)};
+                    if (auto sp = project_3d(sketch_to_world({mid.x, mid.y + 4.0}, 0.3), vp.m, w, h)) {
+                        anchor = *sp;
+                    }
+                }
+                if (anchor && !txt.isEmpty()) {
+                    const int pw = std::max(54, fm.horizontalAdvance(txt) + 14);
+                    const QRectF pr(anchor->x() - pw * 0.5, anchor->y() - 13.0, pw, 26.0);
+                    p.setBrush(QColor(255, 255, 255, 240));
+                    p.setPen(QPen(QColor("#123a63"), 1.5));
+                    p.drawRoundedRect(pr, 8.0, 8.0);
+                    p.setPen(QColor("#123a63"));
+                    p.drawText(pr, Qt::AlignCenter, txt);
+                    sketch_dim_pills.push_back({cn.id, pr, txt});
+                }
+            }
+        }
+
+        // Draw sketch vertices (highlight selected vertex in amber)
         for (const auto& pt : sketch_data->points) {
             if (auto sp = project_3d(sketch_to_world({pt.x, pt.y}, 0.25), vp.m, w, h)) {
-                p.drawEllipse(*sp, 4.0, 4.0);
+                const bool psel = (pt.id == selected_sketch_pt_id);
+                p.setBrush(psel ? QColor("#b86e18") : Qt::white);
+                p.setPen(QPen(psel ? Qt::white : QColor("#123a63"), psel ? 2.4 : 2.0));
+                p.drawEllipse(*sp, psel ? 6.5 : 4.0, psel ? 6.5 : 4.0);
             }
         }
 
@@ -1657,6 +1808,20 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
                 if (a && b) {
                     p.drawLine(*a, *b);
                     draw_size_pill(0.5 * (*a + *b), QString("Dia %1 mm").arg(2.0 * r, 0, 'f', 1));
+                }
+            } else if (sketch_tool == SketchToolKind::Arc && sketch_has_mid_anchor) {
+                QPainterPath path;
+                sample_3pt_arc(sketch_anchor_uv, sketch_hover_uv, sketch_mid_uv, path);
+                p.setBrush(Qt::NoBrush);
+                p.drawPath(path);
+            } else if (sketch_tool == SketchToolKind::Slot) {
+                const double L = std::hypot(sketch_hover_uv.x - sketch_anchor_uv.x, sketch_hover_uv.y - sketch_anchor_uv.y);
+                auto a = project_3d(sketch_to_world(sketch_anchor_uv, 0.25), vp.m, w, h);
+                auto b = project_3d(sketch_to_world(sketch_hover_uv, 0.25), vp.m, w, h);
+                if (a && b) {
+                    p.setBrush(Qt::NoBrush);
+                    p.drawLine(*a, *b);
+                    if (L > 0.5) draw_size_pill(0.5 * (*a + *b), QString("Slot L %1 mm").arg(L, 0, 'f', 1));
                 }
             } else {
                 auto a = project_3d(sketch_to_world(sketch_anchor_uv, 0.25), vp.m, w, h);

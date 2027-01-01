@@ -112,6 +112,12 @@ std::uint32_t sketch_next_entity_id(const tcad::SketchData& sk) {
     return m + 1;
 }
 
+std::uint32_t sketch_next_constraint_id(const tcad::SketchData& sk) {
+    std::uint32_t m = 0;
+    for (const auto& c : sk.constraints) m = std::max(m, c.id);
+    return m + 1;
+}
+
 std::uint32_t sketch_add_rect(tcad::SketchData& sk, double x, double y, double w, double h, bool dim_size, bool dim_pos) {
     const std::uint32_t p0 = sketch_next_point_id(sk);
     sk.points.push_back({p0,     x,     y,     dim_pos});
@@ -173,6 +179,160 @@ std::uint32_t sketch_add_line(tcad::SketchData& sk, double x0, double y0, double
     ent.p1 = b;
     sk.entities.push_back(ent);
     return ent.id;
+}
+
+std::uint32_t sketch_add_arc(tcad::SketchData& sk, double x0, double y0, double x1, double y1, double xm, double ym, double snap_tol_mm) {
+    auto find_or_add = [&](double x, double y) -> std::uint32_t {
+        std::uint32_t best_id = 0;
+        double best_d = snap_tol_mm;
+        for (const auto& p : sk.points) {
+            const double d = std::hypot(p.x - x, p.y - y);
+            if (d <= best_d) { best_d = d; best_id = p.id; }
+        }
+        if (best_id != 0) return best_id;
+        const std::uint32_t nid = sketch_next_point_id(sk);
+        sk.points.push_back({nid, x, y, false});
+        return nid;
+    };
+    const std::uint32_t a = find_or_add(x0, y0);
+    const std::uint32_t b = find_or_add(x1, y1);
+    if (a == b) return 0;
+    const auto* pa = find_pt(sk, a);
+    const auto* pb = find_pt(sk, b);
+    const double ax = pa ? pa->x : x0, ay = pa ? pa->y : y0;
+    const double bx = pb ? pb->x : x1, by = pb ? pb->y : y1;
+
+    // Circumcenter of (a, m, b)
+    const double d = 2.0 * (ax * (ym - by) + xm * (by - ay) + bx * (ay - ym));
+    double cx = 0.5 * (ax + bx), cy = 0.5 * (ay + by), rad = 0.5 * std::hypot(bx - ax, by - ay);
+    if (std::fabs(d) > 1e-6) {
+        const double a2 = ax * ax + ay * ay;
+        const double m2 = xm * xm + ym * ym;
+        const double b2 = bx * bx + by * by;
+        cx = (a2 * (ym - by) + m2 * (by - ay) + b2 * (ay - ym)) / d;
+        cy = (a2 * (bx - xm) + m2 * (ax - bx) + b2 * (xm - ax)) / d;
+        rad = std::max(0.2, std::hypot(ax - cx, ay - cy));
+    }
+    const std::uint32_t pc = sketch_next_point_id(sk);
+    sk.points.push_back({pc, cx, cy, false});
+    const std::uint32_t pm = sketch_next_point_id(sk);
+    sk.points.push_back({pm, xm, ym, false});
+
+    tcad::SketchEntityData ent;
+    ent.id = sketch_next_entity_id(sk);
+    ent.kind = "Arc";
+    ent.p0 = a;
+    ent.p1 = b;
+    ent.p2 = pc; // center
+    ent.p3 = pm; // through/mid point
+    ent.radius = rad;
+    sk.entities.push_back(ent);
+    return ent.id;
+}
+
+std::uint32_t sketch_add_slot(tcad::SketchData& sk, double x0, double y0, double x1, double y1, double radius, bool dim_size, bool dim_pos) {
+    const std::uint32_t p0 = sketch_next_point_id(sk);
+    sk.points.push_back({p0, x0, y0, dim_pos});
+    sk.points.push_back({p0 + 1, x1, y1, false});
+    tcad::SketchEntityData ent;
+    ent.id = sketch_next_entity_id(sk);
+    ent.kind = "Slot";
+    ent.p0 = p0;
+    ent.p1 = p0 + 1;
+    ent.radius = std::max(0.2, radius);
+    ent.has_dim_size = dim_size;
+    ent.dim_size = std::max(0.5, std::hypot(x1 - x0, y1 - y0));
+    ent.has_dim_height = dim_size;
+    ent.dim_height = ent.radius;
+    ent.has_dim_pos = dim_pos;
+    ent.dim_x = x0;
+    ent.dim_y = y0;
+    sk.entities.push_back(ent);
+    return ent.id;
+}
+
+bool sketch_update_slot(tcad::SketchData& sk, std::uint32_t ent_id, double length, double radius) {
+    for (auto& e : sk.entities) {
+        if (e.id == ent_id && e.kind == "Slot") {
+            length = std::max(0.5, length);
+            radius = std::max(0.2, radius);
+            e.radius = radius;
+            e.has_dim_size = true;
+            e.dim_size = length;
+            e.has_dim_height = true;
+            e.dim_height = radius;
+            auto* p0 = find_pt(sk, e.p0);
+            auto* p1 = find_pt(sk, e.p1);
+            if (p0 && p1) {
+                double dx = p1->x - p0->x, dy = p1->y - p0->y;
+                const double cur = std::hypot(dx, dy);
+                if (cur > 1e-6) { dx /= cur; dy /= cur; } else { dx = 1.0; dy = 0.0; }
+                p1->x = p0->x + dx * length;
+                p1->y = p0->y + dy * length;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sketch_toggle_construction(tcad::SketchData& sk, std::uint32_t ent_id) {
+    for (auto& e : sk.entities) {
+        if (e.id == ent_id) {
+            e.construction = !e.construction;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sketch_trim_at(tcad::SketchData& sk, const tcad::Vec2& click_uv) {
+    std::unordered_map<std::uint32_t, tcad::Vec2> pmap;
+    for (const auto& p : sk.points) pmap[p.id] = {p.x, p.y};
+    // Find nearest line entity to click_uv
+    std::uint32_t best_id = 0;
+    double best_d = 4.0;
+    double best_t = 0.5;
+    for (const auto& e : sk.entities) {
+        if (e.kind != "Line" || !pmap.count(e.p0) || !pmap.count(e.p1)) continue;
+        const tcad::Vec2 a = pmap[e.p0], b = pmap[e.p1];
+        const tcad::Vec2 ab = b - a;
+        const double l2 = ab.len_sq();
+        if (l2 < 1e-9) continue;
+        const double t = std::clamp((click_uv - a).dot(ab) / l2, 0.0, 1.0);
+        const tcad::Vec2 q = a + ab * t;
+        const double d = click_uv.dist(q);
+        if (d < best_d) { best_d = d; best_id = e.id; best_t = t; }
+    }
+    if (best_id == 0) return false;
+    tcad::SketchEntityData target;
+    for (const auto& e : sk.entities) if (e.id == best_id) { target = e; break; }
+    const tcad::Vec2 a = pmap[target.p0], b = pmap[target.p1];
+    const tcad::Vec2 d1 = b - a;
+    std::vector<double> cuts = {0.0, 1.0};
+    for (const auto& o : sk.entities) {
+        if (o.id == best_id || o.kind != "Line" || !pmap.count(o.p0) || !pmap.count(o.p1)) continue;
+        const tcad::Vec2 c = pmap[o.p0], d = pmap[o.p1];
+        const tcad::Vec2 d2 = d - c;
+        const double denom = d1.x * d2.y - d1.y * d2.x;
+        if (std::fabs(denom) < 1e-9) continue;
+        const tcad::Vec2 ac = c - a;
+        const double t = (ac.x * d2.y - ac.y * d2.x) / denom;
+        const double u = (ac.x * d1.y - ac.y * d1.x) / denom;
+        if (t > 1e-3 && t < 1.0 - 1e-3 && u >= -1e-3 && u <= 1.0 + 1e-3) cuts.push_back(t);
+    }
+    std::sort(cuts.begin(), cuts.end());
+    std::vector<double> uniq;
+    for (double t : cuts) if (uniq.empty() || t - uniq.back() > 1e-3) uniq.push_back(t);
+    // Remove target line and re-add all sub-segments except the one containing best_t
+    sketch_delete_entity(sk, best_id);
+    for (std::size_t i = 0; i + 1 < uniq.size(); ++i) {
+        if (best_t >= uniq[i] && best_t <= uniq[i + 1]) continue;
+        const tcad::Vec2 p0 = a + d1 * uniq[i];
+        const tcad::Vec2 p1 = a + d1 * uniq[i + 1];
+        sketch_add_line(sk, p0.x, p0.y, p1.x, p1.y, 0.2);
+    }
+    return true;
 }
 
 bool sketch_update_rect(tcad::SketchData& sk, std::uint32_t ent_id, double x, double y, double w, double h, bool dim_size, bool dim_pos) {
@@ -279,11 +439,35 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
             if (e.has_dim_size && e.dim_size > 0.0) {
                 solver.add_constraint(tcad::Constraint2D::distance(pt_map[e.p0], pt_map[e.p1], e.dim_size));
             }
+        } else if (e.kind == "Arc" && pt_map.count(e.p0) && pt_map.count(e.p1) && pt_map.count(e.p2)) {
+            const auto cid = solver.add_circle(pt_map[e.p2], std::max(0.2, e.radius));
+            circ_map[e.id] = cid;
+            solver.add_constraint(tcad::Constraint2D::point_on_circle(pt_map[e.p0], cid));
+            solver.add_constraint(tcad::Constraint2D::point_on_circle(pt_map[e.p1], cid));
+            if (pt_map.count(e.p3)) solver.add_constraint(tcad::Constraint2D::point_on_circle(pt_map[e.p3], cid));
+            if (e.has_dim_size && e.dim_size > 0.0) {
+                solver.add_constraint(tcad::Constraint2D::radius(cid, e.dim_size));
+            }
+        } else if (e.kind == "Slot" && pt_map.count(e.p0) && pt_map.count(e.p1)) {
+            const auto cid = solver.add_circle(pt_map[e.p0], std::max(0.2, e.radius));
+            circ_map[e.id] = cid;
+            if (e.has_dim_size && e.dim_size > 0.0) {
+                solver.add_constraint(tcad::Constraint2D::distance(pt_map[e.p0], pt_map[e.p1], e.dim_size));
+            }
+            if (e.has_dim_height && e.dim_height > 0.0) {
+                solver.add_constraint(tcad::Constraint2D::radius(cid, e.dim_height));
+            }
+            if (e.has_dim_pos && !sk.points[pt_map[e.p0]].fixed) {
+                solver.add_constraint(tcad::Constraint2D::fixed(pt_map[e.p0], e.dim_x, e.dim_y));
+            }
         }
     }
 
     for (const auto& c : sk.constraints) {
-        if (c.kind == "Coincident" && pt_map.count(c.a) && pt_map.count(c.b))
+        if (c.kind == "Fixed" && pt_map.count(c.a)) {
+            const auto& p = solver.points[pt_map[c.a]];
+            solver.add_constraint(tcad::Constraint2D::fixed(pt_map[c.a], p.x, p.y));
+        } else if (c.kind == "Coincident" && pt_map.count(c.a) && pt_map.count(c.b))
             solver.add_constraint(tcad::Constraint2D::coincident(pt_map[c.a], pt_map[c.b]));
         else if (c.kind == "Horizontal" && pt_map.count(c.a) && pt_map.count(c.b))
             solver.add_constraint(tcad::Constraint2D::horizontal(pt_map[c.a], pt_map[c.b]));
@@ -297,11 +481,27 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
             solver.add_constraint(tcad::Constraint2D::perpendicular(pt_map[c.a], pt_map[c.b], pt_map[c.c], pt_map[c.d]));
         else if (c.kind == "Equal" && pt_map.count(c.a) && pt_map.count(c.b) && pt_map.count(c.c) && pt_map.count(c.d))
             solver.add_constraint(tcad::Constraint2D::equal_length(pt_map[c.a], pt_map[c.b], pt_map[c.c], pt_map[c.d]));
+        else if (c.kind == "Concentric" && circ_map.count(c.ent0) && circ_map.count(c.ent1))
+            solver.add_constraint(tcad::Constraint2D::concentric(circ_map[c.ent0], circ_map[c.ent1]));
         else if (c.kind == "Concentric" && circ_map.count(c.a) && circ_map.count(c.b))
             solver.add_constraint(tcad::Constraint2D::concentric(circ_map[c.a], circ_map[c.b]));
+        else if (c.kind == "Tangent" && pt_map.count(c.a) && pt_map.count(c.b) && circ_map.count(c.ent1))
+            solver.add_constraint(tcad::Constraint2D::tangent_line_circle(pt_map[c.a], pt_map[c.b], circ_map[c.ent1]));
+        else if (c.kind == "Tangent" && circ_map.count(c.ent0) && circ_map.count(c.ent1))
+            solver.add_constraint(tcad::Constraint2D::tangent_circle_circle_ext(circ_map[c.ent0], circ_map[c.ent1]));
+        else if (c.kind == "Midpoint" && pt_map.count(c.a) && pt_map.count(c.b) && pt_map.count(c.c))
+            solver.add_constraint(tcad::Constraint2D::midpoint(pt_map[c.a], pt_map[c.b], pt_map[c.c]));
+        else if (c.kind == "Symmetric" && pt_map.count(c.a) && pt_map.count(c.b) && pt_map.count(c.c) && pt_map.count(c.d))
+            solver.add_constraint(tcad::Constraint2D::symmetric_line(pt_map[c.a], pt_map[c.b], pt_map[c.c], pt_map[c.d]));
+        else if (c.kind == "Radius" && circ_map.count(c.ent0) && c.value > 0.0)
+            solver.add_constraint(tcad::Constraint2D::radius(circ_map[c.ent0], c.value));
+        else if (c.kind == "Diameter" && circ_map.count(c.ent0) && c.value > 0.0)
+            solver.add_constraint(tcad::Constraint2D::radius(circ_map[c.ent0], c.value * 0.5));
+        else if (c.kind == "Angle" && pt_map.count(c.a) && pt_map.count(c.b) && pt_map.count(c.c) && pt_map.count(c.d))
+            solver.add_constraint(tcad::Constraint2D::angle(pt_map[c.a], pt_map[c.b], pt_map[c.c], pt_map[c.d], c.value * 3.14159265358979323846 / 180.0));
     }
 
-    const tcad::SolveReport rep = solver.solve();
+    const tcad::SolveReport rep = solver.solve(120);
     out.status = rep.status;
     out.dof = rep.dof;
 
@@ -313,7 +513,7 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
             p.y = solver.points[pid].y;
         }
         for (auto& e : sk.entities) {
-            if (e.kind == "Circle" && circ_map.count(e.id)) {
+            if ((e.kind == "Circle" || e.kind == "Arc" || e.kind == "Slot") && circ_map.count(e.id)) {
                 e.radius = solver.circles[circ_map[e.id]].radius;
             }
         }
@@ -329,16 +529,17 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
         out.dof_label = "Conflicting constraints";
     }
 
-    // Detect closed loops and open endpoints
+    // Detect closed loops and open endpoints (ignore construction entities!)
     std::unordered_map<std::uint32_t, tcad::Vec2> pcoords;
     for (const auto& p : sk.points) pcoords[p.id] = {p.x, p.y};
 
     struct Seg { std::uint32_t a, b; bool used{false}; };
     std::vector<Seg> segs;
     for (const auto& e : sk.entities) {
-        if (e.kind == "Circle" || e.kind == "Rect") {
+        if (e.construction) continue;
+        if (e.kind == "Circle" || e.kind == "Rect" || e.kind == "Slot") {
             ++out.closed_loop_count;
-        } else if (e.kind == "Line" && pcoords.count(e.p0) && pcoords.count(e.p1) && e.p0 != e.p1) {
+        } else if ((e.kind == "Line" || e.kind == "Arc") && pcoords.count(e.p0) && pcoords.count(e.p1) && e.p0 != e.p1) {
             segs.push_back({e.p0, e.p1, false});
         }
     }
@@ -403,6 +604,80 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
     }
 
     return out;
+}
+
+bool sketch_try_add_constraint(tcad::SketchData& sk, const tcad::SketchConstraintData& cn_in, std::string& err_out) {
+    auto same_pair = [](std::uint32_t a1, std::uint32_t b1, std::uint32_t a2, std::uint32_t b2) {
+        return (a1 == a2 && b1 == b2) || (a1 == b2 && b1 == a2);
+    };
+    // Direct semantic conflict checks with clear engineering names (K7)
+    for (const auto& ex : sk.constraints) {
+        if ((cn_in.kind == "Vertical" && ex.kind == "Horizontal" && same_pair(cn_in.a, cn_in.b, ex.a, ex.b)) ||
+            (cn_in.kind == "Horizontal" && ex.kind == "Vertical" && same_pair(cn_in.a, cn_in.b, ex.a, ex.b))) {
+            err_out = "Cannot add " + cn_in.kind + ": conflicts with existing " + ex.kind + " constraint on the same line";
+            return false;
+        }
+        if (cn_in.kind == "Distance" && ex.kind == "Distance" && same_pair(cn_in.a, cn_in.b, ex.a, ex.b)) {
+            err_out = "Cannot add Distance: conflicts with existing Distance constraint on the same segment";
+            return false;
+        }
+        if (cn_in.kind == ex.kind && cn_in.a == ex.a && cn_in.b == ex.b && cn_in.c == ex.c && cn_in.d == ex.d &&
+            cn_in.ent0 == ex.ent0 && cn_in.ent1 == ex.ent1) {
+            err_out = "Cannot add " + cn_in.kind + ": conflicts with duplicate " + ex.kind + " constraint";
+            return false;
+        }
+    }
+
+    tcad::SketchData trial = sk;
+    tcad::SketchConstraintData cn = cn_in;
+    cn.id = sketch_next_constraint_id(trial);
+    if (cn.kind == "Fixed") {
+        if (auto* pt = find_pt(trial, cn.a)) pt->fixed = true;
+    } else {
+        trial.constraints.push_back(cn);
+    }
+
+    // Check solver residual and over-constrained status on trial copy
+    const SketchSolveSummary before = solve_and_analyze_sketch(sk);
+    const SketchSolveSummary after = solve_and_analyze_sketch(trial);
+    if (after.status == tcad::ConstraintStatus::Unsolvable ||
+        (after.status == tcad::ConstraintStatus::OverConstrained && before.status != tcad::ConstraintStatus::OverConstrained)) {
+        std::string conflict_name = "existing constraint";
+        if (!sk.constraints.empty()) conflict_name = sk.constraints.back().kind + " constraint";
+        err_out = "Cannot add " + cn.kind + ": conflicts with " + conflict_name;
+        return false;
+    }
+    sk = std::move(trial);
+    return true;
+}
+
+bool sketch_update_constraint_value(tcad::SketchData& sk, std::uint32_t con_id, double new_val, std::string& err_out) {
+    if (new_val <= 0.0) { err_out = "Dimension value must be greater than zero"; return false; }
+    tcad::SketchData trial = sk;
+    bool found = false;
+    for (auto& c : trial.constraints) {
+        if (c.id == con_id) { c.value = new_val; found = true; break; }
+    }
+    if (!found) { err_out = "Dimension not found"; return false; }
+    const SketchSolveSummary rep = solve_and_analyze_sketch(trial);
+    if (rep.status == tcad::ConstraintStatus::Unsolvable) {
+        err_out = "Updated dimension conflicts with existing constraints";
+        return false;
+    }
+    sk = std::move(trial);
+    return true;
+}
+
+bool sketch_drag_point_solved(tcad::SketchData& sk, std::uint32_t pt_id, const tcad::Vec2& target_uv) {
+    tcad::SketchData trial = sk;
+    auto* p = find_pt(trial, pt_id);
+    if (!p || p->fixed) return false;
+    p->x = target_uv.x;
+    p->y = target_uv.y;
+    const SketchSolveSummary rep = solve_and_analyze_sketch(trial);
+    if (rep.status == tcad::ConstraintStatus::Unsolvable) return false;
+    sk = std::move(trial);
+    return true;
 }
 
 DocumentSession::DocumentSession() {
@@ -655,6 +930,127 @@ std::uint32_t DocumentSession::add_sketch_extrude(
     fn.sketch = sk;
     fn.extrude_op = op;
     fn.height_or_depth = depth_mm;
+    doc_.features.push_back(std::move(fn));
+    doc_.rollback_count = doc_.features.size();
+    dirty_ = true;
+    rebuild();
+    return doc_.features.back().id;
+}
+
+std::uint32_t DocumentSession::add_sketch_revolve(
+    const tcad::SketchData& sk, const std::string& axis, double angle_deg, const std::string& op, const std::string& name)
+{
+    push_undo();
+    tcad::FeatureNode fn;
+    fn.id = next_feature_id();
+    fn.type = tcad::FeatureType::SketchRevolve;
+    fn.name = name;
+    fn.has_sketch = true;
+    fn.sketch = sk;
+    fn.extrude_op = op;
+    fn.revolve_axis = axis.empty() ? "Y" : axis;
+    fn.revolve_angle_deg = std::clamp(angle_deg, 1.0, 360.0);
+    doc_.features.push_back(std::move(fn));
+    doc_.rollback_count = doc_.features.size();
+    dirty_ = true;
+    rebuild();
+    return doc_.features.back().id;
+}
+
+std::uint32_t DocumentSession::add_linear_pattern(
+    std::uint32_t target_fid, std::uint32_t count_x, std::uint32_t count_y, double spacing_x, double spacing_y,
+    const tcad::Vec3& axis_x, const tcad::Vec3& axis_y)
+{
+    push_undo();
+    tcad::FeatureNode fn;
+    fn.id = next_feature_id();
+    fn.type = tcad::FeatureType::LinearPattern;
+    fn.name = "Linear Pattern " + std::to_string(count_x) + "x" + std::to_string(count_y);
+    fn.pattern_target_id = target_fid;
+    fn.pattern_count = std::max<std::uint32_t>(1, count_x);
+    fn.pattern_count_y = std::max<std::uint32_t>(1, count_y);
+    fn.pattern_spacing_mm = spacing_x;
+    fn.pattern_spacing_y_mm = spacing_y;
+    fn.pattern_axis = axis_x;
+    fn.pattern_axis_y = axis_y;
+    doc_.features.push_back(std::move(fn));
+    doc_.rollback_count = doc_.features.size();
+    dirty_ = true;
+    rebuild();
+    return doc_.features.back().id;
+}
+
+bool DocumentSession::edit_linear_pattern(
+    std::uint32_t fid, std::uint32_t count_x, std::uint32_t count_y, double spacing_x, double spacing_y, std::string& err_out)
+{
+    auto* f = doc_.find_feature(fid);
+    if (!f || f->type != tcad::FeatureType::LinearPattern) {
+        err_out = "Linear pattern feature not found";
+        return false;
+    }
+    push_undo();
+    f->pattern_count = std::max<std::uint32_t>(1, count_x);
+    f->pattern_count_y = std::max<std::uint32_t>(1, count_y);
+    f->pattern_spacing_mm = spacing_x;
+    f->pattern_spacing_y_mm = spacing_y;
+    f->name = "Linear Pattern " + std::to_string(f->pattern_count) + "x" + std::to_string(f->pattern_count_y);
+    dirty_ = true;
+    rebuild();
+    return true;
+}
+
+std::uint32_t DocumentSession::add_circular_pattern(
+    std::uint32_t target_fid, std::uint32_t count, const tcad::Vec3& origin, const tcad::Vec3& axis, double total_angle_deg)
+{
+    push_undo();
+    tcad::FeatureNode fn;
+    fn.id = next_feature_id();
+    fn.type = tcad::FeatureType::CircularPattern;
+    fn.name = "Circular Pattern " + std::to_string(count) + "x";
+    fn.pattern_target_id = target_fid;
+    fn.pattern_count = std::max<std::uint32_t>(2, count);
+    fn.pattern_origin = origin;
+    fn.pattern_axis = axis;
+    fn.revolve_angle_deg = std::clamp(total_angle_deg, 1.0, 360.0);
+    doc_.features.push_back(std::move(fn));
+    doc_.rollback_count = doc_.features.size();
+    dirty_ = true;
+    rebuild();
+    return doc_.features.back().id;
+}
+
+std::uint32_t DocumentSession::add_mirror(
+    std::uint32_t target_fid, bool mirror_body, const std::string& plane_mode, const std::string& plane_ref)
+{
+    push_undo();
+    tcad::FeatureNode fn;
+    fn.id = next_feature_id();
+    fn.type = tcad::FeatureType::Mirror;
+    fn.name = mirror_body ? "Mirror Body" : "Mirror Feature";
+    fn.pattern_target_id = target_fid;
+    fn.mirror_body = mirror_body;
+    fn.mirror_plane_mode = plane_mode.empty() ? "YZ" : plane_mode;
+    if (!plane_ref.empty()) fn.target_refs = {plane_ref};
+    doc_.features.push_back(std::move(fn));
+    doc_.rollback_count = doc_.features.size();
+    dirty_ = true;
+    rebuild();
+    return doc_.features.back().id;
+}
+
+std::uint32_t DocumentSession::add_datum_plane(
+    const std::string& base_mode, const std::string& base_face_ref, double offset_mm)
+{
+    push_undo();
+    tcad::FeatureNode fn;
+    fn.id = next_feature_id();
+    fn.type = tcad::FeatureType::DatumPlane;
+    std::ostringstream nm;
+    nm << "Datum Plane " << std::fixed << std::setprecision(1) << offset_mm << " mm";
+    fn.name = nm.str();
+    fn.host_face_tag = base_mode.empty() ? "XY" : base_mode;
+    if (!base_face_ref.empty()) fn.target_refs = {base_face_ref};
+    fn.offset_mm = offset_mm;
     doc_.features.push_back(std::move(fn));
     doc_.rollback_count = doc_.features.size();
     dirty_ = true;

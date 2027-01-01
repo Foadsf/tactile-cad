@@ -78,6 +78,21 @@ struct MeasureOverlayInfo {
     QString label;
 };
 
+struct RenderDatumPlane {
+    std::uint32_t feature_id{0};
+    tcad::Vec3 origin{0, 0, 0};
+    tcad::Vec3 u{1, 0, 0};
+    tcad::Vec3 v{0, 1, 0};
+    double half_size{45.0};
+    QString name;
+};
+
+struct SketchDimPill {
+    std::uint32_t constraint_id{0};
+    QRectF rect_px;
+    QString text;
+};
+
 // Interactive 3D Orientation ViewCube Widget
 class ViewCubeWidget : public QWidget {
 public:
@@ -142,6 +157,12 @@ public:
     // 3D Measure witness line overlay (J8)
     MeasureOverlayInfo measure_overlay;
 
+    // 3D Datum Planes (Part B)
+    std::vector<RenderDatumPlane> datum_planes;
+
+    // Tappable 2D Sketch Dimension Pills (populated during overlay paint)
+    std::vector<SketchDimPill> sketch_dim_pills;
+
     // Active 2D Sketch rendering & interactive drawing
     bool sketch_mode{false};
     bool use_sketch_camera{false};
@@ -165,6 +186,7 @@ public:
     std::function<void(std::uint32_t, QPointF, bool)> on_pick; // pick_id, screen_pos, shift_held
     std::function<void(double, bool)> on_handle_drag;          // signed_delta_mm, finished
     std::function<void(tcad::Vec2)> on_sketch_click;           // 2D uv click on sketch plane
+    std::function<void(std::uint32_t)> on_sketch_dim_tap;      // tapped a dimension pill (constraint_id)
     std::function<void(tcad::Vec2, tcad::Vec2)> on_sketch_drag_commit; // start_uv, end_uv
     std::function<void(tcad::Vec2, bool)> on_sketch_live_drag; // live point/edge drag in Select mode (uv, finished)
     std::function<void(int)> on_multi_finger_tap;              // 2=undo, 3=redo

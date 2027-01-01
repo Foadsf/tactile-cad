@@ -54,6 +54,17 @@ struct OcctEdgeSegment {
     std::uint32_t pick_id{0};
 };
 
+struct OcctDatumPlaneInfo {
+    std::uint32_t feature_id{0};
+    std::string ref_id;
+    std::string name;
+    double origin[3]{0.0, 0.0, 0.0};
+    double normal[3]{0.0, 0.0, 1.0};
+    double u_dir[3]{1.0, 0.0, 0.0};
+    double v_dir[3]{0.0, 1.0, 0.0};
+    double half_size_mm{40.0};
+};
+
 struct OcctBuildOutcome {
     bool has_shape{false};
     bool valid{false};
@@ -72,6 +83,7 @@ struct OcctBuildOutcome {
     std::vector<OcctFeatureStatus> feature_statuses;
     std::vector<OcctFaceInfo> faces;
     std::vector<OcctEdgeInfo> edges;
+    std::vector<OcctDatumPlaneInfo> datum_planes;
 
     // Exact tessellation directly from the displayed OCCT TopoDS_Shape
     std::vector<GpuVertex> vertices;
@@ -112,6 +124,7 @@ public:
     std::optional<OcctEdgeInfo> edge_by_pick_id(std::uint32_t pick_id) const;
     std::optional<OcctFaceInfo> face_by_ref(const std::string& ref_id) const;
     std::optional<OcctEdgeInfo> edge_by_ref(const std::string& ref_id) const;
+    std::optional<OcctDatumPlaneInfo> datum_plane_by_ref(const std::string& ref_id) const;
     std::string ref_for_pick_id(std::uint32_t pick_id) const;
     std::uint32_t pick_id_for_ref(const std::string& ref_id) const;
 

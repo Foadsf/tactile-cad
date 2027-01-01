@@ -47,10 +47,18 @@ private:
         None = 0,
         ExtrudeBoss,
         CutProfile,
+        Revolve,
         Fillet,
         Chamfer,
         PushPull,
         Shell,
+        LinearPattern,
+        EditLinearPattern,
+        CircularPattern,
+        Mirror,
+        DatumPlane,
+        AddConstraintDim,
+        EditConstraintDim,
         EditFeatureValue,
     };
 
@@ -78,8 +86,12 @@ private:
     void set_sketch_tool(SketchToolKind tool);
     void handle_sketch_canvas_click(tcad::Vec2 uv);
     void handle_sketch_drag_commit(tcad::Vec2 a, tcad::Vec2 b);
+    void handle_sketch_live_drag(tcad::Vec2 uv, bool finished);
+    void handle_sketch_dim_tap(std::uint32_t con_id);
+    void apply_sketch_constraint(const std::string& kind);
     void apply_sketch_param_inputs();
     void close_popovers();
+    std::uint32_t default_pattern_target_id() const;
     void start_op(OpMode mode, const QString& title, double initial_val);
     void commit_op();
     void cancel_op();
@@ -126,14 +138,24 @@ private:
     tcad::SketchData active_sketch_;
     SketchSolveSummary active_sketch_summary_;
     std::uint32_t active_sketch_ent_id_{0};
+    std::vector<std::uint32_t> selected_sketch_ent_ids_;
+    std::uint32_t selected_sketch_pt_id_{0};
     bool sketch_line_has_prev_{false};
     tcad::Vec2 sketch_line_prev_uv_{0, 0};
     bool sketch_circle_has_center_{false};
     tcad::Vec2 sketch_circle_center_uv_{0, 0};
+    int sketch_arc_stage_{0};
+    tcad::Vec2 sketch_arc_p0_{0, 0};
+    tcad::Vec2 sketch_arc_p1_{0, 0};
+    std::string pending_con_kind_;
+    std::uint32_t editing_con_id_{0};
 
     // Active operation state
     OpMode op_mode_{OpMode::None};
     bool cut_through_{false};
+    bool mirror_body_mode_{false};
+    std::string mirror_plane_choice_{"YZ"};
+    std::uint32_t pattern_target_fid_{0};
     std::uint32_t edit_feature_id_{0};
     QLineEdit* numpad_target_{nullptr};
     double drag_pushpull_initial_offset_{0.0};
@@ -203,22 +225,30 @@ private:
     QLineEdit* edit_circle_y_{nullptr};
     QWidget* line_param_group_{nullptr};
     QLineEdit* edit_line_len_{nullptr};
+    QWidget* slot_param_group_{nullptr};
+    QLineEdit* edit_slot_len_{nullptr};
+    QLineEdit* edit_slot_rad_{nullptr};
     QPushButton* btn_sketch_param_apply_{nullptr};
 
     QFrame* sketch_bar_{nullptr};
     QPushButton* btn_tool_line_{nullptr};
     QPushButton* btn_tool_rect_{nullptr};
     QPushButton* btn_tool_circle_{nullptr};
+    QPushButton* btn_sketch_constraints_{nullptr};
     QPushButton* btn_sketch_more_{nullptr};
     QPushButton* btn_sketch_extrude_{nullptr};
     QPushButton* btn_sketch_cut_{nullptr};
     QFrame* sketch_more_menu_{nullptr};
+    QFrame* constraint_bar_{nullptr};
 
     QFrame* op_panel_{nullptr};
     QLabel* lbl_op_title_{nullptr};
     QWidget* cut_mode_row_{nullptr};
     QPushButton* btn_op_cut_blind_{nullptr};
     QPushButton* btn_op_cut_through_{nullptr};
+    QWidget* mirror_mode_row_{nullptr};
+    QPushButton* btn_op_mirror_feat_{nullptr};
+    QPushButton* btn_op_mirror_body_{nullptr};
     QLineEdit* edit_op_value_{nullptr};
     QPushButton* btn_open_numpad_{nullptr};
     QPushButton* btn_op_ok_{nullptr};
@@ -233,6 +263,10 @@ private:
     QFrame* inspector_drawer_{nullptr};
     QLabel* lbl_part_metrics_{nullptr};
     QLabel* lbl_diagnostics_{nullptr};
+    QPushButton* btn_linear_pattern_{nullptr};
+    QPushButton* btn_circular_pattern_{nullptr};
+    QPushButton* btn_mirror_feature_{nullptr};
+    QPushButton* btn_datum_plane_{nullptr};
     QSlider* slider_rollback_{nullptr};
     QLabel* lbl_rollback_{nullptr};
     QWidget* feat_list_container_{nullptr};

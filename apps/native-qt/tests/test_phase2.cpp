@@ -1090,7 +1090,16 @@ private slots:
         save_p2_shot(win.get(), "K6_circular_pattern.png");
         QVERIFY2(approx_rel(mcirc.volume_mm3, exp_circ), "K6 circular pattern mismatch");
 
-        // 3) Mirror one hole about middle plane (YZ at x=0 on symmetric plate or offset datum plane)
+        // Edit circular pattern count 6 -> 4
+        QVERIFY2(click_button(win.get(), "btnFeatEdit_3", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editOpValue", "4", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        const double exp_circ4 = kPi * 1600.0 * 6.0 - 4.0 * kPi * 16.0 * 6.0;
+        const auto mcirc4 = inspect_displayed_shape(win.get());
+        qInfo().noquote() << QString("[K6] circular edited 4=%1 mm3 (expected=%2)").arg(mcirc4.volume_mm3, 0, 'f', 2).arg(exp_circ4, 0, 'f', 2);
+        QVERIFY2(approx_rel(mcirc4.volume_mm3, exp_circ4), "K6 edited circular pattern 4 mismatch");
+
+        // 3) Mirror one hole about middle plane (YZ at x=0)
         QVERIFY2(click_button(win.get(), "btnFeatDelete_3", &err), qPrintable(err)); // back to 1 hole at (+30, 0)
         QVERIFY2(click_button(win.get(), "btnMirrorFeature", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
@@ -1099,6 +1108,26 @@ private slots:
         qInfo().noquote() << QString("[K6] mirror hole=%1 mm3 (expected=%2)").arg(mmir.volume_mm3, 0, 'f', 2).arg(exp_mir, 0, 'f', 2);
         save_p2_shot(win.get(), "K6_mirror.png");
         QVERIFY2(approx_rel(mmir.volume_mm3, exp_mir), "K6 mirror hole volume mismatch");
+
+        // 4) Offset Datum Plane (10 mm above top face) + sketch & extrude a boss on it
+        QVERIFY2(click_button(win.get(), "btnDatumPlane", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editOpValue", "6", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        // Sketch a 10x10 boss on Datum Plane #4 (z=6) extruded 4 mm -> +400 mm3
+        QVERIFY2(click_button(win.get(), "btnFeatSketchPlane_4", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolRect", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchX", "-5", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchY", "-5", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchW", "10", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchH", "10", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchParamApply", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchExtrude", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editOpValue", "4", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        const double exp_dp = exp_mir + 400.0;
+        const auto mdp = inspect_displayed_shape(win.get());
+        qInfo().noquote() << QString("[K6] datum plane boss=%1 mm3 (expected=%2)").arg(mdp.volume_mm3, 0, 'f', 2).arg(exp_dp, 0, 'f', 2);
+        QVERIFY2(approx_rel(mdp.volume_mm3, exp_dp), "K6 datum plane boss volume mismatch");
     }
 
     void K7_constraints_rough_quad_to_rect_and_drag() {
@@ -1137,15 +1166,25 @@ private slots:
         // Select right line -> Vertical
         QVERIFY2(click_sketch_uv(win.get(), 46.0, 15.0, &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnConVertical", &err), qPrintable(err));
-        // Fix corner (0,0)
+        // Fix corner (0,0) -> now 2 DOF (width & height free, all 4 sides remain axis-aligned)
         QVERIFY2(click_sketch_uv(win.get(), 0.0, 0.0, &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnConFix", &err), qPrintable(err));
-        // Distance 50 on bottom edge
+        qInfo().noquote() << "[K7] after H+V+Fix DOF:" << dof_lbl->text();
+        QVERIFY2(dof_lbl->text().contains("2 DOF"), qPrintable("K7: Expected 2 DOF before dims, got: " + dof_lbl->text()));
+
+        // Drag under-constrained top-right corner (~46, 25.5) -> (55, 34): constraints must hold!
+        QVERIFY2(drag_sketch_uv(win.get(), 46.0, 25.5, 55.0, 34.0, &err), qPrintable(err));
+        QVERIFY2(dof_lbl->text().contains("2 DOF"), qPrintable("K7: DOF changed during constrained drag: " + dof_lbl->text()));
+
+        // Distance 50 on bottom edge -> 1 DOF
         QVERIFY2(click_sketch_uv(win.get(), 22.0, 0.0, &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnConDistance", &err), qPrintable(err));
         QVERIFY2(type_into(win.get(), "editOpValue", "50", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
-        // Distance 30 on left edge
+        qInfo().noquote() << "[K7] after width=50 DOF:" << dof_lbl->text();
+        QVERIFY2(dof_lbl->text().contains("1 DOF"), qPrintable("K7: Expected 1 DOF after width dim, got: " + dof_lbl->text()));
+
+        // Distance 30 on left edge -> 0 DOF
         QVERIFY2(click_sketch_uv(win.get(), 0.0, 12.0, &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnConDistance", &err), qPrintable(err));
         QVERIFY2(type_into(win.get(), "editOpValue", "30", &err), qPrintable(err));
