@@ -113,6 +113,11 @@ if(TCAD_WITH_QT_STUDIO)
         set_target_properties(test_phase3 PROPERTIES AUTOMOC ON)
         target_link_libraries(test_phase3 PRIVATE tcad_studio_lib Qt6::Test)
         add_test(NAME qt_studio_phase3 COMMAND test_phase3)
+
+        add_executable(test_phase4 apps/native-qt/tests/test_phase4.cpp)
+        set_target_properties(test_phase4 PROPERTIES AUTOMOC ON)
+        target_link_libraries(test_phase4 PRIVATE tcad_studio_lib Qt6::Test)
+        add_test(NAME qt_studio_phase4 COMMAND test_phase4)
     endif()
 endif()
 

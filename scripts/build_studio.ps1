@@ -94,6 +94,12 @@ try {
             & $Gxx -std=c++20 -O1 -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc -Ibuild @QtFlags @QtTestFlags apps/native-qt/tests/test_phase3.cpp @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs -lQt6Test @QtLibs -o build/test_phase3.exe
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
+        if (Test-Path "apps/native-qt/tests/test_phase4.cpp") {
+            & $Moc apps/native-qt/tests/test_phase4.cpp -o build/test_phase4.moc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $Gxx -std=c++20 -O1 -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc -Ibuild @QtFlags @QtTestFlags apps/native-qt/tests/test_phase4.cpp @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs -lQt6Test @QtLibs -o build/test_phase4.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
     }
 
     Write-Host "== Deploying standalone DLL closure beside build/tcad-studio.exe =="
