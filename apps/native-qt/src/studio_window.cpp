@@ -367,6 +367,7 @@ void StudioWindow::build_ui() {
             return;
         }
         if (session_.undo()) { sync_viewport_from_session(false); schedule_autosave(); show_toast("Undo"); }
+        else show_toast("Nothing to undo");
     });
     btn_redo_ = make_btn("Redo", "btnRedo", "Redo", util_bar_, "icon_redo_128.png");
     connect(btn_redo_, &QPushButton::clicked, this, [this]() {
@@ -375,6 +376,7 @@ void StudioWindow::build_ui() {
             return;
         }
         if (session_.redo()) { sync_viewport_from_session(false); schedule_autosave(); show_toast("Redo"); }
+        else show_toast("Nothing to redo");
     });
     btn_tree_toggle_ = make_btn("Tree", "btnTreeToggle", "Feature Tree", util_bar_, "icon_tree_128.png");
     connect(btn_tree_toggle_, &QPushButton::clicked, this, [this]() {
@@ -978,11 +980,16 @@ void StudioWindow::build_ui() {
     add_sm_tool("Trim", "btnToolTrim", "icon_trim.svg", 0, 2, [this]() { set_sketch_tool(SketchToolKind::Trim); });
     add_sm_tool("Construction", "btnToolConstruction", "icon_construction.svg", 1, 0, [this]() {
         const std::uint32_t eid = !selected_sketch_ent_ids_.empty() ? selected_sketch_ent_ids_.back() : active_sketch_ent_id_;
-        if (eid != 0) {
-            push_sketch_undo();
-            if (sketch_toggle_construction(active_sketch_, eid)) {
-                refresh_sketch_ui();
-            }
+        if (eid == 0) {
+            show_error("Select a sketch shape to toggle Construction");
+            return;
+        }
+        push_sketch_undo();
+        if (sketch_toggle_construction(active_sketch_, eid)) {
+            refresh_sketch_ui();
+            show_toast("Toggled construction geometry");
+        } else {
+            show_error("Select a sketch shape to toggle Construction");
         }
     });
     add_sm_tool("Select", "btnToolSelect", "icon_multi.svg", 1, 1, [this]() { set_sketch_tool(SketchToolKind::Select); });
@@ -1005,18 +1012,29 @@ void StudioWindow::build_ui() {
     });
     add_sm_tool("Delete", "btnToolDeleteEnt", "icon_delete.svg", 3, 0, [this]() {
         const std::uint32_t eid = !selected_sketch_ent_ids_.empty() ? selected_sketch_ent_ids_.back() : active_sketch_ent_id_;
+        if (eid == 0) {
+            show_error("Select a sketch shape to delete");
+            return;
+        }
         const auto snapshot = active_sketch_;
-        if (eid != 0 && sketch_delete_entity(active_sketch_, eid)) {
+        if (sketch_delete_entity(active_sketch_, eid)) {
             sketch_undo_stack_.push_back(snapshot);
             sketch_redo_stack_.clear();
             selected_sketch_ent_ids_.clear();
             active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
             refresh_sketch_ui();
+            show_toast("Deleted sketch shape");
+        } else {
+            show_error("Select a sketch shape to delete");
         }
     });
     add_sm_tool("Clear All", "btnSketchClearAll", "", 3, 1, [this]() {
         viewport_->reset_sketch_interaction();
-        if (!active_sketch_.entities.empty() || !active_sketch_.points.empty()) push_sketch_undo();
+        if (active_sketch_.entities.empty() && active_sketch_.points.empty()) {
+            show_error("Sketch is already empty");
+            return;
+        }
+        push_sketch_undo();
         active_sketch_.points.clear();
         active_sketch_.entities.clear();
         active_sketch_.constraints.clear();
@@ -1027,6 +1045,7 @@ void StudioWindow::build_ui() {
         sketch_circle_has_center_ = false;
         sketch_arc_stage_ = 0;
         refresh_sketch_ui();
+        show_toast("Cleared sketch");
     });
     smm_scroll->setWidget(smm_inner);
     smm_outer->addWidget(smm_scroll);
@@ -3725,6 +3744,16 @@ void StudioWindow::refresh_sketch_ui() {
     }
     btn_sketch_commit_edit_->setVisible(editing_existing_sketch_);
     btn_sketch_cut_->setEnabled(!session_.is_empty());
+    if (btn_undo_) {
+        const bool can_u = !sketch_undo_stack_.empty();
+        btn_undo_->setEnabled(can_u);
+        btn_undo_->setToolTip(can_u ? "Undo Sketch Change" : "Nothing to undo in sketch");
+    }
+    if (btn_redo_) {
+        const bool can_r = !sketch_redo_stack_.empty();
+        btn_redo_->setEnabled(can_r);
+        btn_redo_->setToolTip(can_r ? "Redo Sketch Change" : "Nothing to redo in sketch");
+    }
     if (viewport_->overlay()) viewport_->overlay()->update();
 }
 
@@ -4416,6 +4445,17 @@ void StudioWindow::update_hud_layout() {
     // 1. Top row: topBar (left) and utilBar (right), icon-only on phones/compact widths so text NEVER clips (R6, R9, T11)!
     const bool in_sketch = viewport_->sketch_mode;
     const bool inline_sketch_hdr = in_sketch && short_h && (w >= 620);
+    // Keep top utility buttons truthfully enabled/disabled with plain reasons (N3)
+    const bool can_u = in_sketch ? !sketch_undo_stack_.empty() : session_.can_undo();
+    const bool can_r = in_sketch ? !sketch_redo_stack_.empty() : session_.can_redo();
+    btn_undo_->setEnabled(can_u);
+    btn_undo_->setToolTip(can_u ? "Undo" : "Nothing to undo");
+    btn_redo_->setEnabled(can_r);
+    btn_redo_->setToolTip(can_r ? "Redo" : "Nothing to redo");
+    btn_tree_toggle_->setEnabled(!in_sketch);
+    btn_tree_toggle_->setToolTip(in_sketch ? "Finish or cancel sketch before opening Feature Tree" : "Feature Tree");
+    btn_measure_mode_->setEnabled(!in_sketch && !session_.is_empty());
+    btn_measure_mode_->setToolTip(in_sketch ? "Finish or cancel sketch before measuring" : (session_.is_empty() ? "Create a part before measuring" : "Measure"));
     btn_measure_mode_->setVisible(!narrow && !inline_sketch_hdr);
     apply_btn_mode(btn_file_menu_, "File", narrow || inline_sketch_hdr);
     apply_btn_mode(btn_undo_, "Undo", compact_w || inline_sketch_hdr);

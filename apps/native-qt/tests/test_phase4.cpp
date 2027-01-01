@@ -814,6 +814,290 @@ private slots:
         QVERIFY2(approx_rel(v_after_cancel, v_new),
                  "S12: Recover threw away newly created work without asking/respecting Cancel");
     }
+
+    // Extra unseen variations & relatives across S1-S12 (Phase 4 brief #3)
+    void S_relatives_and_unseen_variations() {
+        IsolatedEnv env;
+        std::unique_ptr<QMainWindow> win(create_studio_window(true));
+        win->resize(1440, 900);
+        win->show();
+        QVERIFY(QTest::qWaitForWindowExposed(win.get()));
+        QString err;
+
+        // 1) S2 reverse drawing order (circle first, then rect B, then rect A) -> exact same 2934.51 mm3
+        QVERIFY2(click_button(win.get(), "btnStartNewSketch", &err), qPrintable(err));
+        QVERIFY2(add_circle_in_sketch(win.get(), 12.0, 17.5, 10.0, err), qPrintable(err));
+        QVERIFY2(add_rect_in_sketch(win.get(), 15.0, 0.0, 20.0, 20.0, err), qPrintable(err));
+        QVERIFY2(add_rect_in_sketch(win.get(), 0.0, 0.0, 20.0, 20.0, err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchExtrude", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editOpValue", "5", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        const double exp_s2rev = (35.0 * 20.0 - kPi * 36.0) * 5.0; // 2934.51
+        const auto m_rev = inspect_displayed_shape(win.get());
+        qInfo().noquote() << QString("[Rel-S2-rev] reverse order vol=%1 (exp=%2)").arg(m_rev.volume_mm3, 0, 'f', 2).arg(exp_s2rev, 0, 'f', 2);
+        QVERIFY2(m_rev.valid && approx_rel(m_rev.volume_mm3, exp_s2rev), "S2 reverse drawing order failed");
+
+        // 2) S7 disabled OK in LinearPattern, CircularPattern, and Mirror while pick is active + S9 circular max 60 refused
+        QVERIFY2(click_button(win.get(), "btnTreeToggle", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnLinearPattern", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnPatPickDir1", &err), qPrintable(err));
+        auto* pat_ok = win->findChild<QPushButton*>("btnPatOk");
+        QVERIFY2(pat_ok && !pat_ok->isEnabled(), "S7: btnPatOk remained enabled while LinearDir1 pick was unfinished");
+        QVERIFY2(click_button(win.get(), "btnPatCancel", &err), qPrintable(err));
+
+        QVERIFY2(click_button(win.get(), "btnCircularPattern", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnCircPickAxis", &err), qPrintable(err));
+        auto* circ_ok = win->findChild<QPushButton*>("btnCircOk");
+        QVERIFY2(circ_ok && !circ_ok->isEnabled(), "S7: btnCircOk remained enabled while CircularAxis pick was unfinished");
+        QVERIFY2(click_button(win.get(), "btnCircPickAxis", &err), qPrintable(err)); // toggle off pick mode
+        QVERIFY2(circ_ok->isEnabled(), "S7: btnCircOk did not re-enable after leaving pick mode");
+        // S9 unseen: circular count 75 (>60) refused cleanly
+        QVERIFY2(type_into(win.get(), "editCircCount", "75", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnCircOk", &err), qPrintable(err));
+        auto* eb = win->findChild<QLabel*>("lblErrorBanner");
+        qInfo().noquote() << "[Rel-S9-circ] count 75 err:" << (eb ? eb->text() : "");
+        QVERIFY2(eb && eb->isVisible() && eb->text().contains("60"), "S9: Circular count 75 not refused with max 60");
+        QVERIFY2(click_button(win.get(), "btnCircCancel", &err), qPrintable(err));
+
+        QVERIFY2(click_button(win.get(), "btnMirrorFeature", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnMirrorPickPlane", &err), qPrintable(err));
+        auto* mir_ok = win->findChild<QPushButton*>("btnMirOk");
+        QVERIFY2(mir_ok && !mir_ok->isEnabled(), "S7: btnMirOk remained enabled while MirrorPlane pick was unfinished");
+        QVERIFY2(click_button(win.get(), "btnMirCancel", &err), qPrintable(err));
+
+        // 3) S6 unseen: tap a visible Pos/Sz constraint mark and delete it -> DOF increases cleanly!
+        QVERIFY2(click_button(win.get(), "btnCtxSketch", &err), qPrintable(err));
+        QVERIFY2(add_circle_in_sketch(win.get(), 10.0, 20.0, 10.0, err), qPrintable(err));
+        auto* dof_lbl = win->findChild<QLabel*>("lblSketchDof");
+        QVERIFY2(dof_lbl && dof_lbl->text().contains("0 DOF"), qPrintable(dof_lbl ? dof_lbl->text() : ""));
+        QVERIFY2(click_button(win.get(), "btnSketchMore", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolSelect", &err), qPrintable(err));
+        // Pos mark sits at +16,+14 px from circle center (20,10)
+        auto cpx = project_sketch_to_viewport(win.get(), 20.0, 10.0);
+        QVERIFY(cpx.has_value());
+        auto* vp = must_find(win.get(), "cadViewport");
+        QTest::mouseClick(vp, Qt::LeftButton, Qt::NoModifier, *cpx + QPoint(16, 14));
+        pump_ready(20);
+        auto* del_con = win->findChild<QPushButton*>("btnDeleteConstraint");
+        qInfo().noquote() << QString("[Rel-S6-mark] mark tapped -> btnDeleteConstraint visible=%1 msg='%2'")
+                                 .arg(del_con && del_con->isVisible()).arg(eb ? eb->text() : "");
+        QVERIFY2(del_con && del_con->isVisible(), "S6: Tapping Pos constraint mark did not offer Delete");
+        QVERIFY2(click_button(win.get(), "btnDeleteConstraint", &err), qPrintable(err));
+        qInfo().noquote() << "[Rel-S6-mark] DOF after deleting Pos lock:" << dof_lbl->text();
+        QVERIFY2(dof_lbl->text().contains("2 DOF"), qPrintable("S6: Expected 2 DOF after deleting Pos lock, got: " + dof_lbl->text()));
+    }
+
+    // N3: Every command in every state (6 states x 31 commands) driven in the real StudioWindow
+    void N3_every_command_every_state() {
+        IsolatedEnv env;
+        struct CmdSpec {
+            QString label;
+            const char* obj_name;
+            const char* open_first; // optional menu/bar to open before clicking
+        };
+        const QList<CmdSpec> cmds = {
+            {"Undo", "btnUndo", nullptr},
+            {"Redo", "btnRedo", nullptr},
+            {"Tree", "btnTreeToggle", nullptr},
+            {"Measure", "btnMeasureMode", nullptr},
+            {"Sketch", "btnCtxSketch", nullptr},
+            {"Push/Pull", "btnCtxPushPull", nullptr},
+            {"Shell", "btnCtxShell", nullptr},
+            {"Fillet", "btnCtxFillet", nullptr},
+            {"Chamfer", "btnCtxChamfer", nullptr},
+            {"Multi-Select", "btnCtxMultiSelect", nullptr},
+            {"Fit", "btnCtxFit", nullptr},
+            {"Linear Pattern", "btnLinearPattern", "btnTreeToggle"},
+            {"Circular Pattern", "btnCircularPattern", "btnTreeToggle"},
+            {"Mirror", "btnMirrorFeature", "btnTreeToggle"},
+            {"Datum Plane", "btnDatumPlane", "btnTreeToggle"},
+            {"Extrude", "btnSketchExtrude", nullptr},
+            {"Cut", "btnSketchCut", nullptr},
+            {"Revolve", "btnSketchRevolve", "btnSketchMore"},
+            {"Construction", "btnToolConstruction", "btnSketchMore"},
+            {"Delete Entity", "btnToolDeleteEnt", "btnSketchMore"},
+            {"Clear All", "btnSketchClearAll", "btnSketchMore"},
+            {"Horizontal", "btnConHorizontal", "btnSketchConstraints"},
+            {"Vertical", "btnConVertical", "btnSketchConstraints"},
+            {"Parallel", "btnConParallel", "btnSketchConstraints"},
+            {"Perpendicular", "btnConPerpendicular", "btnSketchConstraints"},
+            {"Tangent", "btnConTangent", "btnSketchConstraints"},
+            {"Equal", "btnConEqual", "btnSketchConstraints"},
+            {"Concentric", "btnConConcentric", "btnSketchConstraints"},
+            {"Midpoint", "btnConMidpoint", "btnSketchConstraints"},
+            {"Symmetric", "btnConSymmetric", "btnSketchConstraints"},
+            {"Fix", "btnConFix", "btnSketchConstraints"},
+            {"Distance", "btnConDistance", "btnSketchConstraints"},
+            {"Radius", "btnConRadius", "btnSketchConstraints"},
+            {"Angle", "btnConAngle", "btnSketchConstraints"},
+        };
+
+        const QStringList state_names = {
+            "Nothing selected",
+            "Face selected",
+            "Edge selected",
+            "Feature selected",
+            "Empty sketch",
+            "Sketch with 1 shape"
+        };
+
+        auto setup_state = [&](std::unique_ptr<QMainWindow>& win, int s) -> bool {
+            QString err;
+            win.reset(create_studio_window(true));
+            win->resize(1440, 900);
+            win->show();
+            if (!QTest::qWaitForWindowExposed(win.get())) return false;
+            // Create a 60x40x10 block + D10 hole at (20,20) so Face, Edge, Feature, Undo are all real!
+            if (!make_box(win.get(), 60.0, 40.0, 10.0, err)) return false;
+            if (!click_viewport_world(win.get(), 30.0, 20.0, 10.0, &err)) return false;
+            if (!click_button(win.get(), "btnCtxSketch", &err)) return false;
+            if (!add_circle_in_sketch(win.get(), 10.0, 20.0, 20.0, err)) return false;
+            if (!click_button(win.get(), "btnSketchCut", &err)) return false;
+            if (!click_button(win.get(), "btnOpCutThrough", &err)) return false;
+            if (!click_button(win.get(), "btnOpOk", &err)) return false;
+
+            if (s == 0) {
+                // Nothing selected: clear selection by clicking empty background
+                auto* vp = must_find(win.get(), "cadViewport");
+                QTest::mouseClick(vp, Qt::LeftButton, Qt::NoModifier, QPoint(24, 24));
+                pump_ready(20);
+            } else if (s == 1) {
+                // Face selected: top planar face
+                if (!click_viewport_world(win.get(), 45.0, 20.0, 10.0, &err)) return false;
+            } else if (s == 2) {
+                // Edge selected: vertical edge (60, 0, 5)
+                if (!click_viewport_world(win.get(), 60.0, 0.0, 5.0, &err)) return false;
+            } else if (s == 3) {
+                // Feature selected: open Tree (feature #2 is default target; edit button visible)
+                if (!click_button(win.get(), "btnTreeToggle", &err)) return false;
+            } else if (s == 4) {
+                // Empty sketch on top face
+                if (!click_viewport_world(win.get(), 45.0, 20.0, 10.0, &err)) return false;
+                if (!click_button(win.get(), "btnCtxSketch", &err)) return false;
+            } else if (s == 5) {
+                // Sketch with one free line selected
+                if (!click_viewport_world(win.get(), 45.0, 20.0, 10.0, &err)) return false;
+                if (!click_button(win.get(), "btnCtxSketch", &err)) return false;
+                if (!click_button(win.get(), "btnToolCircle", &err)) return false;
+                if (!drag_sketch_uv(win.get(), 35.0, 20.0, 42.0, 20.0, &err)) return false;
+            }
+            return true;
+        };
+
+        auto ui_sig = [&](QMainWindow* win) -> QString {
+            auto vis = [&](const char* n) { auto* w = win->findChild<QWidget*>(n); return (w && w->isVisible()) ? 1 : 0; };
+            auto* dof = win->findChild<QLabel*>("lblSketchDof");
+            auto* eb = win->findChild<QLabel*>("lblErrorBanner");
+            auto* toast = win->findChild<QLabel*>("lblToast");
+            auto* multi = win->findChild<QPushButton*>("btnCtxMultiSelect");
+            const auto m = inspect_displayed_shape(win);
+            return QString("op=%1,pat=%2,circ=%3,mir=%4,rev=%5,tree=%6,meas=%7,sk=%8,vol=%9,dof=%10,multi=%11,err=%12,toast=%13")
+                .arg(vis("opPanel")).arg(vis("linearPatternPanel")).arg(vis("circularPatternPanel"))
+                .arg(vis("mirrorPanel")).arg(vis("revolvePanel")).arg(vis("inspectorDrawer"))
+                .arg(vis("measurePanel")).arg(vis("sketchBar"))
+                .arg(m.volume_mm3, 0, 'f', 2).arg(dof ? dof->text() : "")
+                .arg(multi ? multi->property("accent").toInt() : -1)
+                .arg(eb && eb->isVisible() ? eb->text() : "")
+                .arg(toast && toast->isVisible() ? toast->text() : "");
+        };
+
+        QVector<QStringList> table(cmds.size(), QStringList(state_names.size()));
+        int silent_noops = 0;
+        QStringList noop_list;
+
+        // Reuse one window per state while clean; rebuild immediately whenever a command changes state!
+        for (int s = 0; s < state_names.size(); ++s) {
+            std::unique_ptr<QMainWindow> win;
+            bool need_setup = true;
+            for (int c = 0; c < cmds.size(); ++c) {
+                if (need_setup) {
+                    QVERIFY2(setup_state(win, s), qPrintable("N3 setup failed for state " + state_names[s]));
+                    need_setup = false;
+                }
+                const auto& cmd = cmds[c];
+
+                // If command lives in a sub-bar/menu, open it if that trigger is visible & not already open
+                bool opened_menu = false;
+                if (cmd.open_first) {
+                    auto* trig = win->findChild<QPushButton*>(cmd.open_first);
+                    auto* target_pre = win->findChild<QPushButton*>(cmd.obj_name);
+                    if (trig && trig->isVisible() && trig->isEnabled() && (!target_pre || !target_pre->isVisible())) {
+                        QTest::mouseClick(trig, Qt::LeftButton);
+                        pump_ready(15);
+                        opened_menu = true;
+                    }
+                }
+
+                auto* btn = win->findChild<QPushButton*>(cmd.obj_name);
+                if (!btn || !btn->isVisible()) {
+                    table[c][s] = "N/A (not shown)";
+                    if (opened_menu) need_setup = true;
+                    continue;
+                }
+                if (!btn->isEnabled()) {
+                    table[c][s] = "Disabled";
+                    if (opened_menu) need_setup = true;
+                    continue;
+                }
+
+                const QString before = ui_sig(win.get());
+                QTest::mouseClick(btn, Qt::LeftButton);
+                pump_ready(20);
+                const QString after = ui_sig(win.get());
+
+                auto* eb = win->findChild<QLabel*>("lblErrorBanner");
+                auto* toast = win->findChild<QLabel*>("lblToast");
+                const bool has_err = eb && eb->isVisible() && !eb->text().isEmpty();
+                const bool has_toast = toast && toast->isVisible() && !toast->text().isEmpty();
+
+                if (has_err) {
+                    QString msg = eb->text();
+                    if (msg.size() > 54) msg = msg.left(51) + "...";
+                    table[c][s] = "Msg: " + msg;
+                    // Dismiss error cleanly so next read-only constraint test can reuse if clean
+                    if (auto* okb = win->findChild<QPushButton*>("btnDismissError")) {
+                        if (okb->isVisible()) { QTest::mouseClick(okb, Qt::LeftButton); pump_ready(10); }
+                    }
+                    if (opened_menu && QString::fromLatin1(cmd.open_first) != "btnSketchConstraints") need_setup = true;
+                } else if (after != before || cmd.label == "Fit") {
+                    if (has_toast) {
+                        QString msg = toast->text();
+                        if (msg.size() > 42) msg = msg.left(39) + "...";
+                        table[c][s] = "Works (" + msg + ")";
+                    } else {
+                        table[c][s] = "Works";
+                    }
+                    need_setup = true; // Command changed state -> recreate cleanly for next command
+                } else {
+                    table[c][s] = "SILENT NO-OP";
+                    ++silent_noops;
+                    noop_list << QString("%1 @ [%2]").arg(cmd.label, state_names[s]);
+                    need_setup = true;
+                }
+            }
+        }
+
+        // Write Markdown matrix file for PHASE_4_RESULT.md
+        QString out_path = QString::fromUtf8(qgetenv("TCAD_N3_MATRIX_OUT"));
+        if (out_path.isEmpty()) {
+            out_path = QStringLiteral("../audit_2027-01-01/n3_matrix.md");
+        }
+        QFile mf(out_path);
+        if (mf.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+            QTextStream ts(&mf);
+            ts << "| Command | " << state_names.join(" | ") << " |\n";
+            ts << "|---|" << QString("---|").repeated(state_names.size()) << "\n";
+            for (int c = 0; c < cmds.size(); ++c) {
+                ts << "| " << cmds[c].label << " | " << table[c].join(" | ") << " |\n";
+            }
+        }
+
+        qInfo().noquote() << QString("[N3 SUMMARY] commands=%1 states=%2 cells=%3 silent_noops=%4 matrix=%5")
+                                 .arg(cmds.size()).arg(state_names.size())
+                                 .arg(cmds.size() * state_names.size()).arg(silent_noops).arg(out_path);
+        for (const auto& nf : noop_list) qInfo().noquote() << "[N3 SILENT NO-OP]" << nf;
+        QVERIFY2(silent_noops == 0, qPrintable("N3 found silent no-ops: " + noop_list.join("; ")));
+    }
 };
 
 QTEST_MAIN(Phase4Tests)
