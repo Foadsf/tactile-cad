@@ -31,6 +31,7 @@ enum class ConstraintKind {
     Parallel,
     Perpendicular,
     EqualLength,
+    EqualRadius,
     TangentLineCircle,
     TangentCircleCircleExternal,
     TangentCircleCircleInternal,
@@ -57,6 +58,7 @@ struct Constraint2D {
     static Constraint2D parallel(PointId a1, PointId a2, PointId b1, PointId b2) { return {ConstraintKind::Parallel, a1, a2, b1, b2, 0, 0, 0.0, 0.0}; }
     static Constraint2D perpendicular(PointId a1, PointId a2, PointId b1, PointId b2) { return {ConstraintKind::Perpendicular, a1, a2, b1, b2, 0, 0, 0.0, 0.0}; }
     static Constraint2D equal_length(PointId a1, PointId a2, PointId b1, PointId b2) { return {ConstraintKind::EqualLength, a1, a2, b1, b2, 0, 0, 0.0, 0.0}; }
+    static Constraint2D equal_radius(CircleId c1, CircleId c2) { return {ConstraintKind::EqualRadius, 0, 0, 0, 0, c1, c2, 0.0, 0.0}; }
     static Constraint2D tangent_line_circle(PointId a, PointId b, CircleId c) { return {ConstraintKind::TangentLineCircle, a, b, 0, 0, c, 0, 0.0, 0.0}; }
     static Constraint2D tangent_circle_circle_ext(CircleId c1, CircleId c2) { return {ConstraintKind::TangentCircleCircleExternal, 0, 0, 0, 0, c1, c2, 0.0, 0.0}; }
     static Constraint2D tangent_circle_circle_int(CircleId c1, CircleId c2) { return {ConstraintKind::TangentCircleCircleInternal, 0, 0, 0, 0, c1, c2, 0.0, 0.0}; }
@@ -248,6 +250,10 @@ public:
                     }});
                     break;
                 }
+                case ConstraintKind::EqualRadius:
+                    r.push_back(rad(c.c0) - rad(c.c1));
+                    j.push_back({ci, {{radius_var(c.c0), 1.0}, {radius_var(c.c1), -1.0}}});
+                    break;
                 case ConstraintKind::TangentLineCircle: {
                     const PointId cc = circles[c.c0].center;
                     const double a_x = px(c.p0), a_y = py(c.p0);

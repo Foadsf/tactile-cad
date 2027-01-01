@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -125,6 +126,9 @@ public:
     // Evaluates the parametric ProjectDocument sequentially.
     // On any feature failure, restores the last valid shape, marks that feature with a plain-language reason,
     // and never substitutes demo geometry.
+    // Optional progress callback returns false to cancel a long rebuild.
+    using ProgressCallback = std::function<bool(int done, int total, const std::string& label)>;
+    void set_progress_callback(ProgressCallback cb);
     OcctBuildOutcome evaluate(const ProjectDocument& doc, double deflection_mm = 0.05);
 
     const OcctBuildOutcome& last_outcome() const;

@@ -45,7 +45,19 @@ bool sketch_update_arc_radius(tcad::SketchData& sk, std::uint32_t ent_id, double
 bool sketch_update_slot(tcad::SketchData& sk, std::uint32_t ent_id, double length, double radius);
 bool sketch_toggle_construction(tcad::SketchData& sk, std::uint32_t ent_id);
 bool sketch_trim_at(tcad::SketchData& sk, const tcad::Vec2& click_uv);
-bool sketch_try_add_constraint(tcad::SketchData& sk, const tcad::SketchConstraintData& cn, std::string& err_out);
+struct ConstraintConflictInfo {
+    bool has_conflict{false};
+    std::string message;
+    std::uint32_t conflicting_con_id{0};
+    std::uint32_t conflicting_lock_ent_id{0};
+    std::string conflicting_lock_kind; // "Pos" | "Size" | "Height" | "PtFix"
+    std::uint32_t conflicting_pt_id{0};
+};
+
+bool sketch_try_add_constraint(tcad::SketchData& sk, const tcad::SketchConstraintData& cn, std::string& err_out, ConstraintConflictInfo* conflict_out = nullptr);
+bool sketch_replace_conflicting_constraint(tcad::SketchData& sk, const tcad::SketchConstraintData& cn, const ConstraintConflictInfo& conflict, std::string& err_out);
+bool sketch_delete_constraint(tcad::SketchData& sk, std::uint32_t con_id);
+bool sketch_clear_entity_lock(tcad::SketchData& sk, std::uint32_t ent_id, const std::string& lock_kind, std::uint32_t pt_id = 0);
 bool sketch_update_constraint_value(tcad::SketchData& sk, std::uint32_t con_id, double new_val, std::string& err_out);
 bool sketch_drag_point_solved(tcad::SketchData& sk, std::uint32_t pt_id, const tcad::Vec2& target_uv);
 bool sketch_delete_entity(tcad::SketchData& sk, std::uint32_t ent_id);
@@ -74,6 +86,9 @@ public:
     void clear_autosave() const;
     bool recover_autosave(std::string& err_out);
 
+#ifdef TCAD_HAS_OCCT
+    void set_progress_callback(tcad::OcctModelSession::ProgressCallback cb) { occt_.set_progress_callback(std::move(cb)); }
+#endif
     // Feature commands
     std::uint32_t add_sketch_extrude(const tcad::SketchData& sk, const std::string& op, double depth_mm, const std::string& name, bool flip_direction = false);
     bool set_feature_flip(std::uint32_t fid, bool flip_direction, std::string& err_out);

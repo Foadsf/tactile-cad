@@ -245,6 +245,27 @@ StudioWindow::StudioWindow(bool start_empty) {
     viewport_->on_sketch_dim_tap = [this](std::uint32_t con_id) {
         handle_sketch_dim_tap(con_id);
     };
+    viewport_->on_sketch_con_mark_tap = [this](const SketchConstraintMark& mk) {
+        handle_sketch_con_mark_tap(mk);
+    };
+#ifdef TCAD_HAS_OCCT
+    session_.set_progress_callback([this](int step, int total, const std::string& label) -> bool {
+        if (total >= 6 && progress_frame_ && lbl_progress_) {
+            if (step >= total) {
+                progress_frame_->setVisible(false);
+            } else {
+                lbl_progress_->setText(QString("%1 (%2/%3)").arg(QString::fromStdString(label)).arg(step).arg(total));
+                progress_frame_->setVisible(true);
+                progress_frame_->raise();
+                const int w = std::max(320, viewport_->width());
+                const int pw = std::min(w - 16, 420);
+                progress_frame_->setGeometry((w - pw) / 2, 72, pw, 52);
+            }
+            QCoreApplication::processEvents();
+        }
+        return !rebuild_cancel_requested_;
+    });
+#endif
     viewport_->on_sketch_drag_commit = [this](tcad::Vec2 a, tcad::Vec2 b) {
         handle_sketch_drag_commit(a, b);
     };
@@ -580,6 +601,15 @@ void StudioWindow::build_ui() {
     auto* btn_rec = make_btn("Recover", "btnRecoverAutosave", "Recover", recovery_banner_);
     btn_rec->setProperty("accent", true);
     connect(btn_rec, &QPushButton::clicked, this, [this]() {
+        // S12: If user already started new work, ask before discarding it!
+        if (!session_.is_empty() || session_.is_dirty()) {
+            const int choice = ask_unsaved_dialog(this, QString::fromStdString(session_.display_name()));
+            if (choice == QMessageBox::Save) {
+                if (!action_save_file()) return;
+            } else if (choice != QMessageBox::Discard) {
+                return;
+            }
+        }
         std::string err;
         if (session_.recover_autosave(err)) {
             recovery_banner_->setVisible(false);
@@ -599,7 +629,7 @@ void StudioWindow::build_ui() {
     rbl->addWidget(btn_disc);
     recovery_banner_->setVisible(false);
 
-    // 8. Error Banner (never disappears silently on errors)
+    // 8. Error Banner (never disappears silently on errors; supports S6 Replace & Delete constraint actions)
     error_frame_ = new QFrame(viewport_);
     error_frame_->setObjectName("errorFrame");
     auto* erfl = new QHBoxLayout(error_frame_);
@@ -608,11 +638,76 @@ void StudioWindow::build_ui() {
     lbl_error_banner_ = make_lbl("", "lblErrorBanner", error_frame_, true);
     lbl_error_banner_->setAccessibleName("Error Message");
     lbl_error_banner_->setWordWrap(true);
+    btn_replace_constraint_ = make_btn("Replace", "btnReplaceConstraint", "Replace Conflicting Constraint", error_frame_);
+    btn_replace_constraint_->setVisible(false);
+    connect(btn_replace_constraint_, &QPushButton::clicked, this, [this]() {
+        if (!pending_conflict_.has_conflict) return;
+        const auto snapshot = active_sketch_;
+        std::string err;
+        if (!sketch_replace_conflicting_constraint(active_sketch_, pending_conflict_cn_, pending_conflict_, err)) {
+            pending_conflict_ = {};
+            btn_replace_constraint_->setVisible(false);
+            show_error(QString::fromStdString(err));
+            return;
+        }
+        sketch_undo_stack_.push_back(snapshot);
+        sketch_redo_stack_.clear();
+        const bool from_op = pending_conflict_from_op_;
+        clear_error();
+        if (from_op) {
+            op_mode_ = OpMode::None;
+            op_panel_->setVisible(false);
+            close_numpad();
+        }
+        selected_sketch_ent_ids_.clear();
+        selected_sketch_pt_id_ = 0;
+        viewport_->selected_sketch_ent_ids.clear();
+        viewport_->selected_sketch_pt_id = 0;
+        refresh_sketch_ui();
+        update_hud_layout();
+    });
+    btn_delete_constraint_ = make_btn("Delete", "btnDeleteConstraint", "Delete Inspected Constraint", error_frame_);
+    btn_delete_constraint_->setVisible(false);
+    connect(btn_delete_constraint_, &QPushButton::clicked, this, [this]() {
+        if (!inspecting_con_mark_) return;
+        const auto snapshot = active_sketch_;
+        bool ok = false;
+        if (inspected_con_mark_.con_id != 0) {
+            ok = sketch_delete_constraint(active_sketch_, inspected_con_mark_.con_id);
+        } else if (inspected_con_mark_.lock_ent_id != 0 || inspected_con_mark_.lock_pt_id != 0) {
+            ok = sketch_clear_entity_lock(active_sketch_, inspected_con_mark_.lock_ent_id,
+                                          inspected_con_mark_.lock_kind, inspected_con_mark_.lock_pt_id);
+        }
+        if (ok) {
+            sketch_undo_stack_.push_back(snapshot);
+            sketch_redo_stack_.clear();
+        }
+        clear_error();
+        refresh_sketch_ui();
+        update_hud_layout();
+    });
     auto* btn_err_ok = make_btn("OK", "btnDismissError", "Dismiss Error", error_frame_);
     connect(btn_err_ok, &QPushButton::clicked, this, [this]() { clear_error(); });
     erfl->addWidget(lbl_error_banner_, 1);
+    erfl->addWidget(btn_replace_constraint_);
+    erfl->addWidget(btn_delete_constraint_);
     erfl->addWidget(btn_err_ok);
     error_frame_->setVisible(false);
+
+    // 8b. Cancellable Rebuild Progress Bar (S9)
+    progress_frame_ = new QFrame(viewport_);
+    progress_frame_->setObjectName("progressFrame");
+    auto* pfl = new QHBoxLayout(progress_frame_);
+    pfl->setContentsMargins(12, 4, 8, 4);
+    pfl->setSpacing(8);
+    lbl_progress_ = make_lbl("Rebuilding...", "lblProgressText", progress_frame_, true);
+    btn_cancel_rebuild_ = make_btn("Cancel", "btnCancelRebuild", "Cancel Rebuild", progress_frame_);
+    connect(btn_cancel_rebuild_, &QPushButton::clicked, this, [this]() {
+        rebuild_cancel_requested_ = true;
+    });
+    pfl->addWidget(lbl_progress_, 1);
+    pfl->addWidget(btn_cancel_rebuild_);
+    progress_frame_->setVisible(false);
 
     // 9. Transient Toast
     lbl_toast_ = make_lbl("", "lblToast", viewport_, true);
@@ -1216,11 +1311,12 @@ void StudioWindow::build_feature_panels() {
         sc->setWidgetResizable(true);
         sc->setFrameShape(QFrame::NoFrame);
         sc->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        sc->setFixedHeight(52);
+        sc->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        sc->setFixedHeight(58);
         box_out = new QWidget(sc);
         lay_out = new QHBoxLayout(box_out);
         lay_out->setContentsMargins(0, 2, 0, 2);
-        lay_out->setSpacing(4);
+        lay_out->setSpacing(6);
         sc->setWidget(box_out);
         return sc;
     };
@@ -1242,6 +1338,7 @@ void StudioWindow::build_feature_panels() {
         connect(btn_pat_pick_dir1_, &QPushButton::clicked, this, [this]() {
             pick_ref_mode_ = (pick_ref_mode_ == PickRefMode::LinearDir1) ? PickRefMode::None : PickRefMode::LinearDir1;
             btn_pat_pick_dir1_->setProperty("accent", pick_ref_mode_ == PickRefMode::LinearDir1);
+            update_feature_panel_ok_states();
             apply_theme();
             if (pick_ref_mode_ == PickRefMode::LinearDir1) show_toast("Tap a straight edge for direction");
         });
@@ -1270,7 +1367,7 @@ void StudioWindow::build_feature_panels() {
             refresh_feature_panel_preview();
         });
         connect(cx_p, &QPushButton::clicked, this, [this]() {
-            const int v = std::min(20, static_cast<int>(std::round(parse_number_expr(edit_pat_cx_->text()).value_or(2.0))) + 1);
+            const int v = std::min(50, static_cast<int>(std::round(parse_number_expr(edit_pat_cx_->text()).value_or(2.0))) + 1);
             edit_pat_cx_->setText(QString::number(v));
             refresh_feature_panel_preview();
         });
@@ -1305,7 +1402,7 @@ void StudioWindow::build_feature_panels() {
             refresh_feature_panel_preview();
         });
         connect(cy_p, &QPushButton::clicked, this, [this]() {
-            const int v = std::min(20, static_cast<int>(std::round(parse_number_expr(edit_pat_cy_->text()).value_or(1.0))) + 1);
+            const int v = std::min(50, static_cast<int>(std::round(parse_number_expr(edit_pat_cy_->text()).value_or(1.0))) + 1);
             edit_pat_cy_->setText(QString::number(v));
             refresh_feature_panel_preview();
         });
@@ -1331,21 +1428,41 @@ void StudioWindow::build_feature_panels() {
 
         auto* act_row = new QHBoxLayout();
         act_row->setSpacing(6);
-        auto* ok_b = make_btn("OK", "btnPatOk", "Apply Linear Pattern", par);
-        ok_b->setProperty("accent", true);
+        btn_pat_ok_ = make_btn("OK", "btnPatOk", "Apply Linear Pattern", par);
+        btn_pat_ok_->setProperty("accent", true);
         auto* can_b = make_btn("Cancel", "btnPatCancel", "Cancel Linear Pattern", par);
-        connect(ok_b, &QPushButton::clicked, this, [this]() {
+        connect(btn_pat_ok_, &QPushButton::clicked, this, [this]() {
             if (panel_target_fids_.empty()) { show_error("Select at least one feature to pattern"); return; }
+            const auto cx_opt = parse_number_expr(edit_pat_cx_->text());
+            const auto cy_opt = parse_number_expr(edit_pat_cy_->text());
+            const auto sx_opt = parse_length_mm(edit_pat_sx_->text());
+            const auto sy_opt = parse_length_mm(edit_pat_sy_->text());
+            if (!cx_opt || !cy_opt || *cx_opt < 1.0 || *cy_opt < 1.0) {
+                show_error("Pattern counts must be whole numbers of at least 1");
+                return;
+            }
+            const long long cx = static_cast<long long>(std::llround(*cx_opt));
+            const long long cy = static_cast<long long>(std::llround(*cy_opt));
+            if (cx > 50 || cy > 50 || cx * cy > 100) {
+                show_error("Linear pattern count exceeds the maximum of 50 per direction (100 copies total). Reduce the count.");
+                return;
+            }
+            if (cx * cy < 2) { show_error("Pattern needs at least 2 total copies"); return; }
+            if ((cx > 1 && (!sx_opt || *sx_opt <= 0.0)) || (cy > 1 && (!sy_opt || *sy_opt <= 0.0))) {
+                show_error("Pattern spacing must be greater than zero");
+                return;
+            }
             const tcad::FeatureNode spec = build_active_panel_spec();
-            if (spec.pattern_count * spec.pattern_count_y < 2) { show_error("Pattern needs at least 2 total copies"); return; }
             const std::uint32_t efid = panel_edit_fid_;
             close_feature_panels();
+            rebuild_cancel_requested_ = false;
             session_.apply_feature_spec(spec, efid);
+            if (progress_frame_) progress_frame_->setVisible(false);
             sync_viewport_from_session(false);
             schedule_autosave();
         });
         connect(can_b, &QPushButton::clicked, this, [this]() { close_feature_panels(); });
-        act_row->addWidget(ok_b, 1); act_row->addWidget(can_b, 1);
+        act_row->addWidget(btn_pat_ok_, 1); act_row->addWidget(can_b, 1);
         l->addLayout(act_row);
     }
 
@@ -1371,6 +1488,7 @@ void StudioWindow::build_feature_panels() {
         connect(btn_circ_pick_axis_, &QPushButton::clicked, this, [this]() {
             pick_ref_mode_ = (pick_ref_mode_ == PickRefMode::CircularAxis) ? PickRefMode::None : PickRefMode::CircularAxis;
             btn_circ_pick_axis_->setProperty("accent", pick_ref_mode_ == PickRefMode::CircularAxis);
+            update_feature_panel_ok_states();
             apply_theme();
             if (pick_ref_mode_ == PickRefMode::CircularAxis) show_toast("Tap a round face, circular edge, or straight edge");
         });
@@ -1383,6 +1501,7 @@ void StudioWindow::build_feature_panels() {
             btn_circ_axis_z_->setProperty("accent", ax == "Z");
             btn_circ_axis_x_->setProperty("accent", ax == "X");
             btn_circ_axis_y_->setProperty("accent", ax == "Y");
+            update_feature_panel_ok_states();
             apply_theme();
             refresh_feature_panel_preview();
         };
@@ -1405,7 +1524,7 @@ void StudioWindow::build_feature_panels() {
             refresh_feature_panel_preview();
         });
         connect(cp, &QPushButton::clicked, this, [this]() {
-            const int v = std::min(24, static_cast<int>(std::round(parse_number_expr(edit_circ_count_->text()).value_or(6.0))) + 1);
+            const int v = std::min(60, static_cast<int>(std::round(parse_number_expr(edit_circ_count_->text()).value_or(6.0))) + 1);
             edit_circ_count_->setText(QString::number(v));
             refresh_feature_panel_preview();
         });
@@ -1429,20 +1548,33 @@ void StudioWindow::build_feature_panels() {
 
         auto* act_row = new QHBoxLayout();
         act_row->setSpacing(6);
-        auto* ok_b = make_btn("OK", "btnCircOk", "Apply Circular Pattern", par); ok_b->setProperty("accent", true);
+        btn_circ_ok_ = make_btn("OK", "btnCircOk", "Apply Circular Pattern", par); btn_circ_ok_->setProperty("accent", true);
         auto* can_b = make_btn("Cancel", "btnCircCancel", "Cancel Circular Pattern", par);
-        connect(ok_b, &QPushButton::clicked, this, [this]() {
+        connect(btn_circ_ok_, &QPushButton::clicked, this, [this]() {
             if (panel_target_fids_.empty()) { show_error("Select at least one feature to pattern"); return; }
+            const auto cnt_opt = parse_number_expr(edit_circ_count_->text());
+            const auto ang_opt = parse_number_expr(edit_circ_angle_->text());
+            if (!cnt_opt || *cnt_opt < 2.0) { show_error("Circular pattern count must be at least 2"); return; }
+            const long long cnt = static_cast<long long>(std::llround(*cnt_opt));
+            if (cnt > 60) {
+                show_error("Circular pattern count exceeds the maximum of 60 copies. Reduce the count.");
+                return;
+            }
+            if (!ang_opt || std::fabs(*ang_opt) < 1e-6 || std::fabs(*ang_opt) > 360.0) {
+                show_error("Circular pattern angle must be between -360 and 360 degrees and cannot be 0");
+                return;
+            }
             const tcad::FeatureNode spec = build_active_panel_spec();
-            if (spec.pattern_count < 2) { show_error("Circular pattern count must be at least 2"); return; }
             const std::uint32_t efid = panel_edit_fid_;
             close_feature_panels();
+            rebuild_cancel_requested_ = false;
             session_.apply_feature_spec(spec, efid);
+            if (progress_frame_) progress_frame_->setVisible(false);
             sync_viewport_from_session(false);
             schedule_autosave();
         });
         connect(can_b, &QPushButton::clicked, this, [this]() { close_feature_panels(); });
-        act_row->addWidget(ok_b, 1); act_row->addWidget(can_b, 1);
+        act_row->addWidget(btn_circ_ok_, 1); act_row->addWidget(can_b, 1);
         l->addLayout(act_row);
     }
 
@@ -1489,6 +1621,7 @@ void StudioWindow::build_feature_panels() {
                 btn_mir_pick_plane_->setProperty("accent", pick_ref_mode_ == PickRefMode::MirrorPlane ||
                                                  mirror_plane_choice_ == "Face" || mirror_plane_choice_ == "DatumPlane");
             }
+            update_feature_panel_ok_states();
             apply_theme();
             refresh_feature_panel_preview();
         };
@@ -1532,9 +1665,9 @@ void StudioWindow::build_feature_panels() {
 
         auto* act_row = new QHBoxLayout();
         act_row->setSpacing(6);
-        auto* ok_b = make_btn("OK", "btnMirOk", "Apply Mirror", par); ok_b->setProperty("accent", true);
+        btn_mir_ok_ = make_btn("OK", "btnMirOk", "Apply Mirror", par); btn_mir_ok_->setProperty("accent", true);
         auto* can_b = make_btn("Cancel", "btnMirCancel", "Cancel Mirror", par);
-        connect(ok_b, &QPushButton::clicked, this, [this]() {
+        connect(btn_mir_ok_, &QPushButton::clicked, this, [this]() {
             if (!mirror_body_mode_ && panel_target_fids_.empty()) { show_error("Select a feature to mirror"); return; }
             if ((mirror_plane_choice_ == "Face" || mirror_plane_choice_ == "DatumPlane") && mirror_plane_ref_.empty()) {
                 show_error("Tap a planar face or choose a mirror plane first");
@@ -1548,7 +1681,7 @@ void StudioWindow::build_feature_panels() {
             schedule_autosave();
         });
         connect(can_b, &QPushButton::clicked, this, [this]() { close_feature_panels(); });
-        act_row->addWidget(ok_b, 1); act_row->addWidget(can_b, 1);
+        act_row->addWidget(btn_mir_ok_, 1); act_row->addWidget(can_b, 1);
         l->addLayout(act_row);
     }
 
@@ -1586,22 +1719,34 @@ void StudioWindow::build_feature_panels() {
         btn_rev_axis_x_ = make_btn("X Axis", "btnRevAxisX", "Revolve About X Axis", par);
         btn_rev_pick_line_ = make_btn("Sketch Line", "btnRevPickLine", "Pick Sketch Line as Revolve Axis", par);
         auto mark_rev_ax = [this]() {
+            const bool is_picked = (rev_axis_choice_.rfind("Line:", 0) == 0 ||
+                                    rev_axis_choice_.rfind("RectEdge:", 0) == 0 ||
+                                    rev_axis_choice_.rfind("SlotEdge:", 0) == 0);
             btn_rev_axis_y_->setProperty("accent", rev_axis_choice_ == "Y" && pick_ref_mode_ != PickRefMode::RevolveSketchLine);
             btn_rev_axis_x_->setProperty("accent", rev_axis_choice_ == "X" && pick_ref_mode_ != PickRefMode::RevolveSketchLine);
-            btn_rev_pick_line_->setProperty("accent", pick_ref_mode_ == PickRefMode::RevolveSketchLine || rev_axis_choice_.rfind("Line:", 0) == 0);
+            btn_rev_pick_line_->setProperty("accent", pick_ref_mode_ == PickRefMode::RevolveSketchLine || is_picked);
+            update_feature_panel_ok_states();
             apply_theme();
         };
         connect(btn_rev_axis_y_, &QPushButton::clicked, this, [this, mark_rev_ax]() {
-            pick_ref_mode_ = PickRefMode::None; rev_axis_choice_ = "Y"; mark_rev_ax();
+            pick_ref_mode_ = PickRefMode::None; rev_axis_choice_ = "Y";
+            viewport_->highlighted_sketch_axis.active = false;
+            btn_rev_pick_line_->setText("Sketch Line");
+            mark_rev_ax();
+            if (viewport_->overlay()) viewport_->overlay()->update();
         });
         connect(btn_rev_axis_x_, &QPushButton::clicked, this, [this, mark_rev_ax]() {
-            pick_ref_mode_ = PickRefMode::None; rev_axis_choice_ = "X"; mark_rev_ax();
+            pick_ref_mode_ = PickRefMode::None; rev_axis_choice_ = "X";
+            viewport_->highlighted_sketch_axis.active = false;
+            btn_rev_pick_line_->setText("Sketch Line");
+            mark_rev_ax();
+            if (viewport_->overlay()) viewport_->overlay()->update();
         });
         connect(btn_rev_pick_line_, &QPushButton::clicked, this, [this, mark_rev_ax]() {
             pick_ref_mode_ = (pick_ref_mode_ == PickRefMode::RevolveSketchLine) ? PickRefMode::None : PickRefMode::RevolveSketchLine;
             if (pick_ref_mode_ == PickRefMode::RevolveSketchLine) {
                 viewport_->sketch_tool = SketchToolKind::Select;
-                show_toast("Tap any line in the sketch for the revolve axis");
+                show_toast("Tap any straight line or rectangle/slot edge in the sketch for the revolve axis");
             }
             mark_rev_ax();
         });
@@ -1619,9 +1764,13 @@ void StudioWindow::build_feature_panels() {
 
         auto* act_row = new QHBoxLayout();
         act_row->setSpacing(6);
-        auto* ok_b = make_btn("OK", "btnRevOk", "Apply Revolve", par); ok_b->setProperty("accent", true);
+        btn_rev_ok_ = make_btn("OK", "btnRevOk", "Apply Revolve", par); btn_rev_ok_->setProperty("accent", true);
         auto* can_b = make_btn("Cancel", "btnRevCancel", "Cancel Revolve", par);
-        connect(ok_b, &QPushButton::clicked, this, [this]() {
+        connect(btn_rev_ok_, &QPushButton::clicked, this, [this]() {
+            if (pick_ref_mode_ == PickRefMode::RevolveSketchLine) {
+                show_error("Tap a straight sketch edge for the revolve axis first");
+                return;
+            }
             const auto ang = parse_number_expr(edit_rev_angle_->text());
             if (!ang || *ang <= 0.0 || *ang > 360.0) { show_error("Revolve angle must be between 1 and 360 degrees"); return; }
             const std::uint32_t efid = panel_edit_fid_;
@@ -1634,7 +1783,7 @@ void StudioWindow::build_feature_panels() {
             schedule_autosave();
         });
         connect(can_b, &QPushButton::clicked, this, [this]() { close_feature_panels(); });
-        act_row->addWidget(ok_b, 1); act_row->addWidget(can_b, 1);
+        act_row->addWidget(btn_rev_ok_, 1); act_row->addWidget(can_b, 1);
         l->addLayout(act_row);
     }
 }
@@ -1656,9 +1805,27 @@ void StudioWindow::close_feature_panels() {
     if (mirror_panel_) mirror_panel_->setVisible(false);
     if (revolve_panel_) revolve_panel_->setVisible(false);
     viewport_->pattern_previews.clear();
+    viewport_->highlighted_sketch_axis.active = false;
     close_numpad();
+    remap_selection_after_rebuild();
     if (viewport_->overlay()) viewport_->overlay()->update();
     update_hud_layout();
+}
+
+void StudioWindow::update_feature_panel_ok_states() {
+    if (btn_pat_ok_) {
+        btn_pat_ok_->setEnabled(pick_ref_mode_ == PickRefMode::None && !panel_target_fids_.empty());
+    }
+    if (btn_circ_ok_) {
+        btn_circ_ok_->setEnabled(pick_ref_mode_ == PickRefMode::None && !panel_target_fids_.empty());
+    }
+    if (btn_mir_ok_) {
+        const bool need_face = (mirror_plane_choice_ == "Face" || mirror_plane_choice_ == "DatumPlane") && mirror_plane_ref_.empty();
+        btn_mir_ok_->setEnabled(pick_ref_mode_ == PickRefMode::None && !need_face && (mirror_body_mode_ || !panel_target_fids_.empty()));
+    }
+    if (btn_rev_ok_) {
+        btn_rev_ok_->setEnabled(pick_ref_mode_ == PickRefMode::None && !rev_axis_choice_.empty());
+    }
 }
 
 void StudioWindow::rebuild_target_feature_chips(QWidget* container, QLayout* layout, const char* prefix) {
@@ -1669,16 +1836,20 @@ void StudioWindow::rebuild_target_feature_chips(QWidget* container, QLayout* lay
     }
     for (const auto& f : session_.doc().features) {
         if (f.suppressed) continue;
-        if (f.id == panel_edit_fid_) continue;
+        // S10: Cannot target self or features created after the edited feature; ALLOW earlier Patterns & Mirrors!
+        if (panel_edit_fid_ != 0 && f.id >= panel_edit_fid_) continue;
         if (f.type == tcad::FeatureType::DatumPlane ||
-            f.type == tcad::FeatureType::LinearPattern ||
-            f.type == tcad::FeatureType::CircularPattern ||
-            f.type == tcad::FeatureType::Mirror) continue;
+            f.type == tcad::FeatureType::CornerFillet ||
+            f.type == tcad::FeatureType::Shell ||
+            f.type == tcad::FeatureType::FaceOffset) continue;
         const std::uint32_t fid = f.id;
         const bool sel = std::find(panel_target_fids_.begin(), panel_target_fids_.end(), fid) != panel_target_fids_.end();
         const std::string oname = std::string(prefix) + std::to_string(fid);
-        auto* chip = make_btn(QString("#%1").arg(fid), oname.c_str(),
-                              QString("Toggle Feature #%1 %2").arg(fid).arg(QString::fromStdString(f.name)), container);
+        // S11: Show both number and feature name ("#2 Cut Through") without clipping!
+        const QString chip_lbl = QString("#%1 %2").arg(fid).arg(QString::fromStdString(f.name));
+        auto* chip = make_btn(chip_lbl, oname.c_str(),
+                              QString("Toggle Feature %1").arg(chip_lbl), container);
+        chip->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
         chip->setProperty("accent", sel);
         connect(chip, &QPushButton::clicked, this, [this, fid, container, layout, prefix]() {
             auto it = std::find(panel_target_fids_.begin(), panel_target_fids_.end(), fid);
@@ -1688,10 +1859,12 @@ void StudioWindow::rebuild_target_feature_chips(QWidget* container, QLayout* lay
                 panel_target_fids_.push_back(fid);
             }
             rebuild_target_feature_chips(container, layout, prefix);
+            update_feature_panel_ok_states();
             refresh_feature_panel_preview();
         });
         layout->addWidget(chip);
     }
+    if (auto* hl = qobject_cast<QHBoxLayout*>(layout)) hl->addStretch(1);
     apply_theme();
 }
 
@@ -1757,6 +1930,7 @@ void StudioWindow::open_linear_pattern_panel(std::uint32_t edit_fid) {
     btn_pat_flip_dir1_->setProperty("accent", pat_flip_x_);
     rebuild_target_feature_chips(pat_feats_box_, pat_feats_layout_, "btnPatFeat_");
     linear_pattern_panel_->setVisible(true);
+    update_feature_panel_ok_states();
     apply_theme();
     refresh_feature_panel_preview();
     update_hud_layout();
@@ -1801,6 +1975,7 @@ void StudioWindow::open_circular_pattern_panel(std::uint32_t edit_fid) {
     btn_circ_axis_y_->setProperty("accent", circ_axis_ref_.empty() && circ_base_axis_ == "Y");
     rebuild_target_feature_chips(circ_feats_box_, circ_feats_layout_, "btnCircFeat_");
     circular_pattern_panel_->setVisible(true);
+    update_feature_panel_ok_states();
     apply_theme();
     refresh_feature_panel_preview();
     update_hud_layout();
@@ -1853,6 +2028,7 @@ void StudioWindow::open_mirror_panel(std::uint32_t edit_fid) {
     btn_mir_pick_plane_->setProperty("accent", !mirror_plane_ref_.empty());
     rebuild_target_feature_chips(mir_feats_box_, mir_feats_layout_, "btnMirFeat_");
     mirror_panel_->setVisible(true);
+    update_feature_panel_ok_states();
     apply_theme();
     refresh_feature_panel_preview();
     update_hud_layout();
@@ -1884,8 +2060,13 @@ void StudioWindow::open_revolve_panel(std::uint32_t edit_fid) {
     btn_rev_cut_->setEnabled(!session_.is_empty() || edit_fid != 0);
     btn_rev_axis_y_->setProperty("accent", rev_axis_choice_ == "Y");
     btn_rev_axis_x_->setProperty("accent", rev_axis_choice_ == "X");
-    btn_rev_pick_line_->setProperty("accent", rev_axis_choice_.rfind("Line:", 0) == 0);
+    const bool rev_picked = (rev_axis_choice_.rfind("Line:", 0) == 0 ||
+                             rev_axis_choice_.rfind("RectEdge:", 0) == 0 ||
+                             rev_axis_choice_.rfind("SlotEdge:", 0) == 0);
+    btn_rev_pick_line_->setText(rev_picked ? "Edge Picked" : "Sketch Line");
+    btn_rev_pick_line_->setProperty("accent", rev_picked);
     revolve_panel_->setVisible(true);
+    update_feature_panel_ok_states();
     apply_theme();
     update_hud_layout();
 }
@@ -1913,8 +2094,9 @@ tcad::FeatureNode StudioWindow::build_active_panel_spec() const {
         fn.pattern_flip_y = pat_flip_y_;
     } else if (circular_pattern_panel_ && circular_pattern_panel_->isVisible()) {
         fn.type = tcad::FeatureType::CircularPattern;
-        const auto cnt = static_cast<std::uint32_t>(std::max(2.0, std::round(parse_number_expr(edit_circ_count_->text()).value_or(6.0))));
-        const double ang = std::clamp(parse_number_expr(edit_circ_angle_->text()).value_or(360.0), 1.0, 360.0);
+        const auto cnt = static_cast<std::uint32_t>(std::max(1.0, std::round(parse_number_expr(edit_circ_count_->text()).value_or(6.0))));
+        // S8: Do NOT silently clamp angle; preserve negative angles and 0 for explicit validation!
+        const double ang = parse_number_expr(edit_circ_angle_->text()).value_or(360.0);
         fn.name = "Circular Pattern " + std::to_string(cnt) + "x";
         fn.pattern_target_ids = panel_target_fids_;
         fn.pattern_target_id = panel_target_fids_.empty() ? 0 : panel_target_fids_[0];
@@ -1944,7 +2126,7 @@ tcad::FeatureNode StudioWindow::build_active_panel_spec() const {
         fn.name = rev_cut_mode_ ? "Revolve Cut" : "Revolve";
         fn.extrude_op = rev_cut_mode_ ? "Cut" : "Boss";
         fn.revolve_axis = rev_axis_choice_;
-        fn.revolve_angle_deg = std::clamp(parse_number_expr(edit_rev_angle_->text()).value_or(360.0), 1.0, 360.0);
+        fn.revolve_angle_deg = parse_number_expr(edit_rev_angle_->text()).value_or(360.0);
         if (panel_edit_fid_ == 0) {
             fn.has_sketch = true;
             fn.sketch = active_sketch_;
@@ -1959,21 +2141,53 @@ void StudioWindow::refresh_feature_panel_preview() {
     if ((linear_pattern_panel_ && linear_pattern_panel_->isVisible()) ||
         (circular_pattern_panel_ && circular_pattern_panel_->isVisible()) ||
         (mirror_panel_ && mirror_panel_->isVisible())) {
-        const tcad::FeatureNode spec = build_active_panel_spec();
-        viewport_->pattern_previews = session_.occt().preview_pattern_or_mirror(spec);
-        int hits = 0, misses = 0;
-        for (const auto& c : viewport_->pattern_previews) {
-            if (c.hits_part) ++hits; else ++misses;
+        // S11 & S7: Light up selected target features and picked 3D reference in the viewport!
+        viewport_->selected_pick_ids.clear();
+        const auto& oc = session_.outcome();
+        for (const auto& f : oc.faces) {
+            const std::uint32_t ffid = session_.occt().feature_id_for_ref(f.ref_id);
+            if (ffid != 0 && std::find(panel_target_fids_.begin(), panel_target_fids_.end(), ffid) != panel_target_fids_.end()) {
+                if (viewport_->selected_pick_ids.size() < 28) viewport_->selected_pick_ids.push_back(f.pick_id);
+            }
         }
-        const QString msg = (viewport_->pattern_previews.empty())
-            ? "Preview: no copies"
-            : ((misses == 0)
-                ? QString("Preview: %1 %2 hit part").arg(hits).arg(hits == 1 ? "copy" : "copies")
-                : QString("Preview: %1 hit, %2 miss (shown in red)").arg(hits).arg(misses));
-        const QString style = (misses > 0) ? "color: #dc2626; font-weight: 700;" : "color: #0c7a6b; font-weight: 700;";
-        if (linear_pattern_panel_->isVisible() && lbl_pat_preview_) { lbl_pat_preview_->setText(msg); lbl_pat_preview_->setStyleSheet(style); }
-        if (circular_pattern_panel_->isVisible() && lbl_circ_preview_) { lbl_circ_preview_->setText(msg); lbl_circ_preview_->setStyleSheet(style); }
-        if (mirror_panel_->isVisible() && lbl_mir_preview_) { lbl_mir_preview_->setText(msg); lbl_mir_preview_->setStyleSheet(style); }
+        auto add_ref_hl = [&](const std::string& ref) {
+            if (ref.empty()) return;
+            const std::uint32_t pid = session_.occt().pick_id_for_ref(ref);
+            if (pid != 0 && viewport_->selected_pick_ids.size() < 32) viewport_->selected_pick_ids.push_back(pid);
+        };
+        if (linear_pattern_panel_->isVisible()) { add_ref_hl(pat_dir1_ref_); add_ref_hl(pat_dir2_ref_); }
+        else if (circular_pattern_panel_->isVisible()) add_ref_hl(circ_axis_ref_);
+        else if (mirror_panel_->isVisible()) add_ref_hl(mirror_plane_ref_);
+        viewport_->update();
+
+        const tcad::FeatureNode spec = build_active_panel_spec();
+        const bool over_limit = (spec.type == tcad::FeatureType::LinearPattern && (spec.pattern_count > 50 || spec.pattern_count_y > 50 || spec.pattern_count * spec.pattern_count_y > 100)) ||
+                                (spec.type == tcad::FeatureType::CircularPattern && spec.pattern_count > 60);
+        const bool bad_angle = (spec.type == tcad::FeatureType::CircularPattern && (std::fabs(spec.revolve_angle_deg) < 1e-6 || std::fabs(spec.revolve_angle_deg) > 360.0));
+        if (over_limit) {
+            const QString msg = (spec.type == tcad::FeatureType::LinearPattern)
+                ? "Limit exceeded: max 50 per axis (100 copies total)"
+                : "Limit exceeded: max 60 circular copies";
+            if (linear_pattern_panel_->isVisible() && lbl_pat_preview_) { lbl_pat_preview_->setText(msg); lbl_pat_preview_->setStyleSheet("color: #dc2626; font-weight: 700;"); }
+            if (circular_pattern_panel_->isVisible() && lbl_circ_preview_) { lbl_circ_preview_->setText(msg); lbl_circ_preview_->setStyleSheet("color: #dc2626; font-weight: 700;"); }
+        } else if (bad_angle) {
+            if (lbl_circ_preview_) { lbl_circ_preview_->setText("Angle must be -360..360 deg (not 0)"); lbl_circ_preview_->setStyleSheet("color: #dc2626; font-weight: 700;"); }
+        } else {
+            viewport_->pattern_previews = session_.occt().preview_pattern_or_mirror(spec);
+            int hits = 0, misses = 0;
+            for (const auto& c : viewport_->pattern_previews) {
+                if (c.hits_part) ++hits; else ++misses;
+            }
+            const QString msg = (viewport_->pattern_previews.empty())
+                ? "Preview: no copies"
+                : ((misses == 0)
+                    ? QString("Preview: %1 %2 part").arg(hits).arg(hits == 1 ? "copy hits" : "copies hit")
+                    : QString("Preview: %1 hit, %2 miss (shown in red)").arg(hits).arg(misses));
+            const QString style = (misses > 0) ? "color: #dc2626; font-weight: 700;" : "color: #0c7a6b; font-weight: 700;";
+            if (linear_pattern_panel_->isVisible() && lbl_pat_preview_) { lbl_pat_preview_->setText(msg); lbl_pat_preview_->setStyleSheet(style); }
+            if (circular_pattern_panel_->isVisible() && lbl_circ_preview_) { lbl_circ_preview_->setText(msg); lbl_circ_preview_->setStyleSheet(style); }
+            if (mirror_panel_->isVisible() && lbl_mir_preview_) { lbl_mir_preview_->setText(msg); lbl_mir_preview_->setStyleSheet(style); }
+        }
     }
 #endif
     if (viewport_->overlay()) viewport_->overlay()->update();
@@ -1990,7 +2204,7 @@ void StudioWindow::apply_theme() {
         #topBar, #utilBar, #contextBar, #sketchBar, #sketchParamBar, #statusPill,
         #opPanel, #numpadPanel, #measurePanel, #inspectorDrawer, #fileMenu,
         #examplesMenu, #studioMenu, #sketchMoreMenu, #emptyPartOverlay, #recoveryBanner,
-        #constraintBar, #linearPatternPanel, #circularPatternPanel, #mirrorPanel, #revolvePanel {
+        #constraintBar, #linearPatternPanel, #circularPatternPanel, #mirrorPanel, #revolvePanel, #progressFrame {
             background: %1; border: 1px solid %3; border-radius: 14px;
         }
         QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }
@@ -2183,6 +2397,7 @@ void StudioWindow::handle_viewport_pick(std::uint32_t pick_id, QPointF, bool shi
         pick_ref_mode_ = PickRefMode::None;
         toast_timer_.stop();
         if (lbl_toast_) lbl_toast_->setVisible(false);
+        update_feature_panel_ok_states();
         apply_theme();
         refresh_feature_panel_preview();
         return;
@@ -2204,6 +2419,7 @@ void StudioWindow::handle_viewport_pick(std::uint32_t pick_id, QPointF, bool shi
         btn_circ_axis_z_->setProperty("accent", false);
         btn_circ_axis_x_->setProperty("accent", false);
         btn_circ_axis_y_->setProperty("accent", false);
+        update_feature_panel_ok_states();
         apply_theme();
         refresh_feature_panel_preview();
         return;
@@ -2227,6 +2443,7 @@ void StudioWindow::handle_viewport_pick(std::uint32_t pick_id, QPointF, bool shi
         btn_mir_xz_->setProperty("accent", false);
         btn_mir_xy_->setProperty("accent", false);
         btn_mir_pick_plane_->setProperty("accent", true);
+        update_feature_panel_ok_states();
         apply_theme();
         refresh_feature_panel_preview();
         return;
@@ -2722,6 +2939,7 @@ void StudioWindow::exit_sketch_mode() {
     sketch_redo_stack_.clear();
     sketch_live_drag_pushed_ = false;
     viewport_->extrude_dir_preview.active = false;
+    viewport_->highlighted_sketch_axis.active = false;
     selected_sketch_ent_ids_.clear();
     selected_sketch_pt_id_ = 0;
     sketch_arc_stage_ = 0;
@@ -2986,18 +3204,54 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
         }
 
         selected_sketch_pt_id_ = best_pt;
-        if (pick_ref_mode_ == PickRefMode::RevolveSketchLine && best_ent != 0) {
-            for (const auto& en : active_sketch_.entities) {
-                if (en.id == best_ent && en.kind == "Line") {
-                    rev_axis_choice_ = "Line:" + std::to_string(best_ent);
-                    pick_ref_mode_ = PickRefMode::None;
-                    if (btn_rev_axis_y_) btn_rev_axis_y_->setProperty("accent", false);
-                    if (btn_rev_axis_x_) btn_rev_axis_x_->setProperty("accent", false);
-                    if (btn_rev_pick_line_) { btn_rev_pick_line_->setText("Line Picked"); btn_rev_pick_line_->setProperty("accent", true); }
-                    apply_theme();
-                    show_toast("Revolve axis set to selected sketch line");
-                    break;
+        // S7: Revolve axis pick supports ANY straight sketch edge (Line, Rect edge 0..3, Slot straight side 0..1)!
+        if (pick_ref_mode_ == PickRefMode::RevolveSketchLine) {
+            std::string best_ax_ref;
+            tcad::Vec2 best_ax_a{0, 0}, best_ax_b{0, 0};
+            double best_ax_d = 8.0;
+            auto consider_seg = [&](const tcad::Vec2& sa, const tcad::Vec2& sb, const std::string& rstr) {
+                const double d = dist_pt_seg(uv, sa, sb);
+                if (d < best_ax_d) {
+                    best_ax_d = d;
+                    best_ax_ref = rstr;
+                    best_ax_a = sa;
+                    best_ax_b = sb;
                 }
+            };
+            for (const auto& en : active_sketch_.entities) {
+                if (en.kind == "Line" && pmap.count(en.p0) && pmap.count(en.p1)) {
+                    consider_seg(pmap[en.p0], pmap[en.p1], "Line:" + std::to_string(en.id));
+                } else if (en.kind == "Rect" && pmap.count(en.p0) && pmap.count(en.p1) && pmap.count(en.p2) && pmap.count(en.p3)) {
+                    const tcad::Vec2 pts[4] = {pmap[en.p0], pmap[en.p1], pmap[en.p2], pmap[en.p3]};
+                    for (int k = 0; k < 4; ++k) {
+                        consider_seg(pts[k], pts[(k + 1) % 4], "RectEdge:" + std::to_string(en.id) + ":" + std::to_string(k));
+                    }
+                } else if (en.kind == "Slot" && pmap.count(en.p0) && pmap.count(en.p1)) {
+                    const tcad::Vec2 c0 = pmap[en.p0], c1 = pmap[en.p1];
+                    const double dx = c1.x - c0.x, dy = c1.y - c0.y;
+                    const double L = std::hypot(dx, dy);
+                    if (L > 1e-6) {
+                        const double nx = -dy / L * en.radius, ny = dx / L * en.radius;
+                        consider_seg({c0.x + nx, c0.y + ny}, {c1.x + nx, c1.y + ny}, "SlotEdge:" + std::to_string(en.id) + ":0");
+                        consider_seg({c0.x - nx, c0.y - ny}, {c1.x - nx, c1.y - ny}, "SlotEdge:" + std::to_string(en.id) + ":1");
+                    }
+                }
+            }
+            if (!best_ax_ref.empty()) {
+                rev_axis_choice_ = best_ax_ref;
+                pick_ref_mode_ = PickRefMode::None;
+                viewport_->highlighted_sketch_axis = {true, best_ax_a, best_ax_b};
+                if (btn_rev_axis_y_) btn_rev_axis_y_->setProperty("accent", false);
+                if (btn_rev_axis_x_) btn_rev_axis_x_->setProperty("accent", false);
+                if (btn_rev_pick_line_) { btn_rev_pick_line_->setText("Edge Picked"); btn_rev_pick_line_->setProperty("accent", true); }
+                update_feature_panel_ok_states();
+                apply_theme();
+                show_toast("Revolve axis set to selected sketch edge");
+                if (viewport_->overlay()) viewport_->overlay()->update();
+                return;
+            } else {
+                show_error("Tap a straight sketch line or rectangle/slot edge for the revolve axis");
+                return;
             }
         }
         if (best_ent != 0) {
@@ -3047,6 +3301,14 @@ void StudioWindow::handle_sketch_dim_tap(std::uint32_t con_id) {
     }
 }
 
+void StudioWindow::handle_sketch_con_mark_tap(const SketchConstraintMark& mk) {
+    clear_error();
+    inspected_con_mark_ = mk;
+    inspecting_con_mark_ = true;
+    if (btn_delete_constraint_) btn_delete_constraint_->setVisible(true);
+    show_error(mk.description + " - tap Delete to remove");
+}
+
 void StudioWindow::apply_sketch_constraint(const std::string& kind) {
     clear_error();
     auto find_ent = [&](std::uint32_t id) -> const tcad::SketchEntityData* {
@@ -3068,7 +3330,7 @@ void StudioWindow::apply_sketch_constraint(const std::string& kind) {
         std::uint32_t pid = selected_sketch_pt_id_;
         if (pid == 0 && e0) pid = e0->p0;
         const auto* pt = find_pt(pid);
-        if (!pt) { show_error("Select a vertex to fix"); return; }
+        if (!pt) { show_error("Select a vertex or shape to fix"); return; }
         cn.a = pt->id;
         cn.value = pt->x;
     } else if (kind == "Horizontal" || kind == "Vertical") {
@@ -3082,14 +3344,17 @@ void StudioWindow::apply_sketch_constraint(const std::string& kind) {
         cn.a = e1->p0; cn.b = e1->p1; cn.c = e0->p0; cn.d = e0->p1;
         cn.ent0 = e1->id; cn.ent1 = e0->id;
     } else if (kind == "Equal") {
-        if (!e0 || !e1) { show_error("Select two lines or two circles for Equal"); return; }
-        if (e0->kind == "Line" && e1->kind == "Line") {
+        if (!e0 || !e1) { show_error("Select two lines, two circles/arcs, or two slots for Equal"); return; }
+        const bool both_lines = (e0->kind == "Line" && e1->kind == "Line");
+        const bool both_round = ((e0->kind == "Circle" || e0->kind == "Arc") && (e1->kind == "Circle" || e1->kind == "Arc"));
+        const bool both_slots = (e0->kind == "Slot" && e1->kind == "Slot");
+        if (both_lines) {
             cn.a = e1->p0; cn.b = e1->p1; cn.c = e0->p0; cn.d = e0->p1;
             cn.ent0 = e1->id; cn.ent1 = e0->id;
-        } else if (e0->kind == "Circle" && e1->kind == "Circle") {
+        } else if (both_round || both_slots) {
             cn.a = e1->p0; cn.b = e0->p0; cn.ent0 = e1->id; cn.ent1 = e0->id;
         } else {
-            show_error("Equal requires two lines or two circles");
+            show_error("Equal requires two lines, two circles/arcs, or two slots");
             return;
         }
     } else if (kind == "Concentric") {
@@ -3099,15 +3364,20 @@ void StudioWindow::apply_sketch_constraint(const std::string& kind) {
         }
         cn.a = e1->p0; cn.b = e0->p0; cn.ent0 = e1->id; cn.ent1 = e0->id;
     } else if (kind == "Tangent") {
-        if (!e0 || !e1) { show_error("Select a line and a circle/arc (or two circles) for Tangent"); return; }
+        if (!e0 || !e1) { show_error("Select a line and a circle/arc, or two circles/arcs, for Tangent"); return; }
+        const bool e0_round = (e0->kind == "Circle" || e0->kind == "Arc");
+        const bool e1_round = (e1->kind == "Circle" || e1->kind == "Arc");
         cn.ent0 = e1->id; cn.ent1 = e0->id;
-        if (e1->kind == "Line" && (e0->kind == "Circle" || e0->kind == "Arc")) {
+        if (e1->kind == "Line" && e0_round) {
             cn.a = e1->p0; cn.b = e1->p1; cn.c = e0->p0; cn.value = e0->radius;
-        } else if (e0->kind == "Line" && (e1->kind == "Circle" || e1->kind == "Arc")) {
+        } else if (e0->kind == "Line" && e1_round) {
             cn.a = e0->p0; cn.b = e0->p1; cn.c = e1->p0; cn.value = e1->radius;
             std::swap(cn.ent0, cn.ent1);
-        } else {
+        } else if (e0_round && e1_round) {
             cn.a = e1->p0; cn.b = e0->p0; cn.value = e1->radius + e0->radius;
+        } else {
+            show_error("Tangent requires a line and a circle/arc, or two circles/arcs");
+            return;
         }
     } else if (kind == "Midpoint") {
         if (selected_sketch_pt_id_ == 0 || !e0 || e0->kind != "Line") {
@@ -3132,7 +3402,7 @@ void StudioWindow::apply_sketch_constraint(const std::string& kind) {
         return;
     } else if (kind == "Radius") {
         if (!e0 || (e0->kind != "Circle" && e0->kind != "Arc" && e0->kind != "Slot")) {
-            show_error("Select a circle, arc or slot for Radius dimension");
+            show_error("Select a circle, arc, or slot for Radius dimension");
             return;
         }
         pending_con_kind_ = "Radius";
@@ -3152,7 +3422,14 @@ void StudioWindow::apply_sketch_constraint(const std::string& kind) {
 
     const auto snapshot = active_sketch_;
     std::string err;
-    if (!sketch_try_add_constraint(active_sketch_, cn, err)) {
+    ConstraintConflictInfo conflict;
+    if (!sketch_try_add_constraint(active_sketch_, cn, err, &conflict)) {
+        if (conflict.has_conflict) {
+            pending_conflict_ = conflict;
+            pending_conflict_cn_ = cn;
+            pending_conflict_from_op_ = false;
+            if (btn_replace_constraint_) btn_replace_constraint_->setVisible(true);
+        }
         show_error(QString::fromStdString(err));
         return;
     }
@@ -3169,9 +3446,9 @@ std::uint32_t StudioWindow::default_pattern_target_id() const {
     if (selected_tree_feature_id_ != 0) {
         if (const auto* f = session_.doc().find_feature(selected_tree_feature_id_)) {
             if (!f->suppressed && f->type != tcad::FeatureType::DatumPlane &&
-                f->type != tcad::FeatureType::LinearPattern &&
-                f->type != tcad::FeatureType::CircularPattern &&
-                f->type != tcad::FeatureType::Mirror) {
+                f->type != tcad::FeatureType::CornerFillet &&
+                f->type != tcad::FeatureType::Shell &&
+                f->type != tcad::FeatureType::FaceOffset) {
                 return f->id;
             }
         }
@@ -3185,7 +3462,10 @@ std::uint32_t StudioWindow::default_pattern_target_id() const {
             it->type == tcad::FeatureType::FaceBoss ||
             it->type == tcad::FeatureType::FacePocket ||
             it->type == tcad::FeatureType::SketchRevolve ||
-            it->type == tcad::FeatureType::BaseRevolve) {
+            it->type == tcad::FeatureType::BaseRevolve ||
+            it->type == tcad::FeatureType::LinearPattern ||
+            it->type == tcad::FeatureType::CircularPattern ||
+            it->type == tcad::FeatureType::Mirror) {
             return it->id;
         }
     }
@@ -3291,6 +3571,7 @@ void StudioWindow::sketch_redo() {
 
 void StudioWindow::update_extrude_dir_preview() {
     viewport_->extrude_dir_preview.active = false;
+    viewport_->highlighted_sketch_axis.active = false;
     if (!viewport_->sketch_mode) {
         if (viewport_->overlay()) viewport_->overlay()->update();
         return;
@@ -3521,6 +3802,7 @@ void StudioWindow::commit_op() {
         op_mode_ = OpMode::None;
         op_flip_direction_ = false;
         viewport_->extrude_dir_preview.active = false;
+    viewport_->highlighted_sketch_axis.active = false;
         op_panel_->setVisible(false);
         close_numpad();
         exit_sketch_mode();
@@ -3535,6 +3817,7 @@ void StudioWindow::commit_op() {
         op_mode_ = OpMode::None;
         op_flip_direction_ = false;
         viewport_->extrude_dir_preview.active = false;
+    viewport_->highlighted_sketch_axis.active = false;
         op_panel_->setVisible(false);
         close_numpad();
         exit_sketch_mode();
@@ -3652,7 +3935,14 @@ void StudioWindow::commit_op() {
         }
         const auto snapshot = active_sketch_;
         std::string err;
-        if (!sketch_try_add_constraint(active_sketch_, cn, err)) {
+        ConstraintConflictInfo conflict;
+        if (!sketch_try_add_constraint(active_sketch_, cn, err, &conflict)) {
+            if (conflict.has_conflict) {
+                pending_conflict_ = conflict;
+                pending_conflict_cn_ = cn;
+                pending_conflict_from_op_ = true;
+                if (btn_replace_constraint_) btn_replace_constraint_->setVisible(true);
+            }
             show_error(QString::fromStdString(err));
             return;
         }
@@ -3746,6 +4036,7 @@ void StudioWindow::cancel_op() {
     op_mode_ = OpMode::None;
     op_flip_direction_ = false;
     viewport_->extrude_dir_preview.active = false;
+    viewport_->highlighted_sketch_axis.active = false;
     op_panel_->setVisible(false);
     close_numpad();
     if (viewport_->overlay()) viewport_->overlay()->update();
@@ -4079,6 +4370,11 @@ void StudioWindow::show_error(const QString& msg) {
 }
 
 void StudioWindow::clear_error() {
+    pending_conflict_ = {};
+    pending_conflict_from_op_ = false;
+    inspecting_con_mark_ = false;
+    if (btn_replace_constraint_) btn_replace_constraint_->setVisible(false);
+    if (btn_delete_constraint_) btn_delete_constraint_->setVisible(false);
     set_label_accessible(lbl_error_banner_, "Error Message", "");
     error_frame_->setVisible(false);
 }
@@ -4159,6 +4455,15 @@ void StudioWindow::update_hud_layout() {
     int free_right = w - m;
     int free_top = m + 52 + 6;
     int free_bottom = h - m - 52 - 6;
+
+    // 1b. Autosave Recovery Banner placed FIRST and reserves free_top so it NEVER covers Tree, Pattern, Mirror, or Revolve (S12!)
+    if (recovery_banner_->isVisible()) {
+        const int rw = std::min(w - 2 * m, 520);
+        const int rh = 52;
+        recovery_banner_->setGeometry((w - rw) / 2, free_top, rw, rh);
+        recovery_banner_->raise();
+        free_top = recovery_banner_->geometry().bottom() + 6;
+    }
 
     // 2. Bottom primary bar: either sketchBar OR contextBar (never both at once!)
     const bool feat_panel_open = any_feature_panel_visible();
@@ -4415,7 +4720,7 @@ void StudioWindow::update_hud_layout() {
 
     // 6. ViewCube (top-right, automatically hides if it would collide with any panel or crowd narrow phone with tree!)
     const int vc_w = 72, vc_h = 114;
-    const QRect vc_rect(w - m - vc_w, m + 58, vc_w, vc_h);
+    const QRect vc_rect(w - m - vc_w, std::max(m + 58, free_top), vc_w, vc_h);
     bool vc_ok = !short_h && !in_sketch && !numpad_open_ && !(narrow && tree_open_);
     if (vc_ok && inspector_drawer_->isVisible() && vc_rect.intersects(inspector_drawer_->geometry())) vc_ok = false;
     if (vc_ok && op_panel_->isVisible() && vc_rect.intersects(op_panel_->geometry())) vc_ok = false;
@@ -4434,16 +4739,13 @@ void StudioWindow::update_hud_layout() {
         empty_overlay_->setVisible(false);
     }
 
-    // 8. Autosave Recovery Banner & Error Banner
-    if (recovery_banner_->isVisible()) {
-        const int rw = std::min(w - 2 * m, 520);
-        recovery_banner_->setGeometry((w - rw) / 2, free_top, rw, 56);
-        recovery_banner_->raise();
-    }
+    // 8. Error Banner (never covers recoveryBanner or docked left drawer/panel!)
     if (error_frame_->isVisible()) {
-        const int ew = std::min(w - 2 * m, 540);
+        const int avail_ew = std::max(220, free_right - free_left);
+        const int ew = std::min(avail_ew, 560);
+        const int ex = free_left + std::max(0, (avail_ew - ew) / 2);
         const int ey = in_sketch ? (sketch_header_bar_->geometry().bottom() + 6) : free_top;
-        error_frame_->setGeometry((w - ew) / 2, ey, ew, 56);
+        error_frame_->setGeometry(ex, ey, ew, 58);
         error_frame_->raise();
     }
 

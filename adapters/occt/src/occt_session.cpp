@@ -1078,9 +1078,10 @@ struct OcctModelSession::Impl {
     std::unordered_map<uint32_t, TopoDS_Edge> pick_to_edge;
     std::unordered_map<uint32_t, std::string> pick_to_ref;
     std::unordered_map<std::string, uint32_t> ref_to_pick;
-    std::map<uint32_t, std::pair<TopoDS_Shape, bool>> last_feature_tools;
+    std::map<uint32_t, std::vector<std::pair<TopoDS_Shape, bool>>> last_feature_tools;
     std::map<uint32_t, PlaneFrame> last_feature_frames;
     std::map<std::string, PlaneFrame> last_datum_planes;
+    OcctModelSession::ProgressCallback progress_cb;
 
     void populate_outcome_and_tessellate(double deflection_mm) {
         pick_to_face.clear();
@@ -1297,6 +1298,10 @@ struct OcctModelSession::Impl {
 OcctModelSession::OcctModelSession() : impl_(std::make_unique<Impl>()) {}
 OcctModelSession::~OcctModelSession() = default;
 
+void OcctModelSession::set_progress_callback(ProgressCallback cb) {
+    impl_->progress_cb = std::move(cb);
+}
+
 const OcctBuildOutcome& OcctModelSession::last_outcome() const {
     return impl_->outcome;
 }
@@ -1310,7 +1315,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
     const size_t limit = std::min(doc.rollback_count, doc.features.size());
     std::map<uint32_t, double> legacy_pocket_floor_z;
     std::map<uint32_t, double> legacy_boss_top_z;
-    std::map<uint32_t, std::pair<TopoDS_Shape, bool>> feature_tools;
+    std::map<uint32_t, std::vector<std::pair<TopoDS_Shape, bool>>> feature_tools;
     std::map<uint32_t, PlaneFrame> feature_host_frames;
     std::map<std::string, PlaneFrame> datum_plane_frames;
     double legacy_base_h = 18.0;
@@ -1622,7 +1627,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                         }
 
                                         if (all_faces_ok) {
-                                            feature_tools[fn.id] = {combined_tool, is_cut};
+                                            feature_tools[fn.id] = {{combined_tool, is_cut}};
                                             feature_host_frames[fn.id] = frame;
                                         }
 
@@ -1674,7 +1679,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                         gp_Ax2(gp_Pnt(fn.circle_center.x, fn.circle_center.y, -2.0), gp_Dir(0, 0, 1)),
                         fn.radius, ext + 4.0
                     ).Shape();
-                    feature_tools[fn.id] = {cyl, true};
+                    feature_tools[fn.id] = {{cyl, true}};
                     BRepAlgoAPI_Cut cut(body, cyl);
                     cut.Build();
                     std::string verr;
@@ -2129,8 +2134,10 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                 }
             } else if (fn.type == FeatureType::SketchRevolve) {
                 const bool is_cut = (fn.extrude_op == "Cut");
-                const double ang_deg = std::clamp(fn.revolve_angle_deg, 1.0, 360.0);
-                if (is_cut && !has_body) {
+                const double ang_deg = fn.revolve_angle_deg;
+                if (ang_deg <= 0.0 || ang_deg > 360.0) {
+                    fail_feature("Revolve angle must be between 1 and 360 degrees");
+                } else if (is_cut && !has_body) {
                     fail_feature("Cannot revolve cut when there is no solid body");
                 } else {
                     PlaneFrame frame = make_datum_frame(fn.has_sketch ? fn.sketch.plane_mode : "XY");
@@ -2160,12 +2167,17 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                         } else {
                             gp_Pnt ax_origin = frame.origin;
                             gp_Dir ax_dir = frame.v;
-                            if (fn.revolve_axis == "X") ax_dir = frame.u;
-                            else if (fn.revolve_axis == "Z") ax_dir = gp_Dir(0, 0, 1);
-                            else if (axis_line_id != 0) {
+                            std::unordered_map<uint32_t, Vec2> pmap;
+                            for (const auto& pt : fn.sketch.points) pmap[pt.id] = {pt.x, pt.y};
+
+                            if (fn.revolve_axis == "X") {
+                                ax_dir = frame.u;
+                            } else if (fn.revolve_axis == "Z") {
+                                ax_dir = gp_Dir(0, 0, 1);
+                            } else if (fn.revolve_axis == "Y" || fn.revolve_axis.empty()) {
+                                ax_dir = frame.v;
+                            } else if (axis_line_id != 0) {
                                 const uint32_t lid = axis_line_id;
-                                std::unordered_map<uint32_t, Vec2> pmap;
-                                for (const auto& pt : fn.sketch.points) pmap[pt.id] = {pt.x, pt.y};
                                 bool found_line = false;
                                 for (const auto& en : fn.sketch.entities) {
                                     if (en.id == lid && en.kind == "Line" && pmap.count(en.p0) && pmap.count(en.p1)) {
@@ -2183,6 +2195,66 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                     fail_feature("Selected revolve axis line no longer exists in the sketch");
                                     plane_ok = false;
                                 }
+                            } else if (fn.revolve_axis.rfind("RectEdge:", 0) == 0) {
+                                const std::string rest = fn.revolve_axis.substr(9);
+                                const size_t col = rest.find(':');
+                                bool found_edge = false;
+                                if (col != std::string::npos) {
+                                    const uint32_t rid = static_cast<uint32_t>(std::strtoul(rest.substr(0, col).c_str(), nullptr, 10));
+                                    const int eidx = static_cast<int>(std::strtol(rest.substr(col + 1).c_str(), nullptr, 10));
+                                    for (const auto& en : fn.sketch.entities) {
+                                        if (en.id == rid && en.kind == "Rect" &&
+                                            pmap.count(en.p0) && pmap.count(en.p1) && pmap.count(en.p2) && pmap.count(en.p3)) {
+                                            const uint32_t cids[4] = {en.p0, en.p1, en.p2, en.p3};
+                                            const int i0 = ((eidx % 4) + 4) % 4;
+                                            const int i1 = (i0 + 1) % 4;
+                                            const gp_Pnt p0 = plane_to_3d(frame, pmap[cids[i0]].x, pmap[cids[i0]].y, 0.0);
+                                            const gp_Pnt p1 = plane_to_3d(frame, pmap[cids[i1]].x, pmap[cids[i1]].y, 0.0);
+                                            if (p0.Distance(p1) > 1e-4) {
+                                                ax_origin = p0;
+                                                ax_dir = gp_Dir(gp_Vec(p0, p1));
+                                                found_edge = true;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!found_edge) {
+                                    fail_feature("Selected rectangle edge for revolve axis no longer exists");
+                                    plane_ok = false;
+                                }
+                            } else if (fn.revolve_axis.rfind("SlotEdge:", 0) == 0) {
+                                const std::string rest = fn.revolve_axis.substr(9);
+                                const size_t col = rest.find(':');
+                                bool found_edge = false;
+                                if (col != std::string::npos) {
+                                    const uint32_t sid = static_cast<uint32_t>(std::strtoul(rest.substr(0, col).c_str(), nullptr, 10));
+                                    const int side = static_cast<int>(std::strtol(rest.substr(col + 1).c_str(), nullptr, 10));
+                                    for (const auto& en : fn.sketch.entities) {
+                                        if (en.id == sid && en.kind == "Slot" && pmap.count(en.p0) && pmap.count(en.p1)) {
+                                            const Vec2 c0 = pmap[en.p0], c1 = pmap[en.p1];
+                                            const double len = c0.dist(c1);
+                                            if (len > 1e-4) {
+                                                const Vec2 d = (c1 - c0) * (1.0 / len);
+                                                const Vec2 perp{-d.y, d.x};
+                                                const double sgn = (side == 0) ? 1.0 : -1.0;
+                                                const gp_Pnt p0 = plane_to_3d(frame, c0.x + perp.x * en.radius * sgn, c0.y + perp.y * en.radius * sgn, 0.0);
+                                                const gp_Pnt p1 = plane_to_3d(frame, c1.x + perp.x * en.radius * sgn, c1.y + perp.y * en.radius * sgn, 0.0);
+                                                ax_origin = p0;
+                                                ax_dir = gp_Dir(gp_Vec(p0, p1));
+                                                found_edge = true;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!found_edge) {
+                                    fail_feature("Selected slot edge for revolve axis no longer exists");
+                                    plane_ok = false;
+                                }
+                            } else {
+                                fail_feature("Invalid revolve axis reference");
+                                plane_ok = false;
                             }
                             if (plane_ok) {
                                 const gp_Ax1 rev_ax(ax_origin, ax_dir);
@@ -2260,7 +2332,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                             }
                                         }
                                         if (rev_ok) {
-                                            feature_tools[fn.id] = {combined_tool, is_cut};
+                                            feature_tools[fn.id] = {{combined_tool, is_cut}};
                                             feature_host_frames[fn.id] = frame;
                                             if (prev_has_body) {
                                                 const double vol_after_rev = shape_volume(body);
@@ -2288,10 +2360,16 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                     std::vector<std::pair<TopoDS_Shape, bool>> targets;
                     for (uint32_t tid : tfids) {
                         auto it = feature_tools.find(tid);
-                        if (it != feature_tools.end()) targets.push_back(it->second);
+                        if (it != feature_tools.end()) {
+                            for (const auto& item : it->second) targets.push_back(item);
+                        }
                     }
                     if (targets.empty()) {
                         fail_feature("Linear pattern target feature cannot be patterned");
+                    } else if (fn.pattern_count < 1 || fn.pattern_count_y < 1 ||
+                               fn.pattern_count > 50 || fn.pattern_count_y > 50 ||
+                               static_cast<uint64_t>(fn.pattern_count) * static_cast<uint64_t>(fn.pattern_count_y) > 100) {
+                        fail_feature("Linear pattern count exceeds the maximum of 50 per direction (100 copies total). Reduce the count.");
                     } else {
                         gp_Vec ax_x(fn.pattern_axis.x, fn.pattern_axis.y, fn.pattern_axis.z);
                         gp_Vec ax_y(fn.pattern_axis_y.x, fn.pattern_axis_y.y, fn.pattern_axis_y.z);
@@ -2326,15 +2404,22 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                             if (fn.pattern_flip_x) ax_x.Reverse();
                             if (fn.pattern_flip_y) ax_y.Reverse();
 
-                            const uint32_t cx = std::max<uint32_t>(1, fn.pattern_count);
-                            const uint32_t cy = std::max<uint32_t>(1, fn.pattern_count_y);
+                            const uint32_t cx = fn.pattern_count;
+                            const uint32_t cy = fn.pattern_count_y;
+                            const int expected_copies = static_cast<int>(cx * cy) - 1;
                             int total_copies = 0, hit_copies = 0, miss_copies = 0;
                             bool pat_ok = true;
+                            std::vector<std::pair<TopoDS_Shape, bool>> chained_tools = targets;
 
                             for (uint32_t ix = 0; ix < cx && pat_ok; ++ix) {
                                 for (uint32_t iy = 0; iy < cy && pat_ok; ++iy) {
                                     if (ix == 0 && iy == 0) continue;
                                     ++total_copies;
+                                    if (impl_->progress_cb && !impl_->progress_cb(total_copies, expected_copies, "Building linear pattern...")) {
+                                        fail_feature("Linear pattern cancelled by user");
+                                        pat_ok = false;
+                                        break;
+                                    }
                                     gp_Trsf tr;
                                     tr.SetTranslation(ax_x * (fn.pattern_spacing_mm * ix) + ax_y * (fn.pattern_spacing_y_mm * iy));
                                     bool copy_changed = false;
@@ -2351,6 +2436,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                                 copy_changed = true;
                                                 body = cut.Shape();
                                                 names.propagate_from_op(cut, body);
+                                                chained_tools.push_back({cp, true});
                                             }
                                         } else {
                                             BRepAlgoAPI_Fuse fuse(body, cp); fuse.Build();
@@ -2361,6 +2447,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                                 copy_changed = true;
                                                 body = fuse.Shape();
                                                 names.propagate_from_op(fuse, body);
+                                                chained_tools.push_back({cp, false});
                                             }
                                         }
                                     }
@@ -2376,6 +2463,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                 } else if (hit_copies == 0) {
                                     fail_feature("Linear pattern copies missed the part and changed nothing. Check direction, flip, or spacing.");
                                 } else {
+                                    feature_tools[fn.id] = std::move(chained_tools);
                                     names.fill_unnamed(body, fn.id, "linpat");
                                     if (miss_copies > 0) {
                                         st.warning = std::to_string(miss_copies) + " of " + std::to_string(total_copies) + " pattern copies missed the part";
@@ -2396,10 +2484,16 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                     std::vector<std::pair<TopoDS_Shape, bool>> targets;
                     for (uint32_t tid : tfids) {
                         auto it = feature_tools.find(tid);
-                        if (it != feature_tools.end()) targets.push_back(it->second);
+                        if (it != feature_tools.end()) {
+                            for (const auto& item : it->second) targets.push_back(item);
+                        }
                     }
                     if (targets.empty()) {
                         fail_feature("Circular pattern target feature cannot be patterned");
+                    } else if (fn.pattern_count < 2 || fn.pattern_count > 60) {
+                        fail_feature("Circular pattern count must be between 2 and 60 copies.");
+                    } else if (std::abs(fn.revolve_angle_deg) < 1e-6 || std::abs(fn.revolve_angle_deg) > 360.0) {
+                        fail_feature("Circular pattern angle must be between -360 and 360 degrees (and not 0).");
                     } else {
                         gp_Pnt ax_o(fn.pattern_origin.x, fn.pattern_origin.y, fn.pattern_origin.z);
                         gp_Dir ax_d(0, 0, 1);
@@ -2437,15 +2531,23 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                         }
                         if (ax_ok) {
                             if (fn.pattern_axis_flip) ax_d.Reverse();
-                            const uint32_t cnt = std::max<uint32_t>(2, fn.pattern_count);
-                            const double total_rad = std::clamp(fn.revolve_angle_deg, 1.0, 360.0) * M_PI / 180.0;
-                            const double step_rad = (fn.revolve_angle_deg >= 359.99) ? (2.0 * M_PI / cnt) : (total_rad / (cnt - 1));
+                            const uint32_t cnt = fn.pattern_count;
+                            const double ang_deg = fn.revolve_angle_deg;
+                            const double sgn = (ang_deg < 0.0) ? -1.0 : 1.0;
+                            const double abs_rad = std::abs(ang_deg) * M_PI / 180.0;
+                            const double step_rad = (std::abs(ang_deg) >= 359.99) ? (sgn * 2.0 * M_PI / cnt) : (sgn * abs_rad / (cnt - 1));
                             const gp_Ax1 ax(ax_o, ax_d);
 
                             int total_copies = 0, hit_copies = 0, miss_copies = 0;
                             bool pat_ok = true;
+                            std::vector<std::pair<TopoDS_Shape, bool>> chained_tools = targets;
                             for (uint32_t k = 1; k < cnt && pat_ok; ++k) {
                                 ++total_copies;
+                                if (impl_->progress_cb && !impl_->progress_cb(total_copies, static_cast<int>(cnt - 1), "Building circular pattern...")) {
+                                    fail_feature("Circular pattern cancelled by user");
+                                    pat_ok = false;
+                                    break;
+                                }
                                 gp_Trsf tr;
                                 tr.SetRotation(ax, step_rad * k);
                                 bool copy_changed = false;
@@ -2462,6 +2564,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                             copy_changed = true;
                                             body = cut.Shape();
                                             names.propagate_from_op(cut, body);
+                                            chained_tools.push_back({cp, true});
                                         }
                                     } else {
                                         BRepAlgoAPI_Fuse fuse(body, cp); fuse.Build();
@@ -2472,6 +2575,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                             copy_changed = true;
                                             body = fuse.Shape();
                                             names.propagate_from_op(fuse, body);
+                                            chained_tools.push_back({cp, false});
                                         }
                                     }
                                 }
@@ -2484,6 +2588,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                 if (hit_copies == 0) {
                                     fail_feature("Circular pattern copies missed the part and changed nothing. Check the axis and angle.");
                                 } else {
+                                    feature_tools[fn.id] = std::move(chained_tools);
                                     names.fill_unnamed(body, fn.id, "circpat");
                                     if (miss_copies > 0) {
                                         st.warning = std::to_string(miss_copies) + " of " + std::to_string(total_copies) + " pattern copies missed the part";
@@ -2547,13 +2652,16 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                             std::vector<std::pair<TopoDS_Shape, bool>> targets;
                             for (uint32_t tid : tfids) {
                                 auto it = feature_tools.find(tid);
-                                if (it != feature_tools.end()) targets.push_back(it->second);
+                                if (it != feature_tools.end()) {
+                                    for (const auto& item : it->second) targets.push_back(item);
+                                }
                             }
                             if (targets.empty()) {
                                 fail_feature("Mirror target feature cannot be mirrored");
                             } else {
                                 int total_copies = 0, hit_copies = 0, miss_copies = 0;
                                 bool mir_ok = true;
+                                std::vector<std::pair<TopoDS_Shape, bool>> chained_tools = targets;
                                 for (const auto& [src_tool, is_cut] : targets) {
                                     ++total_copies;
                                     TopoDS_Shape mir_tool = BRepBuilderAPI_Transform(src_tool, mtr, Standard_True).Shape();
@@ -2567,6 +2675,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                             ++hit_copies;
                                             body = cut.Shape();
                                             names.propagate_from_op(cut, body);
+                                            chained_tools.push_back({mir_tool, true});
                                         } else {
                                             ++miss_copies;
                                         }
@@ -2579,6 +2688,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                             ++hit_copies;
                                             body = fuse.Shape();
                                             names.propagate_from_op(fuse, body);
+                                            chained_tools.push_back({mir_tool, false});
                                         } else {
                                             ++miss_copies;
                                         }
@@ -2588,6 +2698,7 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                                     if (hit_copies == 0) {
                                         fail_feature("Mirrored feature missed the part and changed nothing. Pick a different mirror plane.");
                                     } else {
+                                        feature_tools[fn.id] = std::move(chained_tools);
                                         names.fill_unnamed(body, fn.id, "mirror");
                                         if (miss_copies > 0) {
                                             st.warning = std::to_string(miss_copies) + " of " + std::to_string(total_copies) + " mirrored features missed the part";
@@ -2729,7 +2840,9 @@ std::vector<OcctPreviewCopy> OcctModelSession::preview_pattern_or_mirror(const F
     std::vector<std::pair<TopoDS_Shape, bool>> targets;
     for (uint32_t tid : tfids) {
         auto it = impl_->last_feature_tools.find(tid);
-        if (it != impl_->last_feature_tools.end()) targets.push_back(it->second);
+        if (it != impl_->last_feature_tools.end()) {
+            for (const auto& item : it->second) targets.push_back(item);
+        }
     }
 
     try {
@@ -2791,14 +2904,17 @@ std::vector<OcctPreviewCopy> OcctModelSession::preview_pattern_or_mirror(const F
                 }
             }
             if (fn.pattern_axis_flip) ax_d.Reverse();
-            const uint32_t cnt = std::clamp<uint32_t>(fn.pattern_count, 2, 24);
-            const double total_rad = std::clamp(fn.revolve_angle_deg, 1.0, 360.0) * M_PI / 180.0;
-            const double step_rad = (fn.revolve_angle_deg >= 359.99) ? (2.0 * M_PI / cnt) : (total_rad / (cnt - 1));
-            const gp_Ax1 ax(ax_o, ax_d);
-            for (uint32_t k = 1; k < cnt; ++k) {
-                gp_Trsf tr; tr.SetRotation(ax, step_rad * k);
-                for (const auto& [src, is_cut] : targets) {
-                    sample_copy(BRepBuilderAPI_Transform(src, tr, Standard_True).Shape(), is_cut);
+            const uint32_t cnt = std::min<uint32_t>(std::max<uint32_t>(fn.pattern_count, 2), 60);
+            if (std::abs(fn.revolve_angle_deg) >= 1e-6 && std::abs(fn.revolve_angle_deg) <= 360.0) {
+                const double sgn = (fn.revolve_angle_deg < 0.0) ? -1.0 : 1.0;
+                const double abs_rad = std::abs(fn.revolve_angle_deg) * M_PI / 180.0;
+                const double step_rad = (std::abs(fn.revolve_angle_deg) >= 359.99) ? (sgn * 2.0 * M_PI / cnt) : (sgn * abs_rad / (cnt - 1));
+                const gp_Ax1 ax(ax_o, ax_d);
+                for (uint32_t k = 1; k < cnt; ++k) {
+                    gp_Trsf tr; tr.SetRotation(ax, step_rad * k);
+                    for (const auto& [src, is_cut] : targets) {
+                        sample_copy(BRepBuilderAPI_Transform(src, tr, Standard_True).Shape(), is_cut);
+                    }
                 }
             }
         } else if (fn.type == FeatureType::Mirror) {

@@ -913,6 +913,13 @@ void CadViewportWidget::handle_sketch_pointer_press(const QPoint& pos) {
                 return;
             }
         }
+        for (const auto& mk : sketch_con_marks) {
+            if (mk.rect_px.contains(QPointF(pos))) {
+                if (on_sketch_con_mark_tap) on_sketch_con_mark_tap(mk);
+                if (overlay_) overlay_->update();
+                return;
+            }
+        }
         sketch_press_px_ = pos;
         sketch_select_dragging_ = true;
         if (on_sketch_click) on_sketch_click(*uv_opt);
@@ -1610,8 +1617,9 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
         }
     }
 
-    // 3. Active 2D Sketch Entities + Open Gap Highlight + Endpoint Snap Ring + Dimension Pills
+    // 3. Active 2D Sketch Entities + Open Gap Highlight + Endpoint Snap Ring + Dimension Pills + Constraint Marks
     sketch_dim_pills.clear();
+    sketch_con_marks.clear();
     if (sketch_mode && sketch_data) {
         std::unordered_map<std::uint32_t, tcad::Vec2> pmap;
         for (const auto& pt : sketch_data->points) pmap[pt.id] = {pt.x, pt.y};
@@ -1781,6 +1789,129 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
             }
         }
 
+        // Draw tappable constraint & lock marks on sketch entities (S6)
+        {
+            QFont cf("Segoe UI"); cf.setBold(true); cf.setPixelSize(11); p.setFont(cf);
+            const QFontMetrics cfm(cf);
+            std::unordered_map<std::uint32_t, const tcad::SketchEntityData*> emap;
+            for (const auto& e : sketch_data->entities) emap[e.id] = &e;
+            auto ent_anchor_uv = [&](std::uint32_t eid) -> std::optional<tcad::Vec2> {
+                auto it = emap.find(eid);
+                if (it == emap.end()) return std::nullopt;
+                const auto& e = *it->second;
+                if (e.kind == "Line" || e.kind == "Slot") {
+                    if (pmap.count(e.p0) && pmap.count(e.p1))
+                        return tcad::Vec2{0.5 * (pmap[e.p0].x + pmap[e.p1].x), 0.5 * (pmap[e.p0].y + pmap[e.p1].y)};
+                } else if (e.kind == "Circle" && pmap.count(e.p0)) {
+                    return tcad::Vec2{pmap[e.p0].x, pmap[e.p0].y - e.radius * 0.7};
+                } else if (e.kind == "Arc" && pmap.count(e.p3)) {
+                    return pmap[e.p3];
+                } else if (e.kind == "Rect" && pmap.count(e.p0) && pmap.count(e.p2)) {
+                    return tcad::Vec2{0.5 * (pmap[e.p0].x + pmap[e.p2].x), pmap[e.p0].y};
+                }
+                return std::nullopt;
+            };
+            auto place_mark = [&](QPointF base_px, const SketchConstraintMark& mk_in) {
+                SketchConstraintMark mk = mk_in;
+                const int bw = std::max(24, cfm.horizontalAdvance(mk.symbol) + 10);
+                const int bh = 20;
+                QRectF rc(base_px.x() - bw * 0.5, base_px.y() - bh * 0.5, bw, bh);
+                // Avoid stacking on top of existing marks or dim pills
+                for (int tries = 0; tries < 8; ++tries) {
+                    bool hit = false;
+                    for (const auto& ex : sketch_con_marks) if (ex.rect_px.intersects(rc)) { hit = true; break; }
+                    for (const auto& dp : sketch_dim_pills) if (dp.rect_px.intersects(rc)) { hit = true; break; }
+                    if (!hit) break;
+                    rc.translate(bw + 4.0, 0.0);
+                }
+                mk.rect_px = rc;
+                const bool is_lock = (mk.con_id == 0);
+                p.setBrush(is_lock ? QColor(18, 58, 99, 225) : QColor(12, 122, 107, 232));
+                p.setPen(QPen(Qt::white, 1.3));
+                p.drawRoundedRect(rc, 6.0, 6.0);
+                p.setPen(Qt::white);
+                p.drawText(rc, Qt::AlignCenter, mk.symbol);
+                sketch_con_marks.push_back(mk);
+            };
+            for (const auto& cn : sketch_data->constraints) {
+                if (cn.kind == "Distance" || cn.kind == "Radius" || cn.kind == "Diameter" || cn.kind == "Angle") continue;
+                QString sym;
+                if (cn.kind == "Horizontal") sym = "H";
+                else if (cn.kind == "Vertical") sym = "V";
+                else if (cn.kind == "Parallel") sym = "||";
+                else if (cn.kind == "Perpendicular") sym = "Perp";
+                else if (cn.kind == "Tangent") sym = "T";
+                else if (cn.kind == "Equal") sym = "=";
+                else if (cn.kind == "Concentric") sym = "Con";
+                else if (cn.kind == "Midpoint") sym = "Mid";
+                else if (cn.kind == "Symmetric") sym = "Sym";
+                else if (cn.kind == "Fixed") sym = "Fix";
+                else continue;
+                std::optional<tcad::Vec2> uv;
+                if (cn.ent0 != 0) uv = ent_anchor_uv(cn.ent0);
+                if (!uv && pmap.count(cn.a) && pmap.count(cn.b))
+                    uv = tcad::Vec2{0.5 * (pmap[cn.a].x + pmap[cn.b].x), 0.5 * (pmap[cn.a].y + pmap[cn.b].y)};
+                else if (!uv && pmap.count(cn.a))
+                    uv = pmap[cn.a];
+                if (uv) {
+                    if (auto sp = project_3d(sketch_to_world(*uv, 0.35), vp.m, w, h)) {
+                        SketchConstraintMark mk;
+                        mk.con_id = cn.id;
+                        mk.symbol = sym;
+                        mk.description = QString("%1 constraint (#%2)").arg(QString::fromStdString(cn.kind)).arg(cn.id);
+                        place_mark(*sp + QPointF(0, -14), mk);
+                    }
+                }
+            }
+            for (const auto& e : sketch_data->entities) {
+                if (e.has_dim_pos && pmap.count(e.p0)) {
+                    if (auto sp = project_3d(sketch_to_world(pmap[e.p0], 0.35), vp.m, w, h)) {
+                        SketchConstraintMark mk;
+                        mk.lock_ent_id = e.id;
+                        mk.lock_kind = "Pos";
+                        mk.symbol = "Pos";
+                        mk.description = QString("Fixed position lock on %1 #%2").arg(QString::fromStdString(e.kind)).arg(e.id);
+                        place_mark(*sp + QPointF(16, 14), mk);
+                    }
+                }
+                if (e.has_dim_size) {
+                    if (auto uv = ent_anchor_uv(e.id)) {
+                        if (auto sp = project_3d(sketch_to_world(*uv, 0.35), vp.m, w, h)) {
+                            SketchConstraintMark mk;
+                            mk.lock_ent_id = e.id;
+                            mk.lock_kind = "Size";
+                            mk.symbol = "Sz";
+                            mk.description = QString("Size lock on %1 #%2").arg(QString::fromStdString(e.kind)).arg(e.id);
+                            place_mark(*sp + QPointF(-16, 14), mk);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Highlight chosen Revolve sketch axis edge clearly in amber (S7)
+        if (highlighted_sketch_axis.active) {
+            const tcad::Vec2 a = highlighted_sketch_axis.a;
+            const tcad::Vec2 b = highlighted_sketch_axis.b;
+            const double dx = b.x - a.x, dy = b.y - a.y;
+            const double L = std::hypot(dx, dy);
+            const tcad::Vec2 ext = (L > 1e-6) ? tcad::Vec2{dx / L * 8.0, dy / L * 8.0} : tcad::Vec2{0, 0};
+            auto pa = project_3d(sketch_to_world({a.x - ext.x, a.y - ext.y}, 0.35), vp.m, w, h);
+            auto pb = project_3d(sketch_to_world({b.x + ext.x, b.y + ext.y}, 0.35), vp.m, w, h);
+            if (pa && pb) {
+                p.setPen(QPen(QColor("#d97706"), 4.2, Qt::DashDotLine, Qt::RoundCap));
+                p.drawLine(*pa, *pb);
+                const QPointF mid = 0.5 * (*pa + *pb);
+                QFont af("Segoe UI"); af.setBold(true); af.setPixelSize(11); p.setFont(af);
+                const QRectF ab(mid.x() - 22, mid.y() - 12, 44, 22);
+                p.setBrush(QColor("#d97706"));
+                p.setPen(QPen(Qt::white, 1.4));
+                p.drawRoundedRect(ab, 6.0, 6.0);
+                p.setPen(Qt::white);
+                p.drawText(ab, Qt::AlignCenter, "Axis");
+            }
+        }
+
         // Draw sketch vertices (highlight selected vertex in amber)
         for (const auto& pt : sketch_data->points) {
             if (auto sp = project_3d(sketch_to_world({pt.x, pt.y}, 0.25), vp.m, w, h)) {
@@ -1940,6 +2071,23 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
             p.setBrush(col);
             p.setPen(QPen(Qt::white, 2.0));
             p.drawEllipse(*p0, 5.0, 5.0);
+            // Crisp direction badge so direction is unmistakable even when looking straight down in sketch view (S1)
+            auto axis_label = [](const tcad::Vec3& v) -> QString {
+                const double ax = std::fabs(v.x), ay = std::fabs(v.y), az = std::fabs(v.z);
+                if (az >= ax && az >= ay) return v.z >= 0 ? "+Z" : "-Z";
+                if (ay >= ax && ay >= az) return v.y >= 0 ? "+Y" : "-Y";
+                return v.x >= 0 ? "+X" : "-X";
+            };
+            const QString dtxt = QString("%1 %2").arg(extrude_dir_preview.is_cut ? "Cut" : "Boss", axis_label(d));
+            QFont df("Segoe UI"); df.setBold(true); df.setPixelSize(12); p.setFont(df);
+            const QFontMetrics dfm(df);
+            const int bw = std::max(60, dfm.horizontalAdvance(dtxt) + 16);
+            const QRectF br(p1->x() + 10.0, p1->y() - 12.0, bw, 24.0);
+            p.setBrush(col);
+            p.setPen(QPen(Qt::white, 1.5));
+            p.drawRoundedRect(br, 8.0, 8.0);
+            p.setPen(Qt::white);
+            p.drawText(br, Qt::AlignCenter, dtxt);
         }
     }
 

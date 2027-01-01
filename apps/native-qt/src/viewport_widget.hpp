@@ -93,6 +93,22 @@ struct SketchDimPill {
     QString text;
 };
 
+struct SketchConstraintMark {
+    std::uint32_t con_id{0};
+    std::uint32_t lock_ent_id{0};
+    std::uint32_t lock_pt_id{0};
+    std::string lock_kind; // "Pos", "Size", "Height", "PtFix"
+    QString symbol;
+    QString description;
+    QRectF rect_px;
+};
+
+struct HighlightedSketchAxis {
+    bool active{false};
+    tcad::Vec2 a{0, 0};
+    tcad::Vec2 b{0, 0};
+};
+
 struct ExtrudeDirPreview {
     bool active{false};
     bool is_cut{false};
@@ -175,8 +191,10 @@ public:
     // Live 3D Extrude / Cut direction preview arrow (S1)
     ExtrudeDirPreview extrude_dir_preview;
 
-    // Tappable 2D Sketch Dimension Pills (populated during overlay paint)
+    // Tappable 2D Sketch Dimension Pills & Constraint Marks (populated during overlay paint)
     std::vector<SketchDimPill> sketch_dim_pills;
+    std::vector<SketchConstraintMark> sketch_con_marks;
+    HighlightedSketchAxis highlighted_sketch_axis;
 
     // Active 2D Sketch rendering & interactive drawing
     bool sketch_mode{false};
@@ -202,6 +220,7 @@ public:
     std::function<void(double, bool)> on_handle_drag;          // signed_delta_mm, finished
     std::function<void(tcad::Vec2)> on_sketch_click;           // 2D uv click on sketch plane
     std::function<void(std::uint32_t)> on_sketch_dim_tap;      // tapped a dimension pill (constraint_id)
+    std::function<void(const SketchConstraintMark&)> on_sketch_con_mark_tap; // tapped a constraint mark (S6)
     std::function<void(tcad::Vec2, tcad::Vec2)> on_sketch_drag_commit; // start_uv, end_uv
     std::function<void(tcad::Vec2, bool)> on_sketch_live_drag; // live point/edge drag in Select mode (uv, finished)
     std::function<void(int)> on_multi_finger_tap;              // 2=undo, 3=redo

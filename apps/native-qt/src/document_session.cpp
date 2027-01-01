@@ -508,6 +508,8 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
             solver.add_constraint(tcad::Constraint2D::perpendicular(pt_map[c.a], pt_map[c.b], pt_map[c.c], pt_map[c.d]));
         else if (c.kind == "Equal" && pt_map.count(c.a) && pt_map.count(c.b) && pt_map.count(c.c) && pt_map.count(c.d))
             solver.add_constraint(tcad::Constraint2D::equal_length(pt_map[c.a], pt_map[c.b], pt_map[c.c], pt_map[c.d]));
+        else if (c.kind == "Equal" && circ_map.count(c.ent0) && circ_map.count(c.ent1))
+            solver.add_constraint(tcad::Constraint2D::equal_radius(circ_map[c.ent0], circ_map[c.ent1]));
         else if (c.kind == "Concentric" && circ_map.count(c.ent0) && circ_map.count(c.ent1))
             solver.add_constraint(tcad::Constraint2D::concentric(circ_map[c.ent0], circ_map[c.ent1]));
         else if (c.kind == "Concentric" && circ_map.count(c.a) && circ_map.count(c.b))
@@ -635,47 +637,197 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
     return out;
 }
 
-bool sketch_try_add_constraint(tcad::SketchData& sk, const tcad::SketchConstraintData& cn_in, std::string& err_out) {
+bool sketch_delete_constraint(tcad::SketchData& sk, std::uint32_t con_id) {
+    auto it = std::find_if(sk.constraints.begin(), sk.constraints.end(), [&](const auto& c) { return c.id == con_id; });
+    if (it == sk.constraints.end()) return false;
+    sk.constraints.erase(it);
+    return true;
+}
+
+bool sketch_clear_entity_lock(tcad::SketchData& sk, std::uint32_t ent_id, const std::string& lock_kind, std::uint32_t pt_id) {
+    if (lock_kind == "PtFix" && pt_id != 0) {
+        if (auto* p = find_pt(sk, pt_id)) { p->fixed = false; return true; }
+        return false;
+    }
+    for (auto& e : sk.entities) {
+        if (e.id != ent_id) continue;
+        if (lock_kind == "Pos") {
+            e.has_dim_pos = false;
+            if (auto* p = find_pt(sk, e.p0)) p->fixed = false;
+            return true;
+        }
+        if (lock_kind == "Size") {
+            e.has_dim_size = false;
+            return true;
+        }
+        if (lock_kind == "Height") {
+            e.has_dim_height = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sketch_try_add_constraint(tcad::SketchData& sk, const tcad::SketchConstraintData& cn_in, std::string& err_out, ConstraintConflictInfo* conflict_out) {
+    if (conflict_out) *conflict_out = {};
     auto same_pair = [](std::uint32_t a1, std::uint32_t b1, std::uint32_t a2, std::uint32_t b2) {
         return (a1 == a2 && b1 == b2) || (a1 == b2 && b1 == a2);
     };
-    // Direct semantic conflict checks with clear engineering names (K7)
+    // Direct semantic conflict checks with clear engineering names & replaceable conflict IDs (K7 & S6)
     for (const auto& ex : sk.constraints) {
         if ((cn_in.kind == "Vertical" && ex.kind == "Horizontal" && same_pair(cn_in.a, cn_in.b, ex.a, ex.b)) ||
             (cn_in.kind == "Horizontal" && ex.kind == "Vertical" && same_pair(cn_in.a, cn_in.b, ex.a, ex.b))) {
             err_out = "Cannot add " + cn_in.kind + ": conflicts with existing " + ex.kind + " constraint on the same line";
+            if (conflict_out) { conflict_out->has_conflict = true; conflict_out->message = err_out; conflict_out->conflicting_con_id = ex.id; }
             return false;
         }
         if (cn_in.kind == "Distance" && ex.kind == "Distance" && same_pair(cn_in.a, cn_in.b, ex.a, ex.b)) {
             err_out = "Cannot add Distance: conflicts with existing Distance constraint on the same segment";
+            if (conflict_out) { conflict_out->has_conflict = true; conflict_out->message = err_out; conflict_out->conflicting_con_id = ex.id; }
             return false;
         }
         if (cn_in.kind == ex.kind && cn_in.a == ex.a && cn_in.b == ex.b && cn_in.c == ex.c && cn_in.d == ex.d &&
             cn_in.ent0 == ex.ent0 && cn_in.ent1 == ex.ent1) {
             err_out = "Cannot add " + cn_in.kind + ": conflicts with duplicate " + ex.kind + " constraint";
+            if (conflict_out) { conflict_out->has_conflict = true; conflict_out->message = err_out; conflict_out->conflicting_con_id = ex.id; }
             return false;
         }
     }
 
+    auto apply_to = [](tcad::SketchData& target, const tcad::SketchConstraintData& cn_src) {
+        tcad::SketchConstraintData cn = cn_src;
+        cn.id = sketch_next_constraint_id(target);
+        if (cn.kind == "Fixed") {
+            if (auto* pt = find_pt(target, cn.a)) pt->fixed = true;
+        } else {
+            target.constraints.push_back(cn);
+        }
+    };
+
     tcad::SketchData trial = sk;
-    tcad::SketchConstraintData cn = cn_in;
-    cn.id = sketch_next_constraint_id(trial);
-    if (cn.kind == "Fixed") {
-        if (auto* pt = find_pt(trial, cn.a)) pt->fixed = true;
-    } else {
-        trial.constraints.push_back(cn);
-    }
+    apply_to(trial, cn_in);
 
     // Check solver residual and over-constrained status on trial copy
     const SketchSolveSummary before = solve_and_analyze_sketch(sk);
     const SketchSolveSummary after = solve_and_analyze_sketch(trial);
-    if (after.status == tcad::ConstraintStatus::Unsolvable ||
-        (after.status == tcad::ConstraintStatus::OverConstrained && before.status != tcad::ConstraintStatus::OverConstrained)) {
-        std::string conflict_name = "existing constraint";
-        if (!sk.constraints.empty()) conflict_name = sk.constraints.back().kind + " constraint";
-        err_out = "Cannot add " + cn.kind + ": conflicts with " + conflict_name;
+    const bool conflicted = (after.status == tcad::ConstraintStatus::Unsolvable) ||
+                            (after.status == tcad::ConstraintStatus::OverConstrained && before.status != tcad::ConstraintStatus::OverConstrained);
+    if (conflicted) {
+        // S6: Systematically identify WHICH explicit constraint or implicit numeric lock causes the conflict!
+        auto test_resolved = [&](const tcad::SketchData& base_minus_one) -> bool {
+            tcad::SketchData t2 = base_minus_one;
+            apply_to(t2, cn_in);
+            const auto r2 = solve_and_analyze_sketch(t2);
+            return r2.status != tcad::ConstraintStatus::Unsolvable && r2.status != tcad::ConstraintStatus::OverConstrained;
+        };
+
+        // 1) Check implicit numeric locks on referenced entities first (prefer unlocking ent1 / second entity!)
+        std::vector<std::uint32_t> cand_ents;
+        if (cn_in.ent1 != 0) cand_ents.push_back(cn_in.ent1);
+        if (cn_in.ent0 != 0 && cn_in.ent0 != cn_in.ent1) cand_ents.push_back(cn_in.ent0);
+        for (const auto& e : sk.entities) {
+            if (std::find(cand_ents.begin(), cand_ents.end(), e.id) == cand_ents.end()) cand_ents.push_back(e.id);
+        }
+        for (std::uint32_t eid : cand_ents) {
+            const tcad::SketchEntityData* ep = nullptr;
+            for (const auto& e : sk.entities) if (e.id == eid) { ep = &e; break; }
+            if (!ep) continue;
+            const auto* p0 = find_pt(sk, ep->p0);
+            if (ep->has_dim_pos || (p0 && p0->fixed)) {
+                tcad::SketchData probe = sk;
+                sketch_clear_entity_lock(probe, eid, "Pos");
+                if (test_resolved(probe)) {
+                    err_out = "Cannot add " + cn_in.kind + ": conflicts with Fixed position lock on " + ep->kind + " #" + std::to_string(eid);
+                    if (conflict_out) {
+                        conflict_out->has_conflict = true;
+                        conflict_out->message = err_out;
+                        conflict_out->conflicting_lock_ent_id = eid;
+                        conflict_out->conflicting_lock_kind = "Pos";
+                    }
+                    return false;
+                }
+            }
+            if (ep->has_dim_size) {
+                tcad::SketchData probe = sk;
+                sketch_clear_entity_lock(probe, eid, "Size");
+                if (test_resolved(probe)) {
+                    const std::string lname = (ep->kind == "Circle" || ep->kind == "Arc") ? "Radius/Diameter lock" : "Size lock";
+                    err_out = "Cannot add " + cn_in.kind + ": conflicts with " + lname + " on " + ep->kind + " #" + std::to_string(eid);
+                    if (conflict_out) {
+                        conflict_out->has_conflict = true;
+                        conflict_out->message = err_out;
+                        conflict_out->conflicting_lock_ent_id = eid;
+                        conflict_out->conflicting_lock_kind = "Size";
+                    }
+                    return false;
+                }
+            }
+            if (ep->has_dim_height) {
+                tcad::SketchData probe = sk;
+                sketch_clear_entity_lock(probe, eid, "Height");
+                if (test_resolved(probe)) {
+                    err_out = "Cannot add " + cn_in.kind + ": conflicts with Height lock on " + ep->kind + " #" + std::to_string(eid);
+                    if (conflict_out) {
+                        conflict_out->has_conflict = true;
+                        conflict_out->message = err_out;
+                        conflict_out->conflicting_lock_ent_id = eid;
+                        conflict_out->conflicting_lock_kind = "Height";
+                    }
+                    return false;
+                }
+            }
+        }
+        // 2) Check explicit constraints
+        for (auto it = sk.constraints.rbegin(); it != sk.constraints.rend(); ++it) {
+            tcad::SketchData probe = sk;
+            sketch_delete_constraint(probe, it->id);
+            if (test_resolved(probe)) {
+                err_out = "Cannot add " + cn_in.kind + ": conflicts with existing " + it->kind + " constraint #" + std::to_string(it->id);
+                if (conflict_out) {
+                    conflict_out->has_conflict = true;
+                    conflict_out->message = err_out;
+                    conflict_out->conflicting_con_id = it->id;
+                }
+                return false;
+            }
+        }
+        // 3) Check fixed points directly
+        for (const auto& pt : sk.points) {
+            if (!pt.fixed) continue;
+            tcad::SketchData probe = sk;
+            sketch_clear_entity_lock(probe, 0, "PtFix", pt.id);
+            if (test_resolved(probe)) {
+                err_out = "Cannot add " + cn_in.kind + ": conflicts with Fix lock on Point #" + std::to_string(pt.id);
+                if (conflict_out) {
+                    conflict_out->has_conflict = true;
+                    conflict_out->message = err_out;
+                    conflict_out->conflicting_lock_kind = "PtFix";
+                    conflict_out->conflicting_pt_id = pt.id;
+                }
+                return false;
+            }
+        }
+
+        std::string conflict_name = !sk.constraints.empty() ? (sk.constraints.back().kind + " constraint") : "existing Fix/position lock";
+        err_out = "Cannot add " + cn_in.kind + ": conflicts with " + conflict_name;
+        if (conflict_out) { conflict_out->has_conflict = true; conflict_out->message = err_out; }
         return false;
     }
+    sk = std::move(trial);
+    return true;
+}
+
+bool sketch_replace_conflicting_constraint(tcad::SketchData& sk, const tcad::SketchConstraintData& cn, const ConstraintConflictInfo& conflict, std::string& err_out) {
+    tcad::SketchData trial = sk;
+    if (conflict.conflicting_con_id != 0) {
+        sketch_delete_constraint(trial, conflict.conflicting_con_id);
+    } else if (!conflict.conflicting_lock_kind.empty()) {
+        sketch_clear_entity_lock(trial, conflict.conflicting_lock_ent_id, conflict.conflicting_lock_kind, conflict.conflicting_pt_id);
+    } else {
+        err_out = "No replaceable conflicting constraint identified";
+        return false;
+    }
+    if (!sketch_try_add_constraint(trial, cn, err_out)) return false;
     sk = std::move(trial);
     return true;
 }

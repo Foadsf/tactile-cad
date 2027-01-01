@@ -518,7 +518,7 @@ private slots:
                  qPrintable("S5: Equal on two circles did not reduce 6 DOF -> 5 DOF; got: " + dof_lbl->text()));
 
         // Try Horizontal on two circles -> must show plain message telling user what to select (no silent no-op!)
-        QVERIFY2(click_button(win.get(), "btnConHoriz", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnConHorizontal", &err), qPrintable(err));
         auto* eb = win->findChild<QLabel*>("lblErrorBanner");
         qInfo().noquote() << "[S5] Horizontal on circles guidance:" << (eb ? eb->text() : "");
         QVERIFY2(eb && eb->isVisible() && !eb->text().isEmpty(), "S5: Invalid constraint pair gave no message");

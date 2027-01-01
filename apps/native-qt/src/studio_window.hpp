@@ -81,6 +81,7 @@ private:
     void close_feature_panels();
     bool any_feature_panel_visible() const;
     void rebuild_target_feature_chips(QWidget* container, QLayout* layout, const char* prefix);
+    void update_feature_panel_ok_states();
     void refresh_feature_panel_preview();
     tcad::FeatureNode build_active_panel_spec() const;
     void apply_theme();
@@ -108,6 +109,7 @@ private:
     void handle_sketch_drag_commit(tcad::Vec2 a, tcad::Vec2 b);
     void handle_sketch_live_drag(tcad::Vec2 uv, bool finished);
     void handle_sketch_dim_tap(std::uint32_t con_id);
+    void handle_sketch_con_mark_tap(const SketchConstraintMark& mk);
     void apply_sketch_constraint(const std::string& kind);
     void apply_sketch_param_inputs();
     void push_sketch_undo();
@@ -180,6 +182,11 @@ private:
     tcad::Vec2 sketch_arc_p1_{0, 0};
     std::string pending_con_kind_;
     std::uint32_t editing_con_id_{0};
+    ConstraintConflictInfo pending_conflict_;
+    tcad::SketchConstraintData pending_conflict_cn_;
+    bool pending_conflict_from_op_{false};
+    SketchConstraintMark inspected_con_mark_;
+    bool inspecting_con_mark_{false};
 
     // Active operation state
     OpMode op_mode_{OpMode::None};
@@ -243,6 +250,12 @@ private:
     QFrame* recovery_banner_{nullptr};
     QFrame* error_frame_{nullptr};
     QLabel* lbl_error_banner_{nullptr};
+    QPushButton* btn_replace_constraint_{nullptr};
+    QPushButton* btn_delete_constraint_{nullptr};
+    QFrame* progress_frame_{nullptr};
+    QLabel* lbl_progress_{nullptr};
+    QPushButton* btn_cancel_rebuild_{nullptr};
+    bool rebuild_cancel_requested_{false};
     QLabel* lbl_toast_{nullptr};
     QTimer toast_timer_;
     QTimer autosave_timer_;
@@ -334,6 +347,7 @@ private:
     QLabel* lbl_pat_sy_{nullptr};
     QLineEdit* edit_pat_sy_{nullptr};
     QLabel* lbl_pat_preview_{nullptr};
+    QPushButton* btn_pat_ok_{nullptr};
 
     QFrame* circular_pattern_panel_{nullptr};
     QLabel* lbl_circ_title_{nullptr};
@@ -346,6 +360,7 @@ private:
     QLineEdit* edit_circ_count_{nullptr};
     QLineEdit* edit_circ_angle_{nullptr};
     QLabel* lbl_circ_preview_{nullptr};
+    QPushButton* btn_circ_ok_{nullptr};
 
     QFrame* mirror_panel_{nullptr};
     QLabel* lbl_mir_title_{nullptr};
@@ -359,6 +374,7 @@ private:
     QPushButton* btn_mir_xy_{nullptr};
     QPushButton* btn_mir_pick_plane_{nullptr};
     QLabel* lbl_mir_preview_{nullptr};
+    QPushButton* btn_mir_ok_{nullptr};
 
     QFrame* revolve_panel_{nullptr};
     QLabel* lbl_rev_title_{nullptr};
@@ -368,6 +384,7 @@ private:
     QPushButton* btn_rev_axis_x_{nullptr};
     QPushButton* btn_rev_pick_line_{nullptr};
     QLineEdit* edit_rev_angle_{nullptr};
+    QPushButton* btn_rev_ok_{nullptr};
 
     QFrame* numpad_panel_{nullptr};
 
