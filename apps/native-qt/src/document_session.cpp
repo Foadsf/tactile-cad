@@ -276,6 +276,33 @@ bool sketch_update_slot(tcad::SketchData& sk, std::uint32_t ent_id, double lengt
     return false;
 }
 
+bool sketch_update_arc_radius(tcad::SketchData& sk, std::uint32_t ent_id, double new_radius) {
+    if (new_radius <= 0.1) return false;
+    for (auto& e : sk.entities) {
+        if (e.id == ent_id && e.kind == "Arc") {
+            auto* p0 = find_pt(sk, e.p0);
+            auto* p1 = find_pt(sk, e.p1);
+            auto* pm = find_pt(sk, e.p3);
+            if (!p0 || !p1 || !pm) return false;
+            const double dx = p1->x - p0->x, dy = p1->y - p0->y;
+            const double chord = std::hypot(dx, dy);
+            if (chord < 1e-4) return false;
+            const double r = std::max(new_radius, 0.5 * chord + 1e-3);
+            const double mx = 0.5 * (p0->x + p1->x), my = 0.5 * (p0->y + p1->y);
+            const double nx = -dy / chord, ny = dx / chord;
+            const double side = ((pm->x - mx) * nx + (pm->y - my) * ny) >= 0.0 ? 1.0 : -1.0;
+            const double sagitta = r - std::sqrt(std::max(0.0, r * r - 0.25 * chord * chord));
+            pm->x = mx + side * nx * sagitta;
+            pm->y = my + side * ny * sagitta;
+            e.radius = r;
+            e.has_dim_size = true;
+            e.dim_size = r;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool sketch_toggle_construction(tcad::SketchData& sk, std::uint32_t ent_id) {
     for (auto& e : sk.entities) {
         if (e.id == ent_id) {
@@ -533,14 +560,14 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
     std::unordered_map<std::uint32_t, tcad::Vec2> pcoords;
     for (const auto& p : sk.points) pcoords[p.id] = {p.x, p.y};
 
-    struct Seg { std::uint32_t a, b; bool used{false}; };
+    struct Seg { std::uint32_t a, b; bool is_arc{false}; bool used{false}; };
     std::vector<Seg> segs;
     for (const auto& e : sk.entities) {
         if (e.construction) continue;
         if (e.kind == "Circle" || e.kind == "Rect" || e.kind == "Slot") {
             ++out.closed_loop_count;
         } else if ((e.kind == "Line" || e.kind == "Arc") && pcoords.count(e.p0) && pcoords.count(e.p1) && e.p0 != e.p1) {
-            segs.push_back({e.p0, e.p1, false});
+            segs.push_back({e.p0, e.p1, e.kind == "Arc", false});
         }
     }
 
@@ -580,10 +607,11 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
                << "Open profile: gap " << out.gap_mm << " mm (close loop to extrude)";
             out.gap_message = os.str();
         } else {
-            // Count closed cycles
+            // Count closed cycles (T3: 2-edge loops with at least one Arc are valid closed profiles!)
             for (std::size_t i = 0; i < segs.size(); ++i) {
                 if (segs[i].used) continue;
                 std::uint32_t start = segs[i].a, cur = segs[i].b;
+                bool cycle_has_arc = segs[i].is_arc;
                 segs[i].used = true;
                 int steps = 1;
                 while (cur != start && steps < 1000) {
@@ -591,6 +619,7 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
                     for (auto si : adj[cur]) {
                         if (segs[si].used) continue;
                         segs[si].used = true;
+                        if (segs[si].is_arc) cycle_has_arc = true;
                         cur = (segs[si].a == cur) ? segs[si].b : segs[si].a;
                         ++steps;
                         moved = true;
@@ -598,7 +627,7 @@ SketchSolveSummary solve_and_analyze_sketch(tcad::SketchData& sk) {
                     }
                     if (!moved) break;
                 }
-                if (cur == start && steps >= 3) ++out.closed_loop_count;
+                if (cur == start && (steps >= 3 || (steps == 2 && cycle_has_arc))) ++out.closed_loop_count;
             }
         }
     }
@@ -1051,6 +1080,31 @@ std::uint32_t DocumentSession::add_datum_plane(
     fn.host_face_tag = base_mode.empty() ? "XY" : base_mode;
     if (!base_face_ref.empty()) fn.target_refs = {base_face_ref};
     fn.offset_mm = offset_mm;
+    doc_.features.push_back(std::move(fn));
+    doc_.rollback_count = doc_.features.size();
+    dirty_ = true;
+    rebuild();
+    return doc_.features.back().id;
+}
+
+std::uint32_t DocumentSession::apply_feature_spec(const tcad::FeatureNode& spec, std::uint32_t edit_fid) {
+    push_undo();
+    if (edit_fid != 0) {
+        if (auto* existing = doc_.find_feature(edit_fid)) {
+            tcad::FeatureNode updated = spec;
+            updated.id = existing->id;
+            if (!updated.has_sketch && existing->has_sketch) {
+                updated.has_sketch = true;
+                updated.sketch = existing->sketch;
+            }
+            *existing = std::move(updated);
+            dirty_ = true;
+            rebuild();
+            return edit_fid;
+        }
+    }
+    tcad::FeatureNode fn = spec;
+    fn.id = next_feature_id();
     doc_.features.push_back(std::move(fn));
     doc_.rollback_count = doc_.features.size();
     dirty_ = true;

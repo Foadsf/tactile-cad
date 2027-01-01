@@ -41,6 +41,7 @@ std::uint32_t sketch_add_arc(tcad::SketchData& sk, double x0, double y0, double 
 std::uint32_t sketch_add_slot(tcad::SketchData& sk, double x0, double y0, double x1, double y1, double radius, bool dim_size, bool dim_pos);
 bool sketch_update_rect(tcad::SketchData& sk, std::uint32_t ent_id, double x, double y, double w, double h, bool dim_size, bool dim_pos);
 bool sketch_update_circle(tcad::SketchData& sk, std::uint32_t ent_id, double cx, double cy, double diameter, bool dim_size, bool dim_pos);
+bool sketch_update_arc_radius(tcad::SketchData& sk, std::uint32_t ent_id, double new_radius);
 bool sketch_update_slot(tcad::SketchData& sk, std::uint32_t ent_id, double length, double radius);
 bool sketch_toggle_construction(tcad::SketchData& sk, std::uint32_t ent_id);
 bool sketch_trim_at(tcad::SketchData& sk, const tcad::Vec2& click_uv);
@@ -83,6 +84,7 @@ public:
                                        const tcad::Vec3& axis = {0, 0, 1}, double total_angle_deg = 360.0);
     std::uint32_t add_mirror(std::uint32_t target_fid, bool mirror_body, const std::string& plane_mode, const std::string& plane_ref = "");
     std::uint32_t add_datum_plane(const std::string& base_mode, const std::string& base_face_ref, double offset_mm);
+    std::uint32_t apply_feature_spec(const tcad::FeatureNode& spec, std::uint32_t edit_fid = 0);
     bool edit_feature_value(std::uint32_t fid, double new_val, std::string& err_out);
     bool edit_feature_sketch(std::uint32_t fid, const tcad::SketchData& updated_sk, std::string& err_out);
     std::uint32_t add_fillet_or_chamfer(const std::vector<std::string>& edge_refs, double radius_mm, bool as_chamfer);

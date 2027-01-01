@@ -2,10 +2,12 @@
 
 #include "tcad/project_io.hpp"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tcad {
@@ -46,6 +48,14 @@ struct OcctFeatureStatus {
     bool suppressed{false};
     bool ok{true};
     std::string message;
+    std::string warning; // Non-fatal warning e.g. "2 of 4 copies missed the part" (T4)
+};
+
+struct OcctPreviewCopy {
+    double center[3]{0.0, 0.0, 0.0};
+    double radius_mm{4.0};
+    bool hits_part{true};
+    std::vector<std::array<float, 6>> wire_segs; // [x0,y0,z0, x1,y1,z1]
 };
 
 struct OcctEdgeSegment {
@@ -127,6 +137,9 @@ public:
     std::optional<OcctDatumPlaneInfo> datum_plane_by_ref(const std::string& ref_id) const;
     std::string ref_for_pick_id(std::uint32_t pick_id) const;
     std::uint32_t pick_id_for_ref(const std::string& ref_id) const;
+    std::uint32_t feature_id_for_ref(const std::string& ref_id) const;
+    std::optional<std::pair<Vec3, Vec3>> feature_host_axes(std::uint32_t feature_id) const;
+    std::vector<OcctPreviewCopy> preview_pattern_or_mirror(const FeatureNode& preview_fn) const;
 
     // Exact analytical measurement on the live OCCT shape (1 or 2 entities)
     OcctMeasureResult measure_single(const std::string& ref_a) const;

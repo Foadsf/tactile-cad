@@ -267,9 +267,16 @@ struct FeatureNode {
     Vec3 pattern_axis_y{0.0, 1.0, 0.0};
     Vec3 pattern_origin{0.0, 0.0, 0.0};
     std::uint32_t pattern_target_id{0};
+    std::vector<std::uint32_t> pattern_target_ids;
+    std::string pattern_dir_ref;
+    std::string pattern_dir2_ref;
+    bool pattern_flip_x{false};
+    bool pattern_flip_y{false};
+    std::string pattern_axis_ref;
+    bool pattern_axis_flip{false};
     double revolve_angle_deg{360.0};
     std::string revolve_axis{"Y"}; // "X" | "Y" | "Z" | "Line:<ent_id>"
-    std::string mirror_plane_mode{"YZ"}; // "XY" | "XZ" | "YZ" | "Face" | "DatumPlane"
+    std::string mirror_plane_mode{"YZ"}; // "MidX" | "MidY" | "MidZ" | "XY" | "XZ" | "YZ" | "Face" | "DatumPlane"
     bool mirror_body{false};
 
     // Target host face selector (for FaceBoss / FacePocket: "CapTop", "CapBottom", "SidePlane:0", "PocketFloor:N", "BossCap:N", "CustomPlane")
@@ -825,6 +832,17 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
           << "      \"pattern_axis_y\": [" << f.pattern_axis_y.x << ", " << f.pattern_axis_y.y << ", " << f.pattern_axis_y.z << "],\n"
           << "      \"pattern_origin\": [" << f.pattern_origin.x << ", " << f.pattern_origin.y << ", " << f.pattern_origin.z << "],\n"
           << "      \"pattern_target_id\": " << f.pattern_target_id << ",\n"
+          << "      \"pattern_target_ids\": [";
+        for (std::size_t k = 0; k < f.pattern_target_ids.size(); ++k) {
+            o << (k ? ", " : "") << f.pattern_target_ids[k];
+        }
+        o << "],\n"
+          << "      \"pattern_dir_ref\": \"" << json_escape_str(f.pattern_dir_ref) << "\",\n"
+          << "      \"pattern_dir2_ref\": \"" << json_escape_str(f.pattern_dir2_ref) << "\",\n"
+          << "      \"pattern_flip_x\": " << (f.pattern_flip_x ? "true" : "false") << ",\n"
+          << "      \"pattern_flip_y\": " << (f.pattern_flip_y ? "true" : "false") << ",\n"
+          << "      \"pattern_axis_ref\": \"" << json_escape_str(f.pattern_axis_ref) << "\",\n"
+          << "      \"pattern_axis_flip\": " << (f.pattern_axis_flip ? "true" : "false") << ",\n"
           << "      \"revolve_angle_deg\": " << f.revolve_angle_deg << ",\n"
           << "      \"revolve_axis\": \"" << json_escape_str(f.revolve_axis) << "\",\n"
           << "      \"mirror_plane_mode\": \"" << json_escape_str(f.mirror_plane_mode) << "\",\n"
@@ -973,6 +991,17 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
         if (fv.has("pattern_axis_y")) f.pattern_axis_y = read_v3(fv.at("pattern_axis_y"));
         if (fv.has("pattern_origin")) f.pattern_origin = read_v3(fv.at("pattern_origin"));
         if (fv.has("pattern_target_id")) f.pattern_target_id = static_cast<std::uint32_t>(fv.at("pattern_target_id").as_num());
+        if (fv.has("pattern_target_ids") && fv.at("pattern_target_ids").is_arr()) {
+            for (const auto& iv : fv.at("pattern_target_ids").as_arr()) {
+                f.pattern_target_ids.push_back(static_cast<std::uint32_t>(iv.as_num()));
+            }
+        }
+        if (fv.has("pattern_dir_ref")) f.pattern_dir_ref = fv.at("pattern_dir_ref").as_str();
+        if (fv.has("pattern_dir2_ref")) f.pattern_dir2_ref = fv.at("pattern_dir2_ref").as_str();
+        if (fv.has("pattern_flip_x")) f.pattern_flip_x = fv.at("pattern_flip_x").as_bool();
+        if (fv.has("pattern_flip_y")) f.pattern_flip_y = fv.at("pattern_flip_y").as_bool();
+        if (fv.has("pattern_axis_ref")) f.pattern_axis_ref = fv.at("pattern_axis_ref").as_str();
+        if (fv.has("pattern_axis_flip")) f.pattern_axis_flip = fv.at("pattern_axis_flip").as_bool();
         if (fv.has("revolve_angle_deg")) f.revolve_angle_deg = fv.at("revolve_angle_deg").as_num();
         if (fv.has("revolve_axis")) f.revolve_axis = fv.at("revolve_axis").as_str();
         if (fv.has("mirror_plane_mode")) f.mirror_plane_mode = fv.at("mirror_plane_mode").as_str();
