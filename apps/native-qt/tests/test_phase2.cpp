@@ -996,8 +996,8 @@ private slots:
         QVERIFY2(click_button(win.get(), "btnSketchParamApply", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnSketchMore", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnSketchRevolve", &err), qPrintable(err));
-        QVERIFY2(type_into(win.get(), "editOpValue", "360", &err), qPrintable(err));
-        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editRevAngle", "360", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnRevOk", &err), qPrintable(err));
 
         const double exp360 = kPi * (20.0 * 20.0 - 10.0 * 10.0) * 15.0; // 14137.17
         const double exp90 = exp360 * 0.25;                              // 3534.29
@@ -1009,8 +1009,8 @@ private slots:
         // Edit revolve 360 -> 90
         QVERIFY2(click_button(win.get(), "btnTreeToggle", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnFeatEdit_1", &err), qPrintable(err));
-        QVERIFY2(type_into(win.get(), "editOpValue", "90", &err), qPrintable(err));
-        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editRevAngle", "90", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnRevOk", &err), qPrintable(err));
         const auto m90 = inspect_displayed_shape(win.get());
         qInfo().noquote() << QString("[K5] revolve 90=%1 mm3 (expected=%2)").arg(m90.volume_mm3, 0, 'f', 2).arg(exp90, 0, 'f', 2);
         save_p2_shot(win.get(), "K5_revolve_90.png");
@@ -1040,8 +1040,11 @@ private slots:
 
         QVERIFY2(click_button(win.get(), "btnTreeToggle", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnLinearPattern", &err), qPrintable(err));
-        QVERIFY2(type_into(win.get(), "editOpValue", "4,3,25,20", &err), qPrintable(err));
-        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editPatCx", "4", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editPatCy", "3", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editPatSx", "25", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editPatSy", "20", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnPatOk", &err), qPrintable(err));
         const double exp_lin = 100.0 * 60.0 * 8.0 - 12.0 * kPi * 9.0 * 8.0; // 45285.66
         const auto mlin = inspect_displayed_shape(win.get());
         qInfo().noquote() << QString("[K6] linear 4x3=%1 mm3 (expected=%2)").arg(mlin.volume_mm3, 0, 'f', 2).arg(exp_lin, 0, 'f', 2);
@@ -1050,8 +1053,9 @@ private slots:
 
         // Edit count 4x3 -> 2x2
         QVERIFY2(click_button(win.get(), "btnFeatEdit_3", &err), qPrintable(err));
-        QVERIFY2(type_into(win.get(), "editOpValue", "2,2,25,20", &err), qPrintable(err));
-        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editPatCx", "2", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editPatCy", "2", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnPatOk", &err), qPrintable(err));
         const double exp_lin2 = 48000.0 - 4.0 * kPi * 9.0 * 8.0;
         QVERIFY2(approx_rel(inspect_displayed_shape(win.get()).volume_mm3, exp_lin2), "K6 edited linear pattern 2x2 mismatch");
 
@@ -1082,8 +1086,8 @@ private slots:
 
         QVERIFY2(click_button(win.get(), "btnTreeToggle", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnCircularPattern", &err), qPrintable(err));
-        QVERIFY2(type_into(win.get(), "editOpValue", "6", &err), qPrintable(err));
-        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editCircCount", "6", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnCircOk", &err), qPrintable(err));
         const double exp_circ = kPi * 1600.0 * 6.0 - 6.0 * kPi * 16.0 * 6.0; // 28349.73
         const auto mcirc = inspect_displayed_shape(win.get());
         qInfo().noquote() << QString("[K6] circular 6=%1 mm3 (expected=%2)").arg(mcirc.volume_mm3, 0, 'f', 2).arg(exp_circ, 0, 'f', 2);
@@ -1092,17 +1096,18 @@ private slots:
 
         // Edit circular pattern count 6 -> 4
         QVERIFY2(click_button(win.get(), "btnFeatEdit_3", &err), qPrintable(err));
-        QVERIFY2(type_into(win.get(), "editOpValue", "4", &err), qPrintable(err));
-        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editCircCount", "4", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnCircOk", &err), qPrintable(err));
         const double exp_circ4 = kPi * 1600.0 * 6.0 - 4.0 * kPi * 16.0 * 6.0;
         const auto mcirc4 = inspect_displayed_shape(win.get());
         qInfo().noquote() << QString("[K6] circular edited 4=%1 mm3 (expected=%2)").arg(mcirc4.volume_mm3, 0, 'f', 2).arg(exp_circ4, 0, 'f', 2);
         QVERIFY2(approx_rel(mcirc4.volume_mm3, exp_circ4), "K6 edited circular pattern 4 mismatch");
 
-        // 3) Mirror one hole about middle plane (YZ at x=0)
+        // 3) Mirror one hole about middle plane (Mid X at x=0)
         QVERIFY2(click_button(win.get(), "btnFeatDelete_3", &err), qPrintable(err)); // back to 1 hole at (+30, 0)
         QVERIFY2(click_button(win.get(), "btnMirrorFeature", &err), qPrintable(err));
-        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnMirrorMidX", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnMirOk", &err), qPrintable(err));
         const double exp_mir = kPi * 1600.0 * 6.0 - 2.0 * kPi * 16.0 * 6.0;
         const auto mmir = inspect_displayed_shape(win.get());
         qInfo().noquote() << QString("[K6] mirror hole=%1 mm3 (expected=%2)").arg(mmir.volume_mm3, 0, 'f', 2).arg(exp_mir, 0, 'f', 2);

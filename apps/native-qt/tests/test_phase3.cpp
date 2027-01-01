@@ -1182,6 +1182,141 @@ private slots:
             QVERIFY2(click_button(win.get(), "btnSketchCancel", &err), qPrintable(err));
         }
     }
+
+    void M9_relatives_and_unseen_variations() {
+        IsolatedEnv env;
+        std::unique_ptr<QMainWindow> win(create_studio_window(true));
+        win->resize(1440, 900);
+        win->show();
+        QVERIFY(QTest::qWaitForWindowExposed(win.get()));
+        QString err;
+
+        // 1) T1 relative: Touching adjacent rectangles (20x20 at (0,0) + 20x10 at (20,5)) extruded 5 -> 3000.00 mm3
+        QVERIFY2(click_button(win.get(), "btnStartNewSketch", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolRect", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchX", "0", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchY", "0", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchW", "20", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchH", "20", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchParamApply", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolRect", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchX", "20", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchY", "5", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchW", "20", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchH", "10", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchParamApply", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchExtrude", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editOpValue", "5", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        const auto m_touch = inspect_displayed_shape(win.get());
+        qInfo().noquote() << QString("[Rel/T1] touching rects vol=%1 mm3 (expected=3000.00) valid=%2").arg(m_touch.volume_mm3, 0, 'f', 2).arg(m_touch.valid);
+        QVERIFY2(m_touch.valid && approx_rel(m_touch.volume_mm3, 3000.00), "Touching loops extrude mismatch");
+
+        // 2) T1 relative: Overlapping rectangles in Revolve 360 about Y -> 2*pi*(100*15 + 100*20 - 25*17.5) = 19242.26 mm3
+        set_test_messagebox_auto_button(QMessageBox::Discard);
+        QVERIFY2(click_button(win.get(), "btnFileMenu", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnNewPart", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnStartNewSketch", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolRect", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchX", "10", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchY", "0", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchW", "10", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchH", "10", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchParamApply", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolRect", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchX", "15", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchY", "5", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchW", "10", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchH", "10", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchParamApply", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchMore", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchRevolve", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnRevOk", &err), qPrintable(err));
+        const double exp_rev_ov = 2.0 * kPi * (100.0 * 15.0 + 100.0 * 20.0 - 25.0 * 17.5); // 19242.26
+        const auto m_rov = inspect_displayed_shape(win.get());
+        qInfo().noquote() << QString("[Rel/T1] overlap revolve vol=%1 mm3 (expected=%2) valid=%3").arg(m_rov.volume_mm3, 0, 'f', 2).arg(exp_rev_ov, 0, 'f', 2).arg(m_rov.valid);
+        QVERIFY2(m_rov.valid && approx_rel(m_rov.volume_mm3, exp_rev_ov), "Overlapping loops revolve mismatch");
+
+        // 3) Part B relative: Revolve about a picked custom sketch line at x=5 (rect x=15..25, y=0..10 -> r=10..20, h=10 -> 9424.78 mm3)
+        QVERIFY2(click_button(win.get(), "btnFileMenu", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnNewPart", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnStartNewSketch", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolLine", &err), qPrintable(err));
+        QVERIFY2(drag_sketch_uv(win.get(), 5.0, -5.0, 5.0, 15.0, &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolRect", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchX", "15", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchY", "0", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchW", "10", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editSketchH", "10", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchParamApply", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchMore", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchRevolve", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnRevPickLine", &err), qPrintable(err));
+        QVERIFY2(click_sketch_uv(win.get(), 5.0, 5.0, &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnRevOk", &err), qPrintable(err));
+        const double exp_pickline = kPi * (400.0 - 100.0) * 10.0; // 9424.78
+        const auto m_pl = inspect_displayed_shape(win.get());
+        qInfo().noquote() << QString("[Rel/PartB] revolve picked line vol=%1 mm3 (expected=%2) valid=%3").arg(m_pl.volume_mm3, 0, 'f', 2).arg(exp_pickline, 0, 'f', 2).arg(m_pl.valid);
+        QVERIFY2(m_pl.valid && approx_rel(m_pl.volume_mm3, exp_pickline, 0.01), "Revolve about picked sketch line mismatch");
+
+        // 4) T4 relative: Partial-miss linear pattern warning + contextBar Linear tool on selected feature face
+        QVERIFY2(click_button(win.get(), "btnFileMenu", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnNewPart", &err), qPrintable(err));
+        QVERIFY2(make_box(win.get(), 90.0, 35.0, 12.0, err), qPrintable(err));
+        QVERIFY2(click_viewport_world(win.get(), 45.0, 17.5, 12.0, &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnCtxSketch", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnToolCircle", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editCircleDia", "6", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editCircleX", "50", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editCircleY", "17.5", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchParamApply", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnSketchCut", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnOpCutThrough", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+        // Tap top face -> verify btnCtxLinear is offered on contextBar when a feature face is selected!
+        QVERIFY2(click_viewport_world(win.get(), 20.0, 17.5, 12.0, &err), qPrintable(err));
+        auto* ctx_lin = win->findChild<QPushButton*>("btnCtxLinear");
+        QVERIFY2(ctx_lin && ctx_lin->isVisible(), "Part B: Context bar did not offer Linear Pattern when feature face selected");
+        QVERIFY2(click_button(win.get(), "btnCtxClear", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnTreeToggle", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnLinearPattern", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editPatCx", "4", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editPatSx", "25", &err), qPrintable(err));
+        QVERIFY2(click_button(win.get(), "btnPatOk", &err), qPrintable(err));
+        const double exp_partmiss = 90.0 * 35.0 * 12.0 - 2.0 * kPi * 9.0 * 12.0; // 37121.42
+        const auto m_pm = inspect_displayed_shape(win.get());
+        QString warn_found;
+        for (auto* l : win->findChildren<QLabel*>()) {
+            if (l->text().contains("missed the part", Qt::CaseInsensitive)) { warn_found = l->text(); break; }
+        }
+        qInfo().noquote() << QString("[Rel/T4] partial-miss vol=%1 mm3 (expected=%2) warn='%3'").arg(m_pm.volume_mm3, 0, 'f', 2).arg(exp_partmiss, 0, 'f', 2).arg(warn_found);
+        QVERIFY2(m_pm.valid && approx_rel(m_pm.volume_mm3, exp_partmiss), "Partial-miss pattern volume mismatch");
+        QVERIFY2(warn_found.contains("2") && warn_found.contains("missed", Qt::CaseInsensitive), "Partial-miss warning missing missed count");
+
+        // 5) T7 relative: Top-edge fillet R8 + Shell 1 mm AND Shell 2 mm on 50x30x20 box
+        for (const double wall : {1.0, 2.0}) {
+            QVERIFY2(click_button(win.get(), "btnFileMenu", &err), qPrintable(err));
+            QVERIFY2(click_button(win.get(), "btnNewPart", &err), qPrintable(err));
+            QVERIFY2(make_box(win.get(), 50.0, 30.0, 20.0, err), qPrintable(err));
+            QVERIFY2(click_viewport_world(win.get(), 50.0, 15.0, 20.0, &err), qPrintable(err));
+            QVERIFY2(click_button(win.get(), "btnCtxFillet", &err), qPrintable(err));
+            QVERIFY2(type_into(win.get(), "editOpValue", "8", &err), qPrintable(err));
+            QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+            const double vf = inspect_displayed_shape(win.get()).volume_mm3;
+            QVERIFY2(click_viewport_world(win.get(), 15.0, 15.0, 20.0, &err), qPrintable(err));
+            QVERIFY2(click_button(win.get(), "btnCtxShell", &err), qPrintable(err));
+            QVERIFY2(type_into(win.get(), "editOpValue", QString::number(wall, 'g', 4), &err), qPrintable(err));
+            QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
+            const auto ms = inspect_displayed_shape(win.get());
+            auto* eb = win->findChild<QLabel*>("lblErrorBanner");
+            const QString msg = (eb && eb->isVisible()) ? eb->text() : "";
+            qInfo().noquote() << QString("[Rel/T7] top-edge R8 + shell %1mm: v_fil=%2 -> v_sh=%3 valid=%4 err='%5'")
+                                     .arg(wall, 0, 'f', 1).arg(vf, 0, 'f', 2).arg(ms.volume_mm3, 0, 'f', 2).arg(ms.valid).arg(msg);
+            const bool ok = (ms.valid && ms.volume_mm3 < vf - 4000.0 && msg.isEmpty()) ||
+                            (!msg.isEmpty() && !msg.contains("wall thickness", Qt::CaseInsensitive) && msg.contains("fillet", Qt::CaseInsensitive));
+            QVERIFY2(ok, qPrintable(QString("T7 R8 + shell %1mm failed: %2").arg(wall).arg(msg)));
+        }
+    }
 };
 
 QTEST_MAIN(Phase3Tests)

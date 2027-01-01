@@ -63,7 +63,26 @@ private:
         EditFeatureValue,
     };
 
+    enum class PickRefMode {
+        None = 0,
+        LinearDir1,
+        LinearDir2,
+        CircularAxis,
+        MirrorPlane,
+        RevolveSketchLine,
+    };
+
     void build_ui();
+    void build_feature_panels();
+    void open_linear_pattern_panel(std::uint32_t edit_fid = 0);
+    void open_circular_pattern_panel(std::uint32_t edit_fid = 0);
+    void open_mirror_panel(std::uint32_t edit_fid = 0);
+    void open_revolve_panel(std::uint32_t edit_fid = 0);
+    void close_feature_panels();
+    bool any_feature_panel_visible() const;
+    void rebuild_target_feature_chips(QWidget* container, QLayout* layout, const char* prefix);
+    void refresh_feature_panel_preview();
+    tcad::FeatureNode build_active_panel_spec() const;
     void apply_theme();
     void sync_viewport_from_session(bool fit_camera);
     void update_window_title();
@@ -153,10 +172,25 @@ private:
 
     // Active operation state
     OpMode op_mode_{OpMode::None};
+    PickRefMode pick_ref_mode_{PickRefMode::None};
     bool cut_through_{false};
     bool mirror_body_mode_{false};
-    std::string mirror_plane_choice_{"YZ"};
+    std::string mirror_plane_choice_{"MidX"};
+    std::string mirror_plane_ref_;
     std::uint32_t pattern_target_fid_{0};
+    std::vector<std::uint32_t> panel_target_fids_;
+    std::uint32_t panel_edit_fid_{0};
+    std::string pat_dir1_ref_;
+    std::string pat_dir2_ref_;
+    bool pat_flip_x_{false};
+    bool pat_flip_y_{false};
+    tcad::Vec3 pat_default_u_{1.0, 0.0, 0.0};
+    tcad::Vec3 pat_default_v_{0.0, 1.0, 0.0};
+    std::string circ_axis_ref_;
+    std::string circ_base_axis_{"Z"};
+    bool circ_flip_axis_{false};
+    bool rev_cut_mode_{false};
+    std::string rev_axis_choice_{"Y"};
     std::uint32_t edit_feature_id_{0};
     QLineEdit* numpad_target_{nullptr};
     double drag_pushpull_initial_offset_{0.0};
@@ -262,6 +296,53 @@ private:
     QPushButton* btn_op_ok_{nullptr};
     QPushButton* btn_op_cancel_{nullptr};
 
+    // Part B Dedicated Touch-First Feature Panels
+    QFrame* linear_pattern_panel_{nullptr};
+    QLabel* lbl_pat_title_{nullptr};
+    QWidget* pat_feats_box_{nullptr};
+    QHBoxLayout* pat_feats_layout_{nullptr};
+    QPushButton* btn_pat_pick_dir1_{nullptr};
+    QPushButton* btn_pat_flip_dir1_{nullptr};
+    QLineEdit* edit_pat_cx_{nullptr};
+    QLineEdit* edit_pat_sx_{nullptr};
+    QLineEdit* edit_pat_cy_{nullptr};
+    QLineEdit* edit_pat_sy_{nullptr};
+    QLabel* lbl_pat_preview_{nullptr};
+
+    QFrame* circular_pattern_panel_{nullptr};
+    QLabel* lbl_circ_title_{nullptr};
+    QWidget* circ_feats_box_{nullptr};
+    QHBoxLayout* circ_feats_layout_{nullptr};
+    QPushButton* btn_circ_pick_axis_{nullptr};
+    QPushButton* btn_circ_axis_z_{nullptr};
+    QPushButton* btn_circ_axis_x_{nullptr};
+    QPushButton* btn_circ_axis_y_{nullptr};
+    QLineEdit* edit_circ_count_{nullptr};
+    QLineEdit* edit_circ_angle_{nullptr};
+    QLabel* lbl_circ_preview_{nullptr};
+
+    QFrame* mirror_panel_{nullptr};
+    QLabel* lbl_mir_title_{nullptr};
+    QWidget* mir_feats_box_{nullptr};
+    QHBoxLayout* mir_feats_layout_{nullptr};
+    QPushButton* btn_mir_mid_x_{nullptr};
+    QPushButton* btn_mir_mid_y_{nullptr};
+    QPushButton* btn_mir_mid_z_{nullptr};
+    QPushButton* btn_mir_yz_{nullptr};
+    QPushButton* btn_mir_xz_{nullptr};
+    QPushButton* btn_mir_xy_{nullptr};
+    QPushButton* btn_mir_pick_plane_{nullptr};
+    QLabel* lbl_mir_preview_{nullptr};
+
+    QFrame* revolve_panel_{nullptr};
+    QLabel* lbl_rev_title_{nullptr};
+    QPushButton* btn_rev_boss_{nullptr};
+    QPushButton* btn_rev_cut_{nullptr};
+    QPushButton* btn_rev_axis_y_{nullptr};
+    QPushButton* btn_rev_axis_x_{nullptr};
+    QPushButton* btn_rev_pick_line_{nullptr};
+    QLineEdit* edit_rev_angle_{nullptr};
+
     QFrame* numpad_panel_{nullptr};
 
     QFrame* measure_panel_{nullptr};
@@ -271,6 +352,7 @@ private:
     QFrame* inspector_drawer_{nullptr};
     QLabel* lbl_part_metrics_{nullptr};
     QLabel* lbl_diagnostics_{nullptr};
+    QGridLayout* feat_tools_grid_{nullptr};
     QPushButton* btn_linear_pattern_{nullptr};
     QPushButton* btn_circular_pattern_{nullptr};
     QPushButton* btn_mirror_feature_{nullptr};

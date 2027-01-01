@@ -868,11 +868,11 @@ void StudioWindow::build_ui() {
     add_sm_tool("Select", "btnToolSelect", "icon_multi.svg", 1, 1, [this]() { set_sketch_tool(SketchToolKind::Select); });
     add_sm_tool("Revolve", "btnSketchRevolve", "icon_revolve_128.png", 1, 2, [this]() {
         refresh_sketch_ui();
-        if (active_sketch_summary_.has_open_profile || active_sketch_summary_.closed_loop_count == 0) {
+        if (active_sketch_summary_.closed_loop_count == 0) {
             show_error("Cannot revolve: sketch has no closed profile");
             return;
         }
-        start_op(OpMode::Revolve, "Revolve Angle (deg)", 360.0);
+        open_revolve_panel(0);
     });
     add_sm_tool("XY Plane", "btnPlaneXY", "", 2, 0, [this]() {
         if (active_sketch_.plane_mode != "Face") { active_sketch_.plane_mode = "XY"; enter_sketch_new("XY", ""); }
@@ -988,29 +988,6 @@ void StudioWindow::build_ui() {
     opl->addWidget(cut_mode_row_);
     cut_mode_row_->setVisible(false);
 
-    mirror_mode_row_ = new QWidget(op_panel_);
-    auto* mml = new QHBoxLayout(mirror_mode_row_);
-    mml->setContentsMargins(0, 0, 0, 0);
-    mml->setSpacing(6);
-    btn_op_mirror_feat_ = make_btn("Feature", "btnOpMirrorFeat", "Mirror Feature", mirror_mode_row_);
-    btn_op_mirror_body_ = make_btn("Whole Body", "btnOpMirrorBody", "Mirror Whole Body", mirror_mode_row_);
-    connect(btn_op_mirror_feat_, &QPushButton::clicked, this, [this]() {
-        mirror_body_mode_ = false;
-        btn_op_mirror_feat_->setProperty("accent", true);
-        btn_op_mirror_body_->setProperty("accent", false);
-        apply_theme();
-    });
-    connect(btn_op_mirror_body_, &QPushButton::clicked, this, [this]() {
-        mirror_body_mode_ = true;
-        btn_op_mirror_feat_->setProperty("accent", false);
-        btn_op_mirror_body_->setProperty("accent", true);
-        apply_theme();
-    });
-    mml->addWidget(btn_op_mirror_feat_, 1);
-    mml->addWidget(btn_op_mirror_body_, 1);
-    opl->addWidget(mirror_mode_row_);
-    mirror_mode_row_->setVisible(false);
-
     auto* op_in_row = new QHBoxLayout();
     op_in_row->setSpacing(6);
     edit_op_value_ = make_edit("10", "editOpValue", "Operation Value", op_panel_, 72);
@@ -1082,13 +1059,13 @@ void StudioWindow::build_ui() {
     mpl->addWidget(btn_m_cls);
     measure_panel_->setVisible(false);
 
-    // 18. Feature Tree Drawer (Plain language; Edit, Sketch, Suppress, Delete per feature)
+    // 18. Feature Tree Drawer (Pinned header + scrollable body so tools & cards NEVER squeeze/overlap on short screens: M8)
     inspector_drawer_ = new QFrame(viewport_);
     inspector_drawer_->setObjectName("inspectorDrawer");
     inspector_drawer_->setAccessibleName("Feature Tree");
     auto* idl = new QVBoxLayout(inspector_drawer_);
-    idl->setContentsMargins(10, 10, 10, 10);
-    idl->setSpacing(8);
+    idl->setContentsMargins(10, 8, 10, 8);
+    idl->setSpacing(6);
 
     auto* id_hdr = new QHBoxLayout();
     id_hdr->addWidget(make_lbl("Feature Tree", "lblTreeTitle", inspector_drawer_, true), 1);
@@ -1100,55 +1077,55 @@ void StudioWindow::build_ui() {
     id_hdr->addWidget(btn_tree_close);
     idl->addLayout(id_hdr);
 
-    lbl_part_metrics_ = make_lbl("Empty part", "lblPartMetrics", inspector_drawer_);
-    lbl_part_metrics_->setWordWrap(true);
-    idl->addWidget(lbl_part_metrics_);
+    auto* scroll = new QScrollArea(inspector_drawer_);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* tree_body = new QWidget(scroll);
+    auto* tbl_body = new QVBoxLayout(tree_body);
+    tbl_body->setContentsMargins(0, 0, 2, 0);
+    tbl_body->setSpacing(6);
 
-    lbl_diagnostics_ = make_lbl("", "lblDiagnostics", inspector_drawer_);
+    lbl_part_metrics_ = make_lbl("Empty part", "lblPartMetrics", tree_body);
+    lbl_part_metrics_->setWordWrap(true);
+    tbl_body->addWidget(lbl_part_metrics_);
+
+    lbl_diagnostics_ = make_lbl("", "lblDiagnostics", tree_body);
     lbl_diagnostics_->setWordWrap(true);
     lbl_diagnostics_->setVisible(false);
-    idl->addWidget(lbl_diagnostics_);
+    tbl_body->addWidget(lbl_diagnostics_);
 
-    // Part B 3D Feature Tools Row (Linear Pattern, Circular Pattern, Mirror, Datum Plane)
-    auto* feat_tools_row = new QHBoxLayout();
-    feat_tools_row->setSpacing(4);
-    btn_linear_pattern_ = make_btn("", "btnLinearPattern", "Linear Pattern", inspector_drawer_, "icon_pattern_linear.svg");
-    btn_circular_pattern_ = make_btn("", "btnCircularPattern", "Circular Pattern", inspector_drawer_, "icon_pattern_circular.svg");
-    btn_mirror_feature_ = make_btn("", "btnMirrorFeature", "Mirror", inspector_drawer_, "icon_mirror.svg");
-    btn_datum_plane_ = make_btn("", "btnDatumPlane", "Offset Datum Plane", inspector_drawer_, "icon_plane.svg");
+    // Part B 3D Feature Tools Grid (visible whole words + icons: Linear, Circular, Mirror, Plane)
+    auto* feat_tools_box = new QWidget(tree_body);
+    feat_tools_box->setObjectName("featToolsBox");
+    feat_tools_grid_ = new QGridLayout(feat_tools_box);
+    feat_tools_grid_->setContentsMargins(0, 0, 0, 0);
+    feat_tools_grid_->setSpacing(4);
+    btn_linear_pattern_ = make_btn("Linear", "btnLinearPattern", "Linear Pattern", feat_tools_box, "icon_pattern_linear.svg");
+    btn_circular_pattern_ = make_btn("Circular", "btnCircularPattern", "Circular Pattern", feat_tools_box, "icon_pattern_circular.svg");
+    btn_mirror_feature_ = make_btn("Mirror", "btnMirrorFeature", "Mirror", feat_tools_box, "icon_mirror.svg");
+    btn_datum_plane_ = make_btn("Plane", "btnDatumPlane", "Offset Datum Plane", feat_tools_box, "icon_plane.svg");
     connect(btn_linear_pattern_, &QPushButton::clicked, this, [this]() {
-        pattern_target_fid_ = default_pattern_target_id();
-        if (pattern_target_fid_ == 0) { show_error("Create a feature before adding a linear pattern"); return; }
-        start_op(OpMode::LinearPattern, "Linear Pattern (cx,cy,sx,sy)", 0.0);
-        edit_op_value_->setText("2,1,20,0");
-        edit_op_value_->selectAll();
+        open_linear_pattern_panel(0);
     });
     connect(btn_circular_pattern_, &QPushButton::clicked, this, [this]() {
-        pattern_target_fid_ = default_pattern_target_id();
-        if (pattern_target_fid_ == 0) { show_error("Create a feature before adding a circular pattern"); return; }
-        start_op(OpMode::CircularPattern, "Circular Pattern Count", 6.0);
+        open_circular_pattern_panel(0);
     });
     connect(btn_mirror_feature_, &QPushButton::clicked, this, [this]() {
-        if (session_.is_empty()) { show_error("Create a solid before mirroring"); return; }
-        pattern_target_fid_ = default_pattern_target_id();
-        mirror_body_mode_ = false;
-        mirror_plane_choice_ = "YZ";
-        start_op(OpMode::Mirror, "Mirror Plane (YZ, XZ, XY)", 0.0);
-        edit_op_value_->setText("YZ");
-        edit_op_value_->selectAll();
+        open_mirror_panel(0);
     });
     connect(btn_datum_plane_, &QPushButton::clicked, this, [this]() {
         start_op(OpMode::DatumPlane, "Datum Plane Offset (mm)", 15.0);
     });
-    feat_tools_row->addWidget(btn_linear_pattern_, 1);
-    feat_tools_row->addWidget(btn_circular_pattern_, 1);
-    feat_tools_row->addWidget(btn_mirror_feature_, 1);
-    feat_tools_row->addWidget(btn_datum_plane_, 1);
-    idl->addLayout(feat_tools_row);
+    feat_tools_grid_->addWidget(btn_linear_pattern_, 0, 0);
+    feat_tools_grid_->addWidget(btn_circular_pattern_, 0, 1);
+    feat_tools_grid_->addWidget(btn_mirror_feature_, 1, 0);
+    feat_tools_grid_->addWidget(btn_datum_plane_, 1, 1);
+    tbl_body->addWidget(feat_tools_box);
 
-    lbl_rollback_ = make_lbl("History: 0 / 0", "lblRollback", inspector_drawer_);
-    idl->addWidget(lbl_rollback_);
-    slider_rollback_ = new QSlider(Qt::Horizontal, inspector_drawer_);
+    lbl_rollback_ = make_lbl("History: 0 / 0", "lblRollback", tree_body);
+    tbl_body->addWidget(lbl_rollback_);
+    slider_rollback_ = new QSlider(Qt::Horizontal, tree_body);
     slider_rollback_->setObjectName("sliderRollback");
     slider_rollback_->setAccessibleName("History Rollback");
     slider_rollback_->setMinimumHeight(32);
@@ -1156,18 +1133,808 @@ void StudioWindow::build_ui() {
         session_.set_rollback(static_cast<std::size_t>(v));
         sync_viewport_from_session(false);
     });
-    idl->addWidget(slider_rollback_);
+    tbl_body->addWidget(slider_rollback_);
 
-    auto* scroll = new QScrollArea(inspector_drawer_);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    feat_list_container_ = new QWidget(scroll);
+    feat_list_container_ = new QWidget(tree_body);
     feat_list_layout_ = new QVBoxLayout(feat_list_container_);
-    feat_list_layout_->setContentsMargins(0, 0, 2, 0);
+    feat_list_layout_->setContentsMargins(0, 0, 0, 0);
     feat_list_layout_->setSpacing(6);
-    scroll->setWidget(feat_list_container_);
+    tbl_body->addWidget(feat_list_container_);
+    tbl_body->addStretch(1);
+
+    scroll->setWidget(tree_body);
     idl->addWidget(scroll, 1);
     inspector_drawer_->setVisible(false);
+
+    // 19. Part B Dedicated Touch-First Feature Panels (Linear Pattern, Circular Pattern, Mirror, Revolve)
+    build_feature_panels();
+}
+
+void StudioWindow::build_feature_panels() {
+    auto make_scrollable_panel = [&](const char* oname, const QString& acc_name, QVBoxLayout*& out_inner_l) -> QFrame* {
+        auto* f = new QFrame(viewport_);
+        f->setObjectName(QString::fromLatin1(oname));
+        f->setAccessibleName(acc_name);
+        f->setAutoFillBackground(true);
+        auto* ol = new QVBoxLayout(f);
+        ol->setContentsMargins(6, 6, 6, 6);
+        auto* sc = new QScrollArea(f);
+        sc->setWidgetResizable(true);
+        sc->setFrameShape(QFrame::NoFrame);
+        sc->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto* inner = new QWidget(sc);
+        out_inner_l = new QVBoxLayout(inner);
+        out_inner_l->setContentsMargins(4, 4, 4, 4);
+        out_inner_l->setSpacing(6);
+        sc->setWidget(inner);
+        ol->addWidget(sc);
+        f->setVisible(false);
+        return f;
+    };
+
+    auto make_chip_row = [&](QWidget* parent, QWidget*& box_out, QHBoxLayout*& lay_out) -> QScrollArea* {
+        auto* sc = new QScrollArea(parent);
+        sc->setWidgetResizable(true);
+        sc->setFrameShape(QFrame::NoFrame);
+        sc->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        sc->setFixedHeight(52);
+        box_out = new QWidget(sc);
+        lay_out = new QHBoxLayout(box_out);
+        lay_out->setContentsMargins(0, 2, 0, 2);
+        lay_out->setSpacing(4);
+        sc->setWidget(box_out);
+        return sc;
+    };
+
+    // --- A. Linear Pattern Panel ---
+    {
+        QVBoxLayout* l = nullptr;
+        linear_pattern_panel_ = make_scrollable_panel("linearPatternPanel", "Linear Pattern Panel", l);
+        QWidget* par = l->parentWidget();
+        lbl_pat_title_ = make_lbl("Linear Pattern", "lblPatTitle", par, true);
+        l->addWidget(lbl_pat_title_);
+        l->addWidget(make_lbl("Features (tap to toggle)", nullptr, par));
+        l->addWidget(make_chip_row(par, pat_feats_box_, pat_feats_layout_));
+
+        auto* dir_row = new QHBoxLayout();
+        dir_row->setSpacing(6);
+        btn_pat_pick_dir1_ = make_btn("Pick Edge", "btnPatPickDir1", "Pick Pattern Direction Edge", par);
+        btn_pat_flip_dir1_ = make_btn("Flip", "btnPatFlipDir1", "Flip Pattern Direction", par);
+        connect(btn_pat_pick_dir1_, &QPushButton::clicked, this, [this]() {
+            pick_ref_mode_ = (pick_ref_mode_ == PickRefMode::LinearDir1) ? PickRefMode::None : PickRefMode::LinearDir1;
+            btn_pat_pick_dir1_->setProperty("accent", pick_ref_mode_ == PickRefMode::LinearDir1);
+            apply_theme();
+            if (pick_ref_mode_ == PickRefMode::LinearDir1) show_toast("Tap a straight edge for direction");
+        });
+        connect(btn_pat_flip_dir1_, &QPushButton::clicked, this, [this]() {
+            pat_flip_x_ = !pat_flip_x_;
+            btn_pat_flip_dir1_->setProperty("accent", pat_flip_x_);
+            apply_theme();
+            refresh_feature_panel_preview();
+        });
+        dir_row->addWidget(btn_pat_pick_dir1_, 1);
+        dir_row->addWidget(btn_pat_flip_dir1_, 0);
+        l->addLayout(dir_row);
+
+        // Count 1 (- / edit / +)
+        auto* c1_row = new QHBoxLayout();
+        c1_row->setSpacing(4);
+        c1_row->addWidget(make_lbl("Count 1", nullptr, par));
+        auto* cx_m = make_btn("-", "btnPatCxMinus", "Decrease Count 1", par);
+        cx_m->setFixedSize(44, 44);
+        edit_pat_cx_ = make_edit("2", "editPatCx", "Direction 1 Count", par, 48);
+        auto* cx_p = make_btn("+", "btnPatCxPlus", "Increase Count 1", par);
+        cx_p->setFixedSize(44, 44);
+        connect(cx_m, &QPushButton::clicked, this, [this]() {
+            const int v = std::max(1, static_cast<int>(std::round(parse_number_expr(edit_pat_cx_->text()).value_or(2.0))) - 1);
+            edit_pat_cx_->setText(QString::number(v));
+            refresh_feature_panel_preview();
+        });
+        connect(cx_p, &QPushButton::clicked, this, [this]() {
+            const int v = std::min(20, static_cast<int>(std::round(parse_number_expr(edit_pat_cx_->text()).value_or(2.0))) + 1);
+            edit_pat_cx_->setText(QString::number(v));
+            refresh_feature_panel_preview();
+        });
+        connect(edit_pat_cx_, &QLineEdit::textChanged, this, [this]() { refresh_feature_panel_preview(); });
+        c1_row->addWidget(cx_m); c1_row->addWidget(edit_pat_cx_, 1); c1_row->addWidget(cx_p);
+        l->addLayout(c1_row);
+
+        // Spacing 1
+        auto* s1_row = new QHBoxLayout();
+        s1_row->setSpacing(4);
+        s1_row->addWidget(make_lbl("Spacing 1", nullptr, par));
+        edit_pat_sx_ = make_edit("20", "editPatSx", "Direction 1 Spacing mm", par, 64);
+        auto* sx_kp = make_btn("123", "btnPatSxKeypad", "Spacing 1 Keypad", par);
+        connect(sx_kp, &QPushButton::clicked, this, [this]() { open_numpad(edit_pat_sx_); });
+        connect(edit_pat_sx_, &QLineEdit::textChanged, this, [this]() { refresh_feature_panel_preview(); });
+        s1_row->addWidget(edit_pat_sx_, 1); s1_row->addWidget(sx_kp);
+        l->addLayout(s1_row);
+
+        // Count 2 (- / edit / +)
+        auto* c2_row = new QHBoxLayout();
+        c2_row->setSpacing(4);
+        c2_row->addWidget(make_lbl("Count 2", nullptr, par));
+        auto* cy_m = make_btn("-", "btnPatCyMinus", "Decrease Count 2", par);
+        cy_m->setFixedSize(44, 44);
+        edit_pat_cy_ = make_edit("1", "editPatCy", "Direction 2 Count", par, 48);
+        auto* cy_p = make_btn("+", "btnPatCyPlus", "Increase Count 2", par);
+        cy_p->setFixedSize(44, 44);
+        connect(cy_m, &QPushButton::clicked, this, [this]() {
+            const int v = std::max(1, static_cast<int>(std::round(parse_number_expr(edit_pat_cy_->text()).value_or(1.0))) - 1);
+            edit_pat_cy_->setText(QString::number(v));
+            refresh_feature_panel_preview();
+        });
+        connect(cy_p, &QPushButton::clicked, this, [this]() {
+            const int v = std::min(20, static_cast<int>(std::round(parse_number_expr(edit_pat_cy_->text()).value_or(1.0))) + 1);
+            edit_pat_cy_->setText(QString::number(v));
+            refresh_feature_panel_preview();
+        });
+        connect(edit_pat_cy_, &QLineEdit::textChanged, this, [this]() { refresh_feature_panel_preview(); });
+        c2_row->addWidget(cy_m); c2_row->addWidget(edit_pat_cy_, 1); c2_row->addWidget(cy_p);
+        l->addLayout(c2_row);
+
+        // Spacing 2
+        auto* s2_row = new QHBoxLayout();
+        s2_row->setSpacing(4);
+        s2_row->addWidget(make_lbl("Spacing 2", nullptr, par));
+        edit_pat_sy_ = make_edit("20", "editPatSy", "Direction 2 Spacing mm", par, 64);
+        auto* sy_kp = make_btn("123", "btnPatSyKeypad", "Spacing 2 Keypad", par);
+        connect(sy_kp, &QPushButton::clicked, this, [this]() { open_numpad(edit_pat_sy_); });
+        connect(edit_pat_sy_, &QLineEdit::textChanged, this, [this]() { refresh_feature_panel_preview(); });
+        s2_row->addWidget(edit_pat_sy_, 1); s2_row->addWidget(sy_kp);
+        l->addLayout(s2_row);
+
+        lbl_pat_preview_ = make_lbl("Preview: ready", "lblPatPreview", par);
+        lbl_pat_preview_->setWordWrap(true);
+        l->addWidget(lbl_pat_preview_);
+
+        auto* act_row = new QHBoxLayout();
+        act_row->setSpacing(6);
+        auto* ok_b = make_btn("OK", "btnPatOk", "Apply Linear Pattern", par);
+        ok_b->setProperty("accent", true);
+        auto* can_b = make_btn("Cancel", "btnPatCancel", "Cancel Linear Pattern", par);
+        connect(ok_b, &QPushButton::clicked, this, [this]() {
+            if (panel_target_fids_.empty()) { show_error("Select at least one feature to pattern"); return; }
+            const tcad::FeatureNode spec = build_active_panel_spec();
+            if (spec.pattern_count * spec.pattern_count_y < 2) { show_error("Pattern needs at least 2 total copies"); return; }
+            const std::uint32_t efid = panel_edit_fid_;
+            close_feature_panels();
+            session_.apply_feature_spec(spec, efid);
+            sync_viewport_from_session(false);
+            schedule_autosave();
+        });
+        connect(can_b, &QPushButton::clicked, this, [this]() { close_feature_panels(); });
+        act_row->addWidget(ok_b, 1); act_row->addWidget(can_b, 1);
+        l->addLayout(act_row);
+    }
+
+    // --- B. Circular Pattern Panel ---
+    {
+        QVBoxLayout* l = nullptr;
+        circular_pattern_panel_ = make_scrollable_panel("circularPatternPanel", "Circular Pattern Panel", l);
+        QWidget* par = l->parentWidget();
+        lbl_circ_title_ = make_lbl("Circular Pattern", "lblCircTitle", par, true);
+        l->addWidget(lbl_circ_title_);
+        l->addWidget(make_lbl("Features (tap to toggle)", nullptr, par));
+        l->addWidget(make_chip_row(par, circ_feats_box_, circ_feats_layout_));
+
+        auto* ax_row = new QHBoxLayout();
+        ax_row->setSpacing(4);
+        btn_circ_pick_axis_ = make_btn("Pick Axis", "btnCircPickAxis", "Pick Round Face or Edge Axis", par);
+        btn_circ_axis_z_ = make_btn("Z", "btnCircAxisZ", "Z Axis", par);
+        btn_circ_axis_x_ = make_btn("X", "btnCircAxisX", "X Axis", par);
+        btn_circ_axis_y_ = make_btn("Y", "btnCircAxisY", "Y Axis", par);
+        btn_circ_axis_z_->setFixedSize(44, 44);
+        btn_circ_axis_x_->setFixedSize(44, 44);
+        btn_circ_axis_y_->setFixedSize(44, 44);
+        connect(btn_circ_pick_axis_, &QPushButton::clicked, this, [this]() {
+            pick_ref_mode_ = (pick_ref_mode_ == PickRefMode::CircularAxis) ? PickRefMode::None : PickRefMode::CircularAxis;
+            btn_circ_pick_axis_->setProperty("accent", pick_ref_mode_ == PickRefMode::CircularAxis);
+            apply_theme();
+            if (pick_ref_mode_ == PickRefMode::CircularAxis) show_toast("Tap a round face, circular edge, or straight edge");
+        });
+        auto set_base_ax = [this](const std::string& ax) {
+            pick_ref_mode_ = PickRefMode::None;
+            circ_axis_ref_.clear();
+            circ_base_axis_ = ax;
+            btn_circ_pick_axis_->setText("Pick Axis");
+            btn_circ_pick_axis_->setProperty("accent", false);
+            btn_circ_axis_z_->setProperty("accent", ax == "Z");
+            btn_circ_axis_x_->setProperty("accent", ax == "X");
+            btn_circ_axis_y_->setProperty("accent", ax == "Y");
+            apply_theme();
+            refresh_feature_panel_preview();
+        };
+        connect(btn_circ_axis_z_, &QPushButton::clicked, this, [set_base_ax]() { set_base_ax("Z"); });
+        connect(btn_circ_axis_x_, &QPushButton::clicked, this, [set_base_ax]() { set_base_ax("X"); });
+        connect(btn_circ_axis_y_, &QPushButton::clicked, this, [set_base_ax]() { set_base_ax("Y"); });
+        ax_row->addWidget(btn_circ_pick_axis_, 1);
+        ax_row->addWidget(btn_circ_axis_z_); ax_row->addWidget(btn_circ_axis_x_); ax_row->addWidget(btn_circ_axis_y_);
+        l->addLayout(ax_row);
+
+        auto* cnt_row = new QHBoxLayout();
+        cnt_row->setSpacing(4);
+        cnt_row->addWidget(make_lbl("Count", nullptr, par));
+        auto* cm = make_btn("-", "btnCircCntMinus", "Decrease Circular Count", par); cm->setFixedSize(44, 44);
+        edit_circ_count_ = make_edit("6", "editCircCount", "Circular Pattern Count", par, 48);
+        auto* cp = make_btn("+", "btnCircCntPlus", "Increase Circular Count", par); cp->setFixedSize(44, 44);
+        connect(cm, &QPushButton::clicked, this, [this]() {
+            const int v = std::max(2, static_cast<int>(std::round(parse_number_expr(edit_circ_count_->text()).value_or(6.0))) - 1);
+            edit_circ_count_->setText(QString::number(v));
+            refresh_feature_panel_preview();
+        });
+        connect(cp, &QPushButton::clicked, this, [this]() {
+            const int v = std::min(24, static_cast<int>(std::round(parse_number_expr(edit_circ_count_->text()).value_or(6.0))) + 1);
+            edit_circ_count_->setText(QString::number(v));
+            refresh_feature_panel_preview();
+        });
+        connect(edit_circ_count_, &QLineEdit::textChanged, this, [this]() { refresh_feature_panel_preview(); });
+        cnt_row->addWidget(cm); cnt_row->addWidget(edit_circ_count_, 1); cnt_row->addWidget(cp);
+        l->addLayout(cnt_row);
+
+        auto* ang_row = new QHBoxLayout();
+        ang_row->setSpacing(4);
+        ang_row->addWidget(make_lbl("Angle (deg)", nullptr, par));
+        edit_circ_angle_ = make_edit("360", "editCircAngle", "Circular Pattern Angle", par, 64);
+        auto* akp = make_btn("123", "btnCircAngleKeypad", "Angle Keypad", par);
+        connect(akp, &QPushButton::clicked, this, [this]() { open_numpad(edit_circ_angle_); });
+        connect(edit_circ_angle_, &QLineEdit::textChanged, this, [this]() { refresh_feature_panel_preview(); });
+        ang_row->addWidget(edit_circ_angle_, 1); ang_row->addWidget(akp);
+        l->addLayout(ang_row);
+
+        lbl_circ_preview_ = make_lbl("Preview: ready", "lblCircPreview", par);
+        lbl_circ_preview_->setWordWrap(true);
+        l->addWidget(lbl_circ_preview_);
+
+        auto* act_row = new QHBoxLayout();
+        act_row->setSpacing(6);
+        auto* ok_b = make_btn("OK", "btnCircOk", "Apply Circular Pattern", par); ok_b->setProperty("accent", true);
+        auto* can_b = make_btn("Cancel", "btnCircCancel", "Cancel Circular Pattern", par);
+        connect(ok_b, &QPushButton::clicked, this, [this]() {
+            if (panel_target_fids_.empty()) { show_error("Select at least one feature to pattern"); return; }
+            const tcad::FeatureNode spec = build_active_panel_spec();
+            if (spec.pattern_count < 2) { show_error("Circular pattern count must be at least 2"); return; }
+            const std::uint32_t efid = panel_edit_fid_;
+            close_feature_panels();
+            session_.apply_feature_spec(spec, efid);
+            sync_viewport_from_session(false);
+            schedule_autosave();
+        });
+        connect(can_b, &QPushButton::clicked, this, [this]() { close_feature_panels(); });
+        act_row->addWidget(ok_b, 1); act_row->addWidget(can_b, 1);
+        l->addLayout(act_row);
+    }
+
+    // --- C. Mirror Panel (Zero free text: T5!) ---
+    {
+        QVBoxLayout* l = nullptr;
+        mirror_panel_ = make_scrollable_panel("mirrorPanel", "Mirror Panel", l);
+        QWidget* par = l->parentWidget();
+        lbl_mir_title_ = make_lbl("Mirror", "lblMirTitle", par, true);
+        l->addWidget(lbl_mir_title_);
+
+        auto* mode_row = new QHBoxLayout();
+        mode_row->setSpacing(6);
+        btn_op_mirror_feat_ = make_btn("Feature", "btnOpMirrorFeat", "Mirror Feature", par);
+        btn_op_mirror_body_ = make_btn("Whole Body", "btnOpMirrorBody", "Mirror Whole Body", par);
+        connect(btn_op_mirror_feat_, &QPushButton::clicked, this, [this]() {
+            mirror_body_mode_ = false;
+            btn_op_mirror_feat_->setProperty("accent", true);
+            btn_op_mirror_body_->setProperty("accent", false);
+            apply_theme();
+            refresh_feature_panel_preview();
+        });
+        connect(btn_op_mirror_body_, &QPushButton::clicked, this, [this]() {
+            mirror_body_mode_ = true;
+            btn_op_mirror_feat_->setProperty("accent", false);
+            btn_op_mirror_body_->setProperty("accent", true);
+            apply_theme();
+            refresh_feature_panel_preview();
+        });
+        mode_row->addWidget(btn_op_mirror_feat_, 1); mode_row->addWidget(btn_op_mirror_body_, 1);
+        l->addLayout(mode_row);
+
+        l->addWidget(make_lbl("Features (tap to toggle)", nullptr, par));
+        l->addWidget(make_chip_row(par, mir_feats_box_, mir_feats_layout_));
+
+        l->addWidget(make_lbl("Mirror Plane", nullptr, par));
+        auto update_mir_btns = [this]() {
+            auto mark = [&](QPushButton* b, const std::string& m) {
+                if (b) b->setProperty("accent", mirror_plane_choice_ == m);
+            };
+            mark(btn_mir_mid_x_, "MidX"); mark(btn_mir_mid_y_, "MidY"); mark(btn_mir_mid_z_, "MidZ");
+            mark(btn_mir_yz_, "YZ"); mark(btn_mir_xz_, "XZ"); mark(btn_mir_xy_, "XY");
+            if (btn_mir_pick_plane_) {
+                btn_mir_pick_plane_->setProperty("accent", pick_ref_mode_ == PickRefMode::MirrorPlane ||
+                                                 mirror_plane_choice_ == "Face" || mirror_plane_choice_ == "DatumPlane");
+            }
+            apply_theme();
+            refresh_feature_panel_preview();
+        };
+        auto* p1 = new QHBoxLayout(); p1->setSpacing(4);
+        btn_mir_mid_x_ = make_btn("Mid X", "btnMirrorMidX", "Middle of Part in X", par);
+        btn_mir_mid_y_ = make_btn("Mid Y", "btnMirrorMidY", "Middle of Part in Y", par);
+        btn_mir_mid_z_ = make_btn("Mid Z", "btnMirrorMidZ", "Middle of Part in Z", par);
+        p1->addWidget(btn_mir_mid_x_, 1); p1->addWidget(btn_mir_mid_y_, 1); p1->addWidget(btn_mir_mid_z_, 1);
+        l->addLayout(p1);
+
+        auto* p2 = new QHBoxLayout(); p2->setSpacing(4);
+        btn_mir_yz_ = make_btn("YZ", "btnMirrorYZ", "YZ Base Plane", par);
+        btn_mir_xz_ = make_btn("XZ", "btnMirrorXZ", "XZ Base Plane", par);
+        btn_mir_xy_ = make_btn("XY", "btnMirrorXY", "XY Base Plane", par);
+        p2->addWidget(btn_mir_yz_, 1); p2->addWidget(btn_mir_xz_, 1); p2->addWidget(btn_mir_xy_, 1);
+        l->addLayout(p2);
+
+        btn_mir_pick_plane_ = make_btn("Pick Face / Plane", "btnMirrorPickPlane", "Pick Mirror Face or Datum Plane", par);
+        l->addWidget(btn_mir_pick_plane_);
+
+        auto bind_mp = [this, update_mir_btns](QPushButton* b, const std::string& mode) {
+            connect(b, &QPushButton::clicked, this, [this, mode, update_mir_btns]() {
+                pick_ref_mode_ = PickRefMode::None;
+                mirror_plane_choice_ = mode;
+                mirror_plane_ref_.clear();
+                btn_mir_pick_plane_->setText("Pick Face / Plane");
+                update_mir_btns();
+            });
+        };
+        bind_mp(btn_mir_mid_x_, "MidX"); bind_mp(btn_mir_mid_y_, "MidY"); bind_mp(btn_mir_mid_z_, "MidZ");
+        bind_mp(btn_mir_yz_, "YZ"); bind_mp(btn_mir_xz_, "XZ"); bind_mp(btn_mir_xy_, "XY");
+        connect(btn_mir_pick_plane_, &QPushButton::clicked, this, [this, update_mir_btns]() {
+            pick_ref_mode_ = (pick_ref_mode_ == PickRefMode::MirrorPlane) ? PickRefMode::None : PickRefMode::MirrorPlane;
+            update_mir_btns();
+            if (pick_ref_mode_ == PickRefMode::MirrorPlane) show_toast("Tap a planar face to mirror about");
+        });
+
+        lbl_mir_preview_ = make_lbl("Preview: ready", "lblMirPreview", par);
+        lbl_mir_preview_->setWordWrap(true);
+        l->addWidget(lbl_mir_preview_);
+
+        auto* act_row = new QHBoxLayout();
+        act_row->setSpacing(6);
+        auto* ok_b = make_btn("OK", "btnMirOk", "Apply Mirror", par); ok_b->setProperty("accent", true);
+        auto* can_b = make_btn("Cancel", "btnMirCancel", "Cancel Mirror", par);
+        connect(ok_b, &QPushButton::clicked, this, [this]() {
+            if (!mirror_body_mode_ && panel_target_fids_.empty()) { show_error("Select a feature to mirror"); return; }
+            if ((mirror_plane_choice_ == "Face" || mirror_plane_choice_ == "DatumPlane") && mirror_plane_ref_.empty()) {
+                show_error("Tap a planar face or choose a mirror plane first");
+                return;
+            }
+            const tcad::FeatureNode spec = build_active_panel_spec();
+            const std::uint32_t efid = panel_edit_fid_;
+            close_feature_panels();
+            session_.apply_feature_spec(spec, efid);
+            sync_viewport_from_session(false);
+            schedule_autosave();
+        });
+        connect(can_b, &QPushButton::clicked, this, [this]() { close_feature_panels(); });
+        act_row->addWidget(ok_b, 1); act_row->addWidget(can_b, 1);
+        l->addLayout(act_row);
+    }
+
+    // --- D. Revolve Panel (Boss / Cut + Axis Y / X / Pick Sketch Line + Angle) ---
+    {
+        QVBoxLayout* l = nullptr;
+        revolve_panel_ = make_scrollable_panel("revolvePanel", "Revolve Panel", l);
+        QWidget* par = l->parentWidget();
+        lbl_rev_title_ = make_lbl("Revolve", "lblRevTitle", par, true);
+        l->addWidget(lbl_rev_title_);
+
+        auto* op_row = new QHBoxLayout();
+        op_row->setSpacing(6);
+        btn_rev_boss_ = make_btn("Boss", "btnRevBoss", "Revolve Boss", par);
+        btn_rev_cut_ = make_btn("Cut", "btnRevCut", "Revolve Cut", par);
+        connect(btn_rev_boss_, &QPushButton::clicked, this, [this]() {
+            rev_cut_mode_ = false;
+            btn_rev_boss_->setProperty("accent", true);
+            btn_rev_cut_->setProperty("accent", false);
+            apply_theme();
+        });
+        connect(btn_rev_cut_, &QPushButton::clicked, this, [this]() {
+            if (session_.is_empty()) { show_error("Cannot revolve cut when there is no solid part"); return; }
+            rev_cut_mode_ = true;
+            btn_rev_boss_->setProperty("accent", false);
+            btn_rev_cut_->setProperty("accent", true);
+            apply_theme();
+        });
+        op_row->addWidget(btn_rev_boss_, 1); op_row->addWidget(btn_rev_cut_, 1);
+        l->addLayout(op_row);
+
+        auto* ax_row = new QHBoxLayout();
+        ax_row->setSpacing(4);
+        btn_rev_axis_y_ = make_btn("Y Axis", "btnRevAxisY", "Revolve About Y Axis", par);
+        btn_rev_axis_x_ = make_btn("X Axis", "btnRevAxisX", "Revolve About X Axis", par);
+        btn_rev_pick_line_ = make_btn("Sketch Line", "btnRevPickLine", "Pick Sketch Line as Revolve Axis", par);
+        auto mark_rev_ax = [this]() {
+            btn_rev_axis_y_->setProperty("accent", rev_axis_choice_ == "Y" && pick_ref_mode_ != PickRefMode::RevolveSketchLine);
+            btn_rev_axis_x_->setProperty("accent", rev_axis_choice_ == "X" && pick_ref_mode_ != PickRefMode::RevolveSketchLine);
+            btn_rev_pick_line_->setProperty("accent", pick_ref_mode_ == PickRefMode::RevolveSketchLine || rev_axis_choice_.rfind("Line:", 0) == 0);
+            apply_theme();
+        };
+        connect(btn_rev_axis_y_, &QPushButton::clicked, this, [this, mark_rev_ax]() {
+            pick_ref_mode_ = PickRefMode::None; rev_axis_choice_ = "Y"; mark_rev_ax();
+        });
+        connect(btn_rev_axis_x_, &QPushButton::clicked, this, [this, mark_rev_ax]() {
+            pick_ref_mode_ = PickRefMode::None; rev_axis_choice_ = "X"; mark_rev_ax();
+        });
+        connect(btn_rev_pick_line_, &QPushButton::clicked, this, [this, mark_rev_ax]() {
+            pick_ref_mode_ = (pick_ref_mode_ == PickRefMode::RevolveSketchLine) ? PickRefMode::None : PickRefMode::RevolveSketchLine;
+            if (pick_ref_mode_ == PickRefMode::RevolveSketchLine) {
+                viewport_->sketch_tool = SketchToolKind::Select;
+                show_toast("Tap any line in the sketch for the revolve axis");
+            }
+            mark_rev_ax();
+        });
+        ax_row->addWidget(btn_rev_axis_y_, 1); ax_row->addWidget(btn_rev_axis_x_, 1); ax_row->addWidget(btn_rev_pick_line_, 1);
+        l->addLayout(ax_row);
+
+        auto* ang_row = new QHBoxLayout();
+        ang_row->setSpacing(4);
+        ang_row->addWidget(make_lbl("Angle (deg)", nullptr, par));
+        edit_rev_angle_ = make_edit("360", "editRevAngle", "Revolve Angle Degrees", par, 64);
+        auto* rkp = make_btn("123", "btnRevAngleKeypad", "Revolve Angle Keypad", par);
+        connect(rkp, &QPushButton::clicked, this, [this]() { open_numpad(edit_rev_angle_); });
+        ang_row->addWidget(edit_rev_angle_, 1); ang_row->addWidget(rkp);
+        l->addLayout(ang_row);
+
+        auto* act_row = new QHBoxLayout();
+        act_row->setSpacing(6);
+        auto* ok_b = make_btn("OK", "btnRevOk", "Apply Revolve", par); ok_b->setProperty("accent", true);
+        auto* can_b = make_btn("Cancel", "btnRevCancel", "Cancel Revolve", par);
+        connect(ok_b, &QPushButton::clicked, this, [this]() {
+            const auto ang = parse_number_expr(edit_rev_angle_->text());
+            if (!ang || *ang <= 0.0 || *ang > 360.0) { show_error("Revolve angle must be between 1 and 360 degrees"); return; }
+            const std::uint32_t efid = panel_edit_fid_;
+            const tcad::FeatureNode spec = build_active_panel_spec();
+            close_feature_panels();
+            if (viewport_->sketch_mode) exit_sketch_mode();
+            clear_selection();
+            session_.apply_feature_spec(spec, efid);
+            sync_viewport_from_session(session_.doc().features.size() == 1);
+            schedule_autosave();
+        });
+        connect(can_b, &QPushButton::clicked, this, [this]() { close_feature_panels(); });
+        act_row->addWidget(ok_b, 1); act_row->addWidget(can_b, 1);
+        l->addLayout(act_row);
+    }
+}
+
+bool StudioWindow::any_feature_panel_visible() const {
+    return (linear_pattern_panel_ && linear_pattern_panel_->isVisible()) ||
+           (circular_pattern_panel_ && circular_pattern_panel_->isVisible()) ||
+           (mirror_panel_ && mirror_panel_->isVisible()) ||
+           (revolve_panel_ && revolve_panel_->isVisible());
+}
+
+void StudioWindow::close_feature_panels() {
+    pick_ref_mode_ = PickRefMode::None;
+    panel_edit_fid_ = 0;
+    toast_timer_.stop();
+    if (lbl_toast_) lbl_toast_->setVisible(false);
+    if (linear_pattern_panel_) linear_pattern_panel_->setVisible(false);
+    if (circular_pattern_panel_) circular_pattern_panel_->setVisible(false);
+    if (mirror_panel_) mirror_panel_->setVisible(false);
+    if (revolve_panel_) revolve_panel_->setVisible(false);
+    viewport_->pattern_previews.clear();
+    close_numpad();
+    if (viewport_->overlay()) viewport_->overlay()->update();
+    update_hud_layout();
+}
+
+void StudioWindow::rebuild_target_feature_chips(QWidget* container, QLayout* layout, const char* prefix) {
+    if (!container || !layout) return;
+    while (auto* item = layout->takeAt(0)) {
+        if (auto* w = item->widget()) { w->hide(); w->setParent(nullptr); w->deleteLater(); }
+        delete item;
+    }
+    for (const auto& f : session_.doc().features) {
+        if (f.suppressed) continue;
+        if (f.id == panel_edit_fid_) continue;
+        if (f.type == tcad::FeatureType::DatumPlane ||
+            f.type == tcad::FeatureType::LinearPattern ||
+            f.type == tcad::FeatureType::CircularPattern ||
+            f.type == tcad::FeatureType::Mirror) continue;
+        const std::uint32_t fid = f.id;
+        const bool sel = std::find(panel_target_fids_.begin(), panel_target_fids_.end(), fid) != panel_target_fids_.end();
+        const std::string oname = std::string(prefix) + std::to_string(fid);
+        auto* chip = make_btn(QString("#%1").arg(fid), oname.c_str(),
+                              QString("Toggle Feature #%1 %2").arg(fid).arg(QString::fromStdString(f.name)), container);
+        chip->setProperty("accent", sel);
+        connect(chip, &QPushButton::clicked, this, [this, fid, container, layout, prefix]() {
+            auto it = std::find(panel_target_fids_.begin(), panel_target_fids_.end(), fid);
+            if (it != panel_target_fids_.end()) {
+                if (panel_target_fids_.size() > 1) panel_target_fids_.erase(it);
+            } else {
+                panel_target_fids_.push_back(fid);
+            }
+            rebuild_target_feature_chips(container, layout, prefix);
+            refresh_feature_panel_preview();
+        });
+        layout->addWidget(chip);
+    }
+    apply_theme();
+}
+
+void StudioWindow::open_linear_pattern_panel(std::uint32_t edit_fid) {
+    cancel_op();
+    close_popovers();
+    close_feature_panels();
+    if (session_.is_empty()) { show_error("Create a feature before adding a linear pattern"); return; }
+
+    panel_edit_fid_ = edit_fid;
+    panel_target_fids_.clear();
+    pat_dir1_ref_.clear();
+    pat_dir2_ref_.clear();
+    pat_flip_x_ = false;
+    pat_flip_y_ = false;
+    pat_default_u_ = {1.0, 0.0, 0.0};
+    pat_default_v_ = {0.0, 1.0, 0.0};
+
+    if (edit_fid != 0) {
+        if (const auto* fn = session_.doc().find_feature(edit_fid)) {
+            lbl_pat_title_->setText("Edit Linear Pattern");
+            panel_target_fids_ = fn->pattern_target_ids;
+            if (panel_target_fids_.empty() && fn->pattern_target_id != 0) panel_target_fids_.push_back(fn->pattern_target_id);
+            pat_dir1_ref_ = fn->pattern_dir_ref;
+            pat_dir2_ref_ = fn->pattern_dir2_ref;
+            pat_flip_x_ = fn->pattern_flip_x;
+            pat_flip_y_ = fn->pattern_flip_y;
+            pat_default_u_ = fn->pattern_axis;
+            pat_default_v_ = fn->pattern_axis_y;
+            edit_pat_cx_->setText(QString::number(fn->pattern_count));
+            edit_pat_cy_->setText(QString::number(fn->pattern_count_y));
+            edit_pat_sx_->setText(QString::number(fn->pattern_spacing_mm, 'g', 6));
+            edit_pat_sy_->setText(QString::number(fn->pattern_spacing_y_mm, 'g', 6));
+        }
+    } else {
+        lbl_pat_title_->setText("Linear Pattern");
+        // Take over currently selected face's owning feature or tree selection!
+        std::uint32_t init_fid = 0;
+#ifdef TCAD_HAS_OCCT
+        if (!selected_refs_.empty()) {
+            const std::uint32_t rfid = session_.occt().feature_id_for_ref(selected_refs_[0]);
+            if (rfid != 0 && session_.doc().find_feature(rfid)) init_fid = rfid;
+        }
+#endif
+        if (init_fid == 0) init_fid = default_pattern_target_id();
+        if (init_fid != 0) panel_target_fids_.push_back(init_fid);
+#ifdef TCAD_HAS_OCCT
+        if (!panel_target_fids_.empty()) {
+            if (auto axes = session_.occt().feature_host_axes(panel_target_fids_[0])) {
+                pat_default_u_ = axes->first;
+                pat_default_v_ = axes->second;
+            }
+        }
+#endif
+        edit_pat_cx_->setText("2");
+        edit_pat_cy_->setText("1");
+        edit_pat_sx_->setText("20");
+        edit_pat_sy_->setText("20");
+    }
+    btn_pat_pick_dir1_->setText(pat_dir1_ref_.empty() ? "Pick Edge" : "Edge Picked");
+    btn_pat_pick_dir1_->setProperty("accent", false);
+    btn_pat_flip_dir1_->setProperty("accent", pat_flip_x_);
+    rebuild_target_feature_chips(pat_feats_box_, pat_feats_layout_, "btnPatFeat_");
+    linear_pattern_panel_->setVisible(true);
+    apply_theme();
+    refresh_feature_panel_preview();
+    update_hud_layout();
+}
+
+void StudioWindow::open_circular_pattern_panel(std::uint32_t edit_fid) {
+    cancel_op();
+    close_popovers();
+    close_feature_panels();
+    if (session_.is_empty()) { show_error("Create a feature before adding a circular pattern"); return; }
+
+    panel_edit_fid_ = edit_fid;
+    panel_target_fids_.clear();
+    circ_axis_ref_.clear();
+    circ_base_axis_ = "Z";
+    circ_flip_axis_ = false;
+
+    if (edit_fid != 0) {
+        if (const auto* fn = session_.doc().find_feature(edit_fid)) {
+            lbl_circ_title_->setText("Edit Circular Pattern");
+            panel_target_fids_ = fn->pattern_target_ids;
+            if (panel_target_fids_.empty() && fn->pattern_target_id != 0) panel_target_fids_.push_back(fn->pattern_target_id);
+            circ_axis_ref_ = fn->pattern_axis_ref;
+            circ_flip_axis_ = fn->pattern_axis_flip;
+            if (std::fabs(fn->pattern_axis.x) > 0.9) circ_base_axis_ = "X";
+            else if (std::fabs(fn->pattern_axis.y) > 0.9) circ_base_axis_ = "Y";
+            else circ_base_axis_ = "Z";
+            edit_circ_count_->setText(QString::number(fn->pattern_count));
+            edit_circ_angle_->setText(QString::number(fn->revolve_angle_deg, 'g', 6));
+        }
+    } else {
+        lbl_circ_title_->setText("Circular Pattern");
+        std::uint32_t init_fid = default_pattern_target_id();
+        if (init_fid != 0) panel_target_fids_.push_back(init_fid);
+        edit_circ_count_->setText("6");
+        edit_circ_angle_->setText("360");
+    }
+    btn_circ_pick_axis_->setText(circ_axis_ref_.empty() ? "Pick Axis" : "Axis Picked");
+    btn_circ_pick_axis_->setProperty("accent", !circ_axis_ref_.empty());
+    btn_circ_axis_z_->setProperty("accent", circ_axis_ref_.empty() && circ_base_axis_ == "Z");
+    btn_circ_axis_x_->setProperty("accent", circ_axis_ref_.empty() && circ_base_axis_ == "X");
+    btn_circ_axis_y_->setProperty("accent", circ_axis_ref_.empty() && circ_base_axis_ == "Y");
+    rebuild_target_feature_chips(circ_feats_box_, circ_feats_layout_, "btnCircFeat_");
+    circular_pattern_panel_->setVisible(true);
+    apply_theme();
+    refresh_feature_panel_preview();
+    update_hud_layout();
+}
+
+void StudioWindow::open_mirror_panel(std::uint32_t edit_fid) {
+    cancel_op();
+    close_popovers();
+    close_feature_panels();
+    if (session_.is_empty()) { show_error("Create a solid before mirroring"); return; }
+
+    panel_edit_fid_ = edit_fid;
+    panel_target_fids_.clear();
+    mirror_body_mode_ = false;
+    mirror_plane_choice_ = "MidX";
+    mirror_plane_ref_.clear();
+
+    if (edit_fid != 0) {
+        if (const auto* fn = session_.doc().find_feature(edit_fid)) {
+            lbl_mir_title_->setText("Edit Mirror");
+            panel_target_fids_ = fn->pattern_target_ids;
+            if (panel_target_fids_.empty() && fn->pattern_target_id != 0) panel_target_fids_.push_back(fn->pattern_target_id);
+            mirror_body_mode_ = fn->mirror_body;
+            mirror_plane_choice_ = fn->mirror_plane_mode.empty() ? "MidX" : fn->mirror_plane_mode;
+            if (!fn->target_refs.empty()) mirror_plane_ref_ = fn->target_refs[0];
+        }
+    } else {
+        lbl_mir_title_->setText("Mirror");
+        std::uint32_t init_fid = default_pattern_target_id();
+        if (init_fid != 0) panel_target_fids_.push_back(init_fid);
+        // Take over a selected planar face as the mirror plane if one is already selected!
+#ifdef TCAD_HAS_OCCT
+        if (selected_refs_.size() == 1) {
+            if (auto f = session_.occt().face_by_ref(selected_refs_[0]); f && f->is_planar) {
+                mirror_plane_choice_ = "Face";
+                mirror_plane_ref_ = selected_refs_[0];
+            }
+        }
+#endif
+    }
+    btn_op_mirror_feat_->setProperty("accent", !mirror_body_mode_);
+    btn_op_mirror_body_->setProperty("accent", mirror_body_mode_);
+    btn_mir_mid_x_->setProperty("accent", mirror_plane_choice_ == "MidX");
+    btn_mir_mid_y_->setProperty("accent", mirror_plane_choice_ == "MidY");
+    btn_mir_mid_z_->setProperty("accent", mirror_plane_choice_ == "MidZ");
+    btn_mir_yz_->setProperty("accent", mirror_plane_choice_ == "YZ");
+    btn_mir_xz_->setProperty("accent", mirror_plane_choice_ == "XZ");
+    btn_mir_xy_->setProperty("accent", mirror_plane_choice_ == "XY");
+    btn_mir_pick_plane_->setText(mirror_plane_ref_.empty() ? "Pick Face / Plane" : "Face Picked");
+    btn_mir_pick_plane_->setProperty("accent", !mirror_plane_ref_.empty());
+    rebuild_target_feature_chips(mir_feats_box_, mir_feats_layout_, "btnMirFeat_");
+    mirror_panel_->setVisible(true);
+    apply_theme();
+    refresh_feature_panel_preview();
+    update_hud_layout();
+}
+
+void StudioWindow::open_revolve_panel(std::uint32_t edit_fid) {
+    cancel_op();
+    close_popovers();
+    close_feature_panels();
+    panel_edit_fid_ = edit_fid;
+    rev_cut_mode_ = false;
+    rev_axis_choice_ = "Y";
+    if (edit_fid != 0) {
+        if (const auto* fn = session_.doc().find_feature(edit_fid)) {
+            lbl_rev_title_->setText("Edit Revolve");
+            rev_cut_mode_ = (fn->extrude_op == "Cut");
+            rev_axis_choice_ = fn->revolve_axis.empty() ? "Y" : fn->revolve_axis;
+            edit_rev_angle_->setText(QString::number(fn->revolve_angle_deg, 'g', 6));
+        }
+    } else {
+        lbl_rev_title_->setText("Revolve");
+        for (const auto& e : active_sketch_.entities) {
+            if (e.construction && e.kind == "Line") { rev_axis_choice_ = "Line:" + std::to_string(e.id); break; }
+        }
+        edit_rev_angle_->setText("360");
+    }
+    btn_rev_boss_->setProperty("accent", !rev_cut_mode_);
+    btn_rev_cut_->setProperty("accent", rev_cut_mode_);
+    btn_rev_cut_->setEnabled(!session_.is_empty() || edit_fid != 0);
+    btn_rev_axis_y_->setProperty("accent", rev_axis_choice_ == "Y");
+    btn_rev_axis_x_->setProperty("accent", rev_axis_choice_ == "X");
+    btn_rev_pick_line_->setProperty("accent", rev_axis_choice_.rfind("Line:", 0) == 0);
+    revolve_panel_->setVisible(true);
+    apply_theme();
+    update_hud_layout();
+}
+
+tcad::FeatureNode StudioWindow::build_active_panel_spec() const {
+    tcad::FeatureNode fn;
+    if (linear_pattern_panel_ && linear_pattern_panel_->isVisible()) {
+        fn.type = tcad::FeatureType::LinearPattern;
+        const auto cx = static_cast<std::uint32_t>(std::max(1.0, std::round(parse_number_expr(edit_pat_cx_->text()).value_or(2.0))));
+        const auto cy = static_cast<std::uint32_t>(std::max(1.0, std::round(parse_number_expr(edit_pat_cy_->text()).value_or(1.0))));
+        const double sx = parse_number_expr(edit_pat_sx_->text()).value_or(20.0);
+        const double sy = parse_number_expr(edit_pat_sy_->text()).value_or(20.0);
+        fn.name = "Linear Pattern " + std::to_string(cx) + "x" + std::to_string(cy);
+        fn.pattern_target_ids = panel_target_fids_;
+        fn.pattern_target_id = panel_target_fids_.empty() ? 0 : panel_target_fids_[0];
+        fn.pattern_count = cx;
+        fn.pattern_count_y = cy;
+        fn.pattern_spacing_mm = sx;
+        fn.pattern_spacing_y_mm = sy;
+        fn.pattern_axis = pat_default_u_;
+        fn.pattern_axis_y = pat_default_v_;
+        fn.pattern_dir_ref = pat_dir1_ref_;
+        fn.pattern_dir2_ref = pat_dir2_ref_;
+        fn.pattern_flip_x = pat_flip_x_;
+        fn.pattern_flip_y = pat_flip_y_;
+    } else if (circular_pattern_panel_ && circular_pattern_panel_->isVisible()) {
+        fn.type = tcad::FeatureType::CircularPattern;
+        const auto cnt = static_cast<std::uint32_t>(std::max(2.0, std::round(parse_number_expr(edit_circ_count_->text()).value_or(6.0))));
+        const double ang = std::clamp(parse_number_expr(edit_circ_angle_->text()).value_or(360.0), 1.0, 360.0);
+        fn.name = "Circular Pattern " + std::to_string(cnt) + "x";
+        fn.pattern_target_ids = panel_target_fids_;
+        fn.pattern_target_id = panel_target_fids_.empty() ? 0 : panel_target_fids_[0];
+        fn.pattern_count = cnt;
+        fn.revolve_angle_deg = ang;
+        fn.pattern_axis_ref = circ_axis_ref_;
+        fn.pattern_axis_flip = circ_flip_axis_;
+        fn.pattern_axis = (circ_base_axis_ == "X") ? tcad::Vec3{1, 0, 0} : ((circ_base_axis_ == "Y") ? tcad::Vec3{0, 1, 0} : tcad::Vec3{0, 0, 1});
+#ifdef TCAD_HAS_OCCT
+        const auto& oc = session_.outcome();
+        if (oc.has_shape) {
+            fn.pattern_origin = {0.5 * (oc.bbox_min[0] + oc.bbox_max[0]),
+                                 0.5 * (oc.bbox_min[1] + oc.bbox_max[1]),
+                                 0.5 * (oc.bbox_min[2] + oc.bbox_max[2])};
+        }
+#endif
+    } else if (mirror_panel_ && mirror_panel_->isVisible()) {
+        fn.type = tcad::FeatureType::Mirror;
+        fn.name = mirror_body_mode_ ? "Mirror Body" : "Mirror Feature";
+        fn.mirror_body = mirror_body_mode_;
+        fn.pattern_target_ids = panel_target_fids_;
+        fn.pattern_target_id = panel_target_fids_.empty() ? 0 : panel_target_fids_[0];
+        fn.mirror_plane_mode = mirror_plane_choice_;
+        if (!mirror_plane_ref_.empty()) fn.target_refs = {mirror_plane_ref_};
+    } else if (revolve_panel_ && revolve_panel_->isVisible()) {
+        fn.type = tcad::FeatureType::SketchRevolve;
+        fn.name = rev_cut_mode_ ? "Revolve Cut" : "Revolve";
+        fn.extrude_op = rev_cut_mode_ ? "Cut" : "Boss";
+        fn.revolve_axis = rev_axis_choice_;
+        fn.revolve_angle_deg = std::clamp(parse_number_expr(edit_rev_angle_->text()).value_or(360.0), 1.0, 360.0);
+        if (panel_edit_fid_ == 0) {
+            fn.has_sketch = true;
+            fn.sketch = active_sketch_;
+        }
+    }
+    return fn;
+}
+
+void StudioWindow::refresh_feature_panel_preview() {
+    viewport_->pattern_previews.clear();
+#ifdef TCAD_HAS_OCCT
+    if ((linear_pattern_panel_ && linear_pattern_panel_->isVisible()) ||
+        (circular_pattern_panel_ && circular_pattern_panel_->isVisible()) ||
+        (mirror_panel_ && mirror_panel_->isVisible())) {
+        const tcad::FeatureNode spec = build_active_panel_spec();
+        viewport_->pattern_previews = session_.occt().preview_pattern_or_mirror(spec);
+        int hits = 0, misses = 0;
+        for (const auto& c : viewport_->pattern_previews) {
+            if (c.hits_part) ++hits; else ++misses;
+        }
+        const QString msg = (viewport_->pattern_previews.empty())
+            ? "Preview: no copies"
+            : ((misses == 0)
+                ? QString("Preview: %1 %2 hit part").arg(hits).arg(hits == 1 ? "copy" : "copies")
+                : QString("Preview: %1 hit, %2 miss (shown in red)").arg(hits).arg(misses));
+        const QString style = (misses > 0) ? "color: #dc2626; font-weight: 700;" : "color: #0c7a6b; font-weight: 700;";
+        if (linear_pattern_panel_->isVisible() && lbl_pat_preview_) { lbl_pat_preview_->setText(msg); lbl_pat_preview_->setStyleSheet(style); }
+        if (circular_pattern_panel_->isVisible() && lbl_circ_preview_) { lbl_circ_preview_->setText(msg); lbl_circ_preview_->setStyleSheet(style); }
+        if (mirror_panel_->isVisible() && lbl_mir_preview_) { lbl_mir_preview_->setText(msg); lbl_mir_preview_->setStyleSheet(style); }
+    }
+#endif
+    if (viewport_->overlay()) viewport_->overlay()->update();
 }
 
 void StudioWindow::apply_theme() {
@@ -1185,6 +1952,16 @@ void StudioWindow::apply_theme() {
             background: %1; border: 1px solid %3; border-radius: 14px;
         }
         QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }
+        QScrollBar:vertical {
+            background: transparent; width: 6px; margin: 4px 1px 4px 1px; border: none;
+        }
+        QScrollBar::handle:vertical {
+            background: %3; min-height: 28px; border-radius: 3px;
+        }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+            background: transparent; height: 0px; border: none;
+        }
         #errorFrame {
             background: #b91c1c; border: 1px solid #fecaca; border-radius: 14px;
         }
@@ -1333,6 +2110,105 @@ void StudioWindow::handle_viewport_pick(std::uint32_t pick_id, QPointF, bool shi
     const std::string ref = session_.occt().ref_for_pick_id(pick_id);
     if (ref.empty()) return;
 
+    // Part B touch reference picking for Linear Pattern, Circular Pattern, Mirror!
+    if (pick_ref_mode_ == PickRefMode::LinearDir1 || pick_ref_mode_ == PickRefMode::LinearDir2) {
+        auto edge = session_.occt().edge_by_ref(ref);
+        if (!edge || !edge->is_linear) {
+            show_error("Tap a straight edge for pattern direction");
+            return;
+        }
+        if (pick_ref_mode_ == PickRefMode::LinearDir1) {
+            pat_dir1_ref_ = ref;
+            // Smart default orientation: point inward toward part center from the target feature, while Flip reverses anytime!
+            pat_flip_x_ = false;
+            const auto& oc = session_.outcome();
+            tcad::Vec3 ed{edge->p1[0] - edge->p0[0], edge->p1[1] - edge->p0[1], edge->p1[2] - edge->p0[2]};
+            if (ed.len() > 1e-6 && oc.has_shape) {
+                ed = ed.norm();
+                const auto pre0 = session_.occt().preview_pattern_or_mirror(build_active_panel_spec());
+                int h0 = 0; for (const auto& c : pre0) if (c.hits_part) ++h0;
+                pat_flip_x_ = true;
+                const auto pre1 = session_.occt().preview_pattern_or_mirror(build_active_panel_spec());
+                int h1 = 0; for (const auto& c : pre1) if (c.hits_part) ++h1;
+                if (h0 >= h1) pat_flip_x_ = false;
+            }
+            btn_pat_pick_dir1_->setText("Edge Picked");
+            btn_pat_pick_dir1_->setProperty("accent", false);
+            btn_pat_flip_dir1_->setProperty("accent", pat_flip_x_);
+        } else {
+            pat_dir2_ref_ = ref;
+        }
+        pick_ref_mode_ = PickRefMode::None;
+        toast_timer_.stop();
+        if (lbl_toast_) lbl_toast_->setVisible(false);
+        apply_theme();
+        refresh_feature_panel_preview();
+        return;
+    }
+    if (pick_ref_mode_ == PickRefMode::CircularAxis) {
+        auto f = session_.occt().face_by_ref(ref);
+        auto e = session_.occt().edge_by_ref(ref);
+        const bool ok_ax = (f && f->is_cylindrical) || (e && (e->is_circular || e->is_linear));
+        if (!ok_ax) {
+            show_error("Tap a cylindrical face, circular edge, or straight edge for the axis");
+            return;
+        }
+        circ_axis_ref_ = ref;
+        pick_ref_mode_ = PickRefMode::None;
+        toast_timer_.stop();
+        if (lbl_toast_) lbl_toast_->setVisible(false);
+        btn_circ_pick_axis_->setText("Axis Picked");
+        btn_circ_pick_axis_->setProperty("accent", true);
+        btn_circ_axis_z_->setProperty("accent", false);
+        btn_circ_axis_x_->setProperty("accent", false);
+        btn_circ_axis_y_->setProperty("accent", false);
+        apply_theme();
+        refresh_feature_panel_preview();
+        return;
+    }
+    if (pick_ref_mode_ == PickRefMode::MirrorPlane) {
+        auto f = session_.occt().face_by_ref(ref);
+        if (!f || !f->is_planar) {
+            show_error("Tap a planar face for the mirror plane");
+            return;
+        }
+        mirror_plane_choice_ = "Face";
+        mirror_plane_ref_ = ref;
+        pick_ref_mode_ = PickRefMode::None;
+        toast_timer_.stop();
+        if (lbl_toast_) lbl_toast_->setVisible(false);
+        btn_mir_pick_plane_->setText("Face Picked");
+        btn_mir_mid_x_->setProperty("accent", false);
+        btn_mir_mid_y_->setProperty("accent", false);
+        btn_mir_mid_z_->setProperty("accent", false);
+        btn_mir_yz_->setProperty("accent", false);
+        btn_mir_xz_->setProperty("accent", false);
+        btn_mir_xy_->setProperty("accent", false);
+        btn_mir_pick_plane_->setProperty("accent", true);
+        apply_theme();
+        refresh_feature_panel_preview();
+        return;
+    }
+    // Tapping a face on the part while a Pattern/Mirror panel is open toggles its owning feature!
+    if ((linear_pattern_panel_ && linear_pattern_panel_->isVisible()) ||
+        (circular_pattern_panel_ && circular_pattern_panel_->isVisible()) ||
+        (mirror_panel_ && mirror_panel_->isVisible() && !mirror_body_mode_)) {
+        const std::uint32_t rfid = session_.occt().feature_id_for_ref(ref);
+        if (rfid != 0 && rfid != panel_edit_fid_) {
+            auto it = std::find(panel_target_fids_.begin(), panel_target_fids_.end(), rfid);
+            if (it != panel_target_fids_.end()) {
+                if (panel_target_fids_.size() > 1) panel_target_fids_.erase(it);
+            } else {
+                panel_target_fids_.push_back(rfid);
+            }
+            if (linear_pattern_panel_->isVisible()) rebuild_target_feature_chips(pat_feats_box_, pat_feats_layout_, "btnPatFeat_");
+            else if (circular_pattern_panel_->isVisible()) rebuild_target_feature_chips(circ_feats_box_, circ_feats_layout_, "btnCircFeat_");
+            else if (mirror_panel_->isVisible()) rebuild_target_feature_chips(mir_feats_box_, mir_feats_layout_, "btnMirFeat_");
+            refresh_feature_panel_preview();
+            return;
+        }
+    }
+
     if (measure_mode_) {
         if (selected_refs_.size() >= 2) selected_refs_.clear();
         if (std::find(selected_refs_.begin(), selected_refs_.end(), ref) == selected_refs_.end()) {
@@ -1455,6 +2331,19 @@ void StudioWindow::rebuild_context_bar(bool force) {
         add_btn("Shell", "icon_shell_128.png", "btnCtxShell", nullptr, true, "Shell part opening selected face", [this]() {
             start_op(OpMode::Shell, "Shell Wall Thickness (mm)", 2.5);
         });
+#ifdef TCAD_HAS_OCCT
+        if (!selected_refs_.empty() && session_.occt().feature_id_for_ref(selected_refs_[0]) > 0) {
+            add_btn("Linear", "icon_pattern_linear.svg", "btnCtxLinear", nullptr, true, "Linear pattern selected feature", [this]() {
+                open_linear_pattern_panel(0);
+            });
+            add_btn("Circular", "icon_pattern_circular.svg", "btnCtxCircular", nullptr, true, "Circular pattern selected feature", [this]() {
+                open_circular_pattern_panel(0);
+            });
+            add_btn("Mirror", "icon_mirror.svg", "btnCtxMirror", nullptr, true, "Mirror selected feature", [this]() {
+                open_mirror_panel(0);
+            });
+        }
+#endif
         add_btn(multi_lbl, "icon_multi.svg", "btnCtxMultiSelect", multi_prop, true, "Toggle touch multi-select", [this]() {
             multi_select_mode_ = !multi_select_mode_;
             rebuild_context_bar(true);
@@ -1580,6 +2469,7 @@ void StudioWindow::rebuild_feature_tree() {
                                     f.type == tcad::FeatureType::FacePocket ||
                                     f.type == tcad::FeatureType::LinearPattern ||
                                     f.type == tcad::FeatureType::CircularPattern ||
+                                    f.type == tcad::FeatureType::Mirror ||
                                     f.type == tcad::FeatureType::DatumPlane);
         if (has_num_param) {
             const std::string en = "btnFeatEdit_" + std::to_string(fid);
@@ -1588,25 +2478,20 @@ void StudioWindow::rebuild_feature_tree() {
                 selected_tree_feature_id_ = fid;
                 const auto* fn = session_.doc().find_feature(fid);
                 if (!fn) return;
+                if (fn->type == tcad::FeatureType::LinearPattern) { open_linear_pattern_panel(fid); return; }
+                if (fn->type == tcad::FeatureType::CircularPattern) { open_circular_pattern_panel(fid); return; }
+                if (fn->type == tcad::FeatureType::Mirror) { open_mirror_panel(fid); return; }
+                if (fn->type == tcad::FeatureType::SketchRevolve) { open_revolve_panel(fid); return; }
                 double cur = fn->height_or_depth;
                 QString title = "Edit Depth (mm)";
                 if (fn->type == tcad::FeatureType::CornerFillet) { cur = fn->radius; title = fn->as_chamfer ? "Edit Chamfer (mm)" : "Edit Fillet Radius (mm)"; }
                 else if (fn->type == tcad::FeatureType::Shell) { cur = fn->wall_thickness; title = "Edit Wall Thickness (mm)"; }
                 else if (fn->type == tcad::FeatureType::FaceOffset) { cur = fn->offset_mm; title = "Edit Push/Pull Offset (mm)"; }
                 else if (fn->type == tcad::FeatureType::ThroughHole) { cur = fn->radius * 2.0; title = "Edit Hole Diameter (mm)"; }
-                else if (fn->type == tcad::FeatureType::BaseRevolve || fn->type == tcad::FeatureType::SketchRevolve) { cur = fn->revolve_angle_deg; title = "Edit Revolve Angle (deg)"; }
-                else if (fn->type == tcad::FeatureType::CircularPattern) { cur = static_cast<double>(fn->pattern_count); title = "Edit Circular Pattern Count"; }
+                else if (fn->type == tcad::FeatureType::BaseRevolve) { cur = fn->revolve_angle_deg; title = "Edit Revolve Angle (deg)"; }
                 else if (fn->type == tcad::FeatureType::DatumPlane) { cur = fn->offset_mm; title = "Edit Plane Offset (mm)"; }
                 edit_feature_id_ = fid;
-                if (fn->type == tcad::FeatureType::LinearPattern) {
-                    start_op(OpMode::EditLinearPattern, "Edit Linear Pattern (cx,cy,sx,sy)", 0.0);
-                    edit_op_value_->setText(QString("%1,%2,%3,%4")
-                        .arg(fn->pattern_count).arg(fn->pattern_count_y)
-                        .arg(fn->pattern_spacing_mm, 0, 'g', 6).arg(fn->pattern_spacing_y_mm, 0, 'g', 6));
-                    edit_op_value_->selectAll();
-                } else {
-                    start_op(OpMode::EditFeatureValue, title, cur);
-                }
+                start_op(OpMode::EditFeatureValue, title, cur);
             });
             row->addWidget(be, 1);
         }
@@ -2031,6 +2916,20 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
         }
 
         selected_sketch_pt_id_ = best_pt;
+        if (pick_ref_mode_ == PickRefMode::RevolveSketchLine && best_ent != 0) {
+            for (const auto& en : active_sketch_.entities) {
+                if (en.id == best_ent && en.kind == "Line") {
+                    rev_axis_choice_ = "Line:" + std::to_string(best_ent);
+                    pick_ref_mode_ = PickRefMode::None;
+                    if (btn_rev_axis_y_) btn_rev_axis_y_->setProperty("accent", false);
+                    if (btn_rev_axis_x_) btn_rev_axis_x_->setProperty("accent", false);
+                    if (btn_rev_pick_line_) { btn_rev_pick_line_->setText("Line Picked"); btn_rev_pick_line_->setProperty("accent", true); }
+                    apply_theme();
+                    show_toast("Revolve axis set to selected sketch line");
+                    break;
+                }
+            }
+        }
         if (best_ent != 0) {
             active_sketch_ent_id_ = best_ent;
             if (std::find(selected_sketch_ent_ids_.begin(), selected_sketch_ent_ids_.end(), best_ent) == selected_sketch_ent_ids_.end()) {
@@ -2593,8 +3492,13 @@ void StudioWindow::on_numpad_key(const QString& key) {
                 numpad_target_->setText(QString::number(*v, 'g', 6));
             }
         }
+        const bool in_feat_panel = any_feature_panel_visible();
         close_numpad();
-        if (op_mode_ != OpMode::None) commit_op();
+        if (in_feat_panel) {
+            refresh_feature_panel_preview();
+        } else if (op_mode_ != OpMode::None) {
+            commit_op();
+        }
         return;
     }
     if (!numpad_target_) return;
@@ -2945,7 +3849,8 @@ void StudioWindow::update_hud_layout() {
     int free_bottom = h - m - 52 - 6;
 
     // 2. Bottom primary bar: either sketchBar OR contextBar (never both at once!)
-    const bool hide_bottom_bar = (op_mode_ != OpMode::None) || numpad_open_ || measure_mode_;
+    const bool feat_panel_open = any_feature_panel_visible();
+    const bool hide_bottom_bar = (op_mode_ != OpMode::None) || numpad_open_ || measure_mode_ || feat_panel_open;
 
     if (in_sketch && !hide_bottom_bar) {
         context_bar_->setVisible(false);
@@ -3033,21 +3938,31 @@ void StudioWindow::update_hud_layout() {
         if (constraint_bar_) constraint_bar_->setVisible(false);
 
         if (!hide_bottom_bar && !session_.is_empty()) {
-            const int nbtn = static_cast<int>(ctx_buttons_.size());
             const bool dock_tree = tree_open_ && (w >= 760);
             const int drawer_w = dock_tree ? std::clamp(static_cast<int>(w * 0.34), 290, 340) : 0;
             const int avail_l = dock_tree ? (m + drawer_w + 8) : m;
             const int avail_w = std::max(160, (w - m) - avail_l);
 
-            // First try whole-word labels; if total width exceeds avail_w, switch icon buttons to icon-only (R6 & R9)
-            int full_sum = 12 + std::max(0, nbtn - 1) * 4;
+            // Show feature pattern/mirror shortcuts on contextBar when there is room (tablet/desktop >= 680px)
+            int vis_nbtn = 0;
             for (auto& cb : ctx_buttons_) {
+                const QString on = cb.btn->objectName();
+                const bool extra_feat_btn = (on == "btnCtxLinear" || on == "btnCtxCircular" || on == "btnCtxMirror");
+                const bool show_btn = !extra_feat_btn || (avail_w >= 680);
+                cb.btn->setVisible(show_btn);
+                if (show_btn) ++vis_nbtn;
+            }
+            // First try whole-word labels; if total width exceeds avail_w, switch icon buttons to icon-only (R6 & R9)
+            int full_sum = 12 + std::max(0, vis_nbtn - 1) * 4;
+            for (auto& cb : ctx_buttons_) {
+                if (cb.btn->isHidden()) continue;
                 apply_btn_mode(cb.btn, cb.full_label, false);
                 full_sum += std::max(cb.btn->minimumWidth(), cb.btn->sizeHint().width());
             }
             const bool ctx_icon_only = (full_sum > avail_w);
-            int cur_sum = 12 + std::max(0, nbtn - 1) * 4;
+            int cur_sum = 12 + std::max(0, vis_nbtn - 1) * 4;
             for (auto& cb : ctx_buttons_) {
+                if (cb.btn->isHidden()) continue;
                 apply_btn_mode(cb.btn, cb.full_label, ctx_icon_only);
                 cur_sum += std::max(cb.btn->minimumWidth(), cb.btn->sizeHint().width());
             }
@@ -3072,9 +3987,52 @@ void StudioWindow::update_hud_layout() {
         measure_panel_->setVisible(false);
     }
 
-    // 4. Operation Panel + Touch Numpad (zero overlap even at 844x390 and 360x640!)
-    const bool op_has_extra_row = cut_mode_row_->isVisible() || (mirror_mode_row_ && mirror_mode_row_->isVisible());
-    if (numpad_open_) {
+    // 4. Operation Panel / Part B Feature Panels + Touch Numpad (zero overlap across all 11 sizes!)
+    QFrame* active_fp = nullptr;
+    if (linear_pattern_panel_ && linear_pattern_panel_->isVisible()) active_fp = linear_pattern_panel_;
+    else if (circular_pattern_panel_ && circular_pattern_panel_->isVisible()) active_fp = circular_pattern_panel_;
+    else if (mirror_panel_ && mirror_panel_->isVisible()) active_fp = mirror_panel_;
+    else if (revolve_panel_ && revolve_panel_->isVisible()) active_fp = revolve_panel_;
+
+    const bool op_has_extra_row = cut_mode_row_->isVisible();
+    if (active_fp) {
+        const int ideal_h = (active_fp == linear_pattern_panel_) ? 470 : ((active_fp == mirror_panel_) ? 420 : ((active_fp == circular_pattern_panel_) ? 370 : 280));
+        if (w >= 760) {
+            const int pw = std::clamp(static_cast<int>(w * 0.34), 320, 380);
+            const int ph = std::min(ideal_h, std::max(180, h - free_top - m));
+            active_fp->setGeometry(m, free_top, pw, ph);
+            active_fp->raise();
+            free_left = m + pw + 8;
+            if (numpad_open_) {
+                const int np_w = 276, np_h = 204;
+                numpad_panel_->setGeometry(w - m - np_w, h - m - np_h, np_w, np_h);
+                numpad_panel_->raise();
+            }
+        } else if (numpad_open_) {
+            const int np_w = 276, np_h = 204;
+            if (short_h) {
+                const int pw = std::max(180, w - 2 * m - np_w - 8);
+                const int ph = std::max(140, h - free_top - m);
+                active_fp->setGeometry(m, free_top, pw, ph);
+                numpad_panel_->setGeometry(w - m - np_w, h - m - np_h, np_w, np_h);
+            } else {
+                numpad_panel_->setGeometry((w - np_w) / 2, h - m - np_h, np_w, np_h);
+                const int avail_h = std::max(140, numpad_panel_->y() - free_top - 8);
+                const int ph = std::min(ideal_h, avail_h);
+                active_fp->setGeometry(m, numpad_panel_->y() - 8 - ph, w - 2 * m, ph);
+            }
+            active_fp->raise();
+            numpad_panel_->raise();
+            free_bottom = std::min(free_bottom, active_fp->y() - 8);
+        } else {
+            const int pw = w - 2 * m;
+            const int max_ph = std::max(140, h - free_top - m - (short_h ? 24 : 120));
+            const int ph = std::min(ideal_h, max_ph);
+            active_fp->setGeometry(m, h - m - ph, pw, ph);
+            active_fp->raise();
+            free_bottom = std::min(free_bottom, active_fp->y() - 8);
+        }
+    } else if (numpad_open_) {
         const int np_w = 276, np_h = 204;
         if (short_h && op_panel_->isVisible()) {
             const int op_w = std::min(380, w - 2 * m - np_w - 10);
@@ -3101,7 +4059,29 @@ void StudioWindow::update_hud_layout() {
     }
 
     // 5. Feature Tree Drawer (Side drawer on >=760px, bottom sheet on <760px so 600x960 never covers toolbars: R8!)
-    if (tree_open_ && !in_sketch && !numpad_open_ && op_mode_ == OpMode::None) {
+    if (feat_tools_grid_ && btn_linear_pattern_ && btn_circular_pattern_ && btn_mirror_feature_ && btn_datum_plane_) {
+        const bool compact_tree_tools = (h < 500);
+        feat_tools_grid_->removeWidget(btn_linear_pattern_);
+        feat_tools_grid_->removeWidget(btn_circular_pattern_);
+        feat_tools_grid_->removeWidget(btn_mirror_feature_);
+        feat_tools_grid_->removeWidget(btn_datum_plane_);
+        apply_btn_mode(btn_linear_pattern_, "Linear", compact_tree_tools);
+        apply_btn_mode(btn_circular_pattern_, "Circular", compact_tree_tools);
+        apply_btn_mode(btn_mirror_feature_, "Mirror", compact_tree_tools);
+        apply_btn_mode(btn_datum_plane_, "Plane", compact_tree_tools);
+        if (compact_tree_tools) {
+            feat_tools_grid_->addWidget(btn_linear_pattern_, 0, 0);
+            feat_tools_grid_->addWidget(btn_circular_pattern_, 0, 1);
+            feat_tools_grid_->addWidget(btn_mirror_feature_, 0, 2);
+            feat_tools_grid_->addWidget(btn_datum_plane_, 0, 3);
+        } else {
+            feat_tools_grid_->addWidget(btn_linear_pattern_, 0, 0);
+            feat_tools_grid_->addWidget(btn_circular_pattern_, 0, 1);
+            feat_tools_grid_->addWidget(btn_mirror_feature_, 1, 0);
+            feat_tools_grid_->addWidget(btn_datum_plane_, 1, 1);
+        }
+    }
+    if (tree_open_ && !in_sketch && !numpad_open_ && !feat_panel_open && op_mode_ == OpMode::None) {
         if (w < 760) {
             const int dw = w - 2 * m;
             const int max_dh = std::max(140, (context_bar_->isVisible() ? context_bar_->y() : (h - m)) - free_top - 16);
@@ -3127,6 +4107,7 @@ void StudioWindow::update_hud_layout() {
     bool vc_ok = !short_h && !in_sketch && !numpad_open_ && !(narrow && tree_open_);
     if (vc_ok && inspector_drawer_->isVisible() && vc_rect.intersects(inspector_drawer_->geometry())) vc_ok = false;
     if (vc_ok && op_panel_->isVisible() && vc_rect.intersects(op_panel_->geometry())) vc_ok = false;
+    if (vc_ok && active_fp && vc_rect.intersects(active_fp->geometry())) vc_ok = false;
     viewcube_wrap_->setGeometry(vc_rect);
     viewcube_wrap_->setVisible(vc_ok);
 
@@ -3226,6 +4207,7 @@ void StudioWindow::keyPressEvent(QKeyEvent* e) {
 
     if (k == Qt::Key_Escape) {
         if (numpad_open_) { close_numpad(); return; }
+        if (any_feature_panel_visible()) { close_feature_panels(); return; }
         if (op_mode_ != OpMode::None) { cancel_op(); return; }
         if (file_menu_->isVisible() || studio_menu_->isVisible() || examples_menu_->isVisible() || sketch_more_menu_->isVisible()) {
             file_menu_->setVisible(false);

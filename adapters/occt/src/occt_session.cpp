@@ -438,12 +438,12 @@ struct WireLoopSpec {
 };
 
 // Extract closed loops from SketchData; returns false with plain-language reason if open or empty.
-bool extract_sketch_loops(const SketchData& sk, std::vector<WireLoopSpec>& out_loops, std::string& err) {
+bool extract_sketch_loops(const SketchData& sk, std::vector<WireLoopSpec>& out_loops, std::string& err, uint32_t revolve_axis_line_id = 0) {
     out_loops.clear();
     std::unordered_map<uint32_t, Vec2> pts;
     for (const auto& p : sk.points) pts[p.id] = {p.x, p.y};
 
-    struct Seg { uint32_t a, b; bool is_arc{false}; Vec2 mid{0.0, 0.0}; bool used{false}; };
+    struct Seg { uint32_t a, b; bool is_arc{false}; Vec2 mid{0.0, 0.0}; bool used{false}; uint32_t entity_id{0}; };
     std::vector<Seg> line_segs;
 
     for (const auto& e : sk.entities) {
@@ -509,14 +509,14 @@ bool extract_sketch_loops(const SketchData& sk, std::vector<WireLoopSpec>& out_l
         } else if (e.kind == "Line") {
             if (pts.count(e.p0) && pts.count(e.p1) && e.p0 != e.p1) {
                 if (pts[e.p0].dist(pts[e.p1]) > 1e-5) {
-                    line_segs.push_back({e.p0, e.p1, false, {}, false});
+                    line_segs.push_back({e.p0, e.p1, false, {}, false, e.id});
                 }
             }
         } else if (e.kind == "Arc") {
             if (pts.count(e.p0) && pts.count(e.p1) && e.p0 != e.p1) {
                 const Vec2 mid = pts.count(e.p3) ? pts[e.p3] : (pts[e.p0] + pts[e.p1]) * 0.5;
                 if (pts[e.p0].dist(pts[e.p1]) > 1e-5) {
-                    line_segs.push_back({e.p0, e.p1, true, mid, false});
+                    line_segs.push_back({e.p0, e.p1, true, mid, false, e.id});
                 }
             }
         }
@@ -542,6 +542,25 @@ bool extract_sketch_loops(const SketchData& sk, std::vector<WireLoopSpec>& out_l
             line_segs[i].b = canon[line_segs[i].b];
             adj[line_segs[i].a].push_back(i);
             adj[line_segs[i].b].push_back(i);
+        }
+        // If a standalone regular line was picked as a Revolve axis (degree 1 at both ends), exclude it from profile loops
+        if (revolve_axis_line_id != 0) {
+            bool removed = false;
+            for (auto it = line_segs.begin(); it != line_segs.end(); ++it) {
+                if (it->entity_id == revolve_axis_line_id &&
+                    adj[it->a].size() == 1 && adj[it->b].size() == 1) {
+                    line_segs.erase(it);
+                    removed = true;
+                    break;
+                }
+            }
+            if (removed) {
+                adj.clear();
+                for (size_t i = 0; i < line_segs.size(); ++i) {
+                    adj[line_segs[i].a].push_back(i);
+                    adj[line_segs[i].b].push_back(i);
+                }
+            }
         }
 
         std::vector<uint32_t> open_verts;
@@ -1984,17 +2003,23 @@ OcctBuildOutcome OcctModelSession::evaluate(const ProjectDocument& doc, double d
                         }
                     }
                     if (plane_ok) {
+                        uint32_t axis_line_id = 0;
+                        if (fn.revolve_axis.rfind("Line:", 0) == 0) {
+                            char* endp = nullptr;
+                            const unsigned long v = std::strtoul(fn.revolve_axis.c_str() + 5, &endp, 10);
+                            if (endp != fn.revolve_axis.c_str() + 5) axis_line_id = static_cast<uint32_t>(v);
+                        }
                         std::vector<WireLoopSpec> loops;
                         std::string lerr;
-                        if (!extract_sketch_loops(fn.sketch, loops, lerr)) {
+                        if (!extract_sketch_loops(fn.sketch, loops, lerr, axis_line_id)) {
                             fail_feature(lerr);
                         } else {
                             gp_Pnt ax_origin = frame.origin;
                             gp_Dir ax_dir = frame.v;
                             if (fn.revolve_axis == "X") ax_dir = frame.u;
                             else if (fn.revolve_axis == "Z") ax_dir = gp_Dir(0, 0, 1);
-                            else if (fn.revolve_axis.rfind("Line:", 0) == 0) {
-                                const uint32_t lid = static_cast<uint32_t>(std::stoul(fn.revolve_axis.substr(5)));
+                            else if (axis_line_id != 0) {
+                                const uint32_t lid = axis_line_id;
                                 std::unordered_map<uint32_t, Vec2> pmap;
                                 for (const auto& pt : fn.sketch.points) pmap[pt.id] = {pt.x, pt.y};
                                 bool found_line = false;
