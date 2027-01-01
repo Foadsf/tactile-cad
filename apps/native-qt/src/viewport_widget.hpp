@@ -160,6 +160,9 @@ public:
     // 3D Datum Planes (Part B)
     std::vector<RenderDatumPlane> datum_planes;
 
+    // Live 3D Pattern / Mirror preview copies (Part B: teal = hits part, red = misses part)
+    std::vector<tcad::OcctPreviewCopy> pattern_previews;
+
     // Tappable 2D Sketch Dimension Pills (populated during overlay paint)
     std::vector<SketchDimPill> sketch_dim_pills;
 
@@ -193,6 +196,7 @@ public:
     std::function<void(bool)> on_double_tap;                   // hit_part
     std::function<void()> on_camera_changed;
     std::function<void()> on_outside_tap;
+    std::function<void()> on_resized;
 
     explicit CadViewportWidget(QWidget* parent = nullptr);
     ~CadViewportWidget() override;

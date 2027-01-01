@@ -38,6 +38,7 @@ public:
     void load_example_part(int idx);
 
 protected:
+    void showEvent(QShowEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void closeEvent(QCloseEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
@@ -182,6 +183,8 @@ private:
     QPushButton* btn_more_menu_{nullptr};
 
     QFrame* file_menu_{nullptr};
+    QGridLayout* file_menu_grid_{nullptr};
+    std::vector<QPushButton*> file_menu_btns_;
     QVBoxLayout* recent_files_layout_{nullptr};
     QFrame* examples_menu_{nullptr};
     QFrame* studio_menu_{nullptr};
@@ -228,6 +231,8 @@ private:
     QWidget* slot_param_group_{nullptr};
     QLineEdit* edit_slot_len_{nullptr};
     QLineEdit* edit_slot_rad_{nullptr};
+    QWidget* arc_param_group_{nullptr};
+    QLineEdit* edit_arc_rad_{nullptr};
     QPushButton* btn_sketch_param_apply_{nullptr};
 
     QFrame* sketch_bar_{nullptr};
@@ -240,6 +245,9 @@ private:
     QPushButton* btn_sketch_cut_{nullptr};
     QFrame* sketch_more_menu_{nullptr};
     QFrame* constraint_bar_{nullptr};
+    QGridLayout* constraint_grid_{nullptr};
+    std::vector<QPushButton*> constraint_btns_;
+    int last_constraint_cols_{0};
 
     QFrame* op_panel_{nullptr};
     QLabel* lbl_op_title_{nullptr};

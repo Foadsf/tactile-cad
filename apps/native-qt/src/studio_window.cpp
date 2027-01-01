@@ -253,6 +253,9 @@ StudioWindow::StudioWindow(bool start_empty) {
     viewport_->on_outside_tap = [this]() {
         close_popovers();
     };
+    viewport_->on_resized = [this]() {
+        update_hud_layout();
+    };
     viewport_->on_multi_finger_tap = [this](int fingers) {
         if (fingers == 2 && session_.undo()) { sync_viewport_from_session(false); show_toast("Undo"); }
         else if (fingers == 3 && session_.redo()) { sync_viewport_from_session(false); show_toast("Redo"); }
@@ -372,23 +375,38 @@ void StudioWindow::build_ui() {
     ubl->addWidget(btn_measure_mode_);
     ubl->addWidget(btn_more_menu_);
 
-    // 3. File Menu Popover (Opaque: R8)
+    // 3. File Menu Popover (Opaque, scrollable, 2-col on short landscape so buttons NEVER stack: R8 & T9)
     file_menu_ = new QFrame(viewport_);
     file_menu_->setObjectName("fileMenu");
     file_menu_->setAccessibleName("File Menu");
     file_menu_->setAutoFillBackground(true);
-    auto* fml = new QVBoxLayout(file_menu_);
-    fml->setContentsMargins(8, 8, 8, 8);
+    auto* fm_outer = new QVBoxLayout(file_menu_);
+    fm_outer->setContentsMargins(6, 6, 6, 6);
+    fm_outer->setSpacing(0);
+    auto* fm_scroll = new QScrollArea(file_menu_);
+    fm_scroll->setWidgetResizable(true);
+    fm_scroll->setFrameShape(QFrame::NoFrame);
+    fm_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* fm_inner = new QWidget(fm_scroll);
+    fm_inner->setObjectName("fileMenuContent");
+    auto* fml = new QVBoxLayout(fm_inner);
+    fml->setContentsMargins(2, 2, 2, 2);
     fml->setSpacing(4);
+    file_menu_grid_ = new QGridLayout();
+    file_menu_grid_->setContentsMargins(0, 0, 0, 0);
+    file_menu_grid_->setSpacing(4);
+    fml->addLayout(file_menu_grid_);
 
     auto add_fm = [&](const QString& label, const char* oname, auto fn) {
-        auto* b = make_btn(label, oname, label, file_menu_);
-        b->setMinimumWidth(180);
+        auto* b = make_btn(label, oname, label, fm_inner);
+        b->setMinimumWidth(160);
         connect(b, &QPushButton::clicked, this, [this, fn]() {
             file_menu_->setVisible(false);
             fn();
         });
-        fml->addWidget(b);
+        const int idx = static_cast<int>(file_menu_btns_.size());
+        file_menu_grid_->addWidget(b, idx, 0);
+        file_menu_btns_.push_back(b);
         return b;
     };
     add_fm("New Part", "btnNewPart", [this]() { action_new_part(); });
@@ -404,28 +422,37 @@ void StudioWindow::build_ui() {
         update_hud_layout();
     });
 
-    auto* rec_lbl = make_lbl("Recent Files", "lblRecentHeader", file_menu_, true);
+    auto* rec_lbl = make_lbl("Recent Files", "lblRecentHeader", fm_inner, true);
     fml->addWidget(rec_lbl);
-    auto* rec_box = new QWidget(file_menu_);
+    auto* rec_box = new QWidget(fm_inner);
     rec_box->setObjectName("recentFilesBox");
     recent_files_layout_ = new QVBoxLayout(rec_box);
     recent_files_layout_->setContentsMargins(0, 0, 0, 0);
     recent_files_layout_->setSpacing(4);
     fml->addWidget(rec_box);
+    fm_scroll->setWidget(fm_inner);
+    fm_outer->addWidget(fm_scroll);
     file_menu_->setVisible(false);
 
-    // 4. Examples Picker Popover (Opaque: R8)
+    // 4. Examples Picker Popover (Opaque & scrollable: R8 & T10)
     examples_menu_ = new QFrame(viewport_);
     examples_menu_->setObjectName("examplesMenu");
     examples_menu_->setAccessibleName("Examples Menu");
     examples_menu_->setAutoFillBackground(true);
-    auto* eml = new QVBoxLayout(examples_menu_);
-    eml->setContentsMargins(10, 10, 10, 10);
+    auto* em_outer = new QVBoxLayout(examples_menu_);
+    em_outer->setContentsMargins(6, 6, 6, 6);
+    auto* em_scroll = new QScrollArea(examples_menu_);
+    em_scroll->setWidgetResizable(true);
+    em_scroll->setFrameShape(QFrame::NoFrame);
+    em_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* em_inner = new QWidget(em_scroll);
+    auto* eml = new QVBoxLayout(em_inner);
+    eml->setContentsMargins(4, 4, 4, 4);
     eml->setSpacing(6);
-    eml->addWidget(make_lbl("Example Parts", "lblExamplesHeader", examples_menu_, true));
+    eml->addWidget(make_lbl("Example Parts", "lblExamplesHeader", em_inner, true));
     auto add_ex = [&](const QString& label, const char* oname, int idx) {
-        auto* b = make_btn(label, oname, label, examples_menu_);
-        b->setMinimumWidth(200);
+        auto* b = make_btn(label, oname, label, em_inner);
+        b->setMinimumWidth(190);
         connect(b, &QPushButton::clicked, this, [this, idx]() {
             examples_menu_->setVisible(false);
             action_load_example(idx);
@@ -435,20 +462,29 @@ void StudioWindow::build_ui() {
     add_ex("Sensor Housing", "btnExampleSensorHousing", 0);
     add_ex("Turned Flange", "btnExampleTurnedFlange", 1);
     add_ex("Shelled Enclosure", "btnExampleShelledEnclosure", 2);
-    auto* btn_ex_close = make_btn("Cancel", "btnExamplesCancel", "Cancel", examples_menu_);
+    auto* btn_ex_close = make_btn("Cancel", "btnExamplesCancel", "Cancel", em_inner);
     connect(btn_ex_close, &QPushButton::clicked, this, [this]() { examples_menu_->setVisible(false); });
     eml->addWidget(btn_ex_close);
+    em_scroll->setWidget(em_inner);
+    em_outer->addWidget(em_scroll);
     examples_menu_->setVisible(false);
 
-    // 5. Settings Popover (Opaque, plain language; diagnostics hidden by default)
+    // 5. Settings Popover (Opaque & scrollable: R8 & T10)
     studio_menu_ = new QFrame(viewport_);
     studio_menu_->setObjectName("studioMenu");
     studio_menu_->setAccessibleName("Settings Menu");
     studio_menu_->setAutoFillBackground(true);
-    auto* sml = new QVBoxLayout(studio_menu_);
-    sml->setContentsMargins(10, 10, 10, 10);
+    auto* sm_outer = new QVBoxLayout(studio_menu_);
+    sm_outer->setContentsMargins(6, 6, 6, 6);
+    auto* sm_scroll = new QScrollArea(studio_menu_);
+    sm_scroll->setWidgetResizable(true);
+    sm_scroll->setFrameShape(QFrame::NoFrame);
+    sm_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* sm_inner = new QWidget(sm_scroll);
+    auto* sml = new QVBoxLayout(sm_inner);
+    sml->setContentsMargins(4, 4, 4, 4);
     sml->setSpacing(6);
-    btn_theme_ = make_btn("Theme: Light", "btnTheme", "Toggle Theme", studio_menu_);
+    btn_theme_ = make_btn("Theme: Light", "btnTheme", "Toggle Theme", sm_inner);
     connect(btn_theme_, &QPushButton::clicked, this, [this]() {
         dark_theme_ = !dark_theme_;
         viewport_->dark_theme = dark_theme_;
@@ -458,20 +494,20 @@ void StudioWindow::build_ui() {
         viewport_->update();
         viewcube_->update();
     });
-    btn_units_ = make_btn("Units: mm", "btnUnits", "Toggle Units", studio_menu_);
+    btn_units_ = make_btn("Units: mm", "btnUnits", "Toggle Units", sm_inner);
     connect(btn_units_, &QPushButton::clicked, this, [this]() {
         unit_inches_ = !unit_inches_;
         btn_units_->setText(unit_inches_ ? "Units: in" : "Units: mm");
         rebuild_feature_tree();
     });
-    btn_section_ = make_btn("Section Cut: Off", "btnSectionCut", "Toggle Section Cut", studio_menu_);
+    btn_section_ = make_btn("Section Cut: Off", "btnSectionCut", "Toggle Section Cut", sm_inner);
     connect(btn_section_, &QPushButton::clicked, this, [this]() {
         viewport_->section_enabled = !viewport_->section_enabled;
         viewport_->section_z = 0.5 * (viewport_->mesh().bbox_min.z + viewport_->mesh().bbox_max.z);
         btn_section_->setText(viewport_->section_enabled ? "Section Cut: On" : "Section Cut: Off");
         viewport_->update();
     });
-    btn_diag_ = make_btn("Diagnostics: Off", "btnDiagnostics", "Toggle Diagnostics", studio_menu_);
+    btn_diag_ = make_btn("Diagnostics: Off", "btnDiagnostics", "Toggle Diagnostics", sm_inner);
     connect(btn_diag_, &QPushButton::clicked, this, [this]() {
         show_diagnostics_ = !show_diagnostics_;
         btn_diag_->setText(show_diagnostics_ ? "Diagnostics: On" : "Diagnostics: Off");
@@ -481,6 +517,8 @@ void StudioWindow::build_ui() {
     sml->addWidget(btn_units_);
     sml->addWidget(btn_section_);
     sml->addWidget(btn_diag_);
+    sm_scroll->setWidget(sm_inner);
+    sm_outer->addWidget(sm_scroll);
     studio_menu_->setVisible(false);
 
     // 6. Empty Part First-Run Overlay (3 clear choices: New Sketch, Open, Examples)
@@ -702,6 +740,15 @@ void StudioWindow::build_ui() {
     edit_slot_rad_ = make_edit("6", "editSlotRad", "Slot Radius", slot_param_group_, 48);
     slpl->addWidget(edit_slot_rad_, 1);
 
+    // Arc params (T12: useful arc radius field instead of empty box!)
+    arc_param_group_ = new QWidget(sketch_param_bar_);
+    auto* apl = new QHBoxLayout(arc_param_group_);
+    apl->setContentsMargins(0, 0, 0, 0);
+    apl->setSpacing(4);
+    apl->addWidget(make_lbl("Arc Radius", nullptr, arc_param_group_));
+    edit_arc_rad_ = make_edit("20", "editArcRad", "Arc Radius", arc_param_group_, 60);
+    apl->addWidget(edit_arc_rad_, 1);
+
     btn_sketch_param_apply_ = make_btn("Apply", "btnSketchParamApply", "Apply Sketch Dimension", sketch_param_bar_);
     btn_sketch_param_apply_->setProperty("accent", true);
     btn_sketch_param_apply_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -711,6 +758,7 @@ void StudioWindow::build_ui() {
     sketch_param_layout_->addWidget(circle_param_group_, 1);
     sketch_param_layout_->addWidget(line_param_group_, 1);
     sketch_param_layout_->addWidget(slot_param_group_, 1);
+    sketch_param_layout_->addWidget(arc_param_group_, 1);
     sketch_param_layout_->addWidget(btn_sketch_param_apply_, 0);
     sketch_param_bar_->setVisible(false);
 
@@ -785,16 +833,23 @@ void StudioWindow::build_ui() {
     sbl->addWidget(btn_sketch_cut_, 1);
     sketch_bar_->setVisible(false);
 
-    // 14b. "More" Sketch Tools Popover (Arc, Slot, Trim, Construction, Select, Revolve, Planes)
+    // 14b. "More" Sketch Tools Popover (Opaque & scrollable so 360px height never stacks: R8 & T10)
     sketch_more_menu_ = new QFrame(viewport_);
     sketch_more_menu_->setObjectName("sketchMoreMenu");
     sketch_more_menu_->setAccessibleName("More Sketch Tools");
     sketch_more_menu_->setAutoFillBackground(true);
-    auto* smm = new QGridLayout(sketch_more_menu_);
-    smm->setContentsMargins(8, 8, 8, 8);
+    auto* smm_outer = new QVBoxLayout(sketch_more_menu_);
+    smm_outer->setContentsMargins(6, 6, 6, 6);
+    auto* smm_scroll = new QScrollArea(sketch_more_menu_);
+    smm_scroll->setWidgetResizable(true);
+    smm_scroll->setFrameShape(QFrame::NoFrame);
+    smm_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* smm_inner = new QWidget(smm_scroll);
+    auto* smm = new QGridLayout(smm_inner);
+    smm->setContentsMargins(2, 2, 2, 2);
     smm->setSpacing(6);
     auto add_sm_tool = [&](const QString& lbl, const char* oname, const QString& icon, int r, int c, auto fn) {
-        auto* b = make_btn(lbl, oname, lbl, sketch_more_menu_, icon);
+        auto* b = make_btn(lbl, oname, lbl, smm_inner, icon);
         connect(b, &QPushButton::clicked, this, [this, fn]() {
             sketch_more_menu_->setVisible(false);
             fn();
@@ -849,36 +904,52 @@ void StudioWindow::build_ui() {
         sketch_arc_stage_ = 0;
         refresh_sketch_ui();
     });
+    smm_scroll->setWidget(smm_inner);
+    smm_outer->addWidget(smm_scroll);
     sketch_more_menu_->setVisible(false);
 
-    // 14c. Sketch Constraint Palette (Opaque toggleable bar: K7 & Part B)
+    // 14c. Sketch Constraint Palette (Opaque, responsive columns + scrollable so 360x640/390x844 NEVER overlap/clip: T8!)
     constraint_bar_ = new QFrame(viewport_);
     constraint_bar_->setObjectName("constraintBar");
     constraint_bar_->setAccessibleName("Sketch Constraints Bar");
     constraint_bar_->setAutoFillBackground(true);
-    auto* cbl = new QGridLayout(constraint_bar_);
-    cbl->setContentsMargins(6, 6, 6, 6);
-    cbl->setSpacing(4);
-    auto add_con_btn = [&](const QString& lbl, const char* oname, const char* kind, int r, int c) {
-        auto* b = make_btn(lbl, oname, lbl + " Constraint", constraint_bar_);
+    auto* cb_outer = new QVBoxLayout(constraint_bar_);
+    cb_outer->setContentsMargins(6, 6, 6, 6);
+    auto* cb_scroll = new QScrollArea(constraint_bar_);
+    cb_scroll->setWidgetResizable(true);
+    cb_scroll->setFrameShape(QFrame::NoFrame);
+    cb_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* cb_inner = new QWidget(cb_scroll);
+    cb_inner->setObjectName("constraintBarContent");
+    constraint_grid_ = new QGridLayout(cb_inner);
+    constraint_grid_->setContentsMargins(2, 2, 2, 2);
+    constraint_grid_->setSpacing(4);
+    auto add_con_btn = [&](const QString& lbl, const char* oname, const char* kind) {
+        auto* b = make_btn(lbl, oname, lbl + " Constraint", cb_inner);
         connect(b, &QPushButton::clicked, this, [this, k = std::string(kind)]() {
             apply_sketch_constraint(k);
         });
-        cbl->addWidget(b, r, c);
+        constraint_btns_.push_back(b);
     };
-    add_con_btn("Horizontal", "btnConHorizontal", "Horizontal", 0, 0);
-    add_con_btn("Vertical", "btnConVertical", "Vertical", 0, 1);
-    add_con_btn("Parallel", "btnConParallel", "Parallel", 0, 2);
-    add_con_btn("Perpendicular", "btnConPerpendicular", "Perpendicular", 0, 3);
-    add_con_btn("Tangent", "btnConTangent", "Tangent", 0, 4);
-    add_con_btn("Equal", "btnConEqual", "Equal", 0, 5);
-    add_con_btn("Concentric", "btnConConcentric", "Concentric", 1, 0);
-    add_con_btn("Midpoint", "btnConMidpoint", "Midpoint", 1, 1);
-    add_con_btn("Symmetric", "btnConSymmetric", "Symmetric", 1, 2);
-    add_con_btn("Fix", "btnConFix", "Fixed", 1, 3);
-    add_con_btn("Distance", "btnConDistance", "Distance", 1, 4);
-    add_con_btn("Radius", "btnConRadius", "Radius", 1, 5);
-    add_con_btn("Angle", "btnConAngle", "Angle", 1, 6);
+    add_con_btn("Horizontal", "btnConHorizontal", "Horizontal");
+    add_con_btn("Vertical", "btnConVertical", "Vertical");
+    add_con_btn("Parallel", "btnConParallel", "Parallel");
+    add_con_btn("Perpendicular", "btnConPerpendicular", "Perpendicular");
+    add_con_btn("Tangent", "btnConTangent", "Tangent");
+    add_con_btn("Equal", "btnConEqual", "Equal");
+    add_con_btn("Concentric", "btnConConcentric", "Concentric");
+    add_con_btn("Midpoint", "btnConMidpoint", "Midpoint");
+    add_con_btn("Symmetric", "btnConSymmetric", "Symmetric");
+    add_con_btn("Fix", "btnConFix", "Fixed");
+    add_con_btn("Distance", "btnConDistance", "Distance");
+    add_con_btn("Radius", "btnConRadius", "Radius");
+    add_con_btn("Angle", "btnConAngle", "Angle");
+    for (int i = 0; i < static_cast<int>(constraint_btns_.size()); ++i) {
+        constraint_grid_->addWidget(constraint_btns_[i], i / 7, i % 7);
+    }
+    last_constraint_cols_ = 7;
+    cb_scroll->setWidget(cb_inner);
+    cb_outer->addWidget(cb_scroll);
     constraint_bar_->setVisible(false);
 
     // 15. Operation Parameter Panel (Extrude / Cut / Fillet / Chamfer / Push-Pull / Shell / Edit)
@@ -1110,9 +1181,10 @@ void StudioWindow::apply_theme() {
         #topBar, #utilBar, #contextBar, #sketchBar, #sketchParamBar, #statusPill,
         #opPanel, #numpadPanel, #measurePanel, #inspectorDrawer, #fileMenu,
         #examplesMenu, #studioMenu, #sketchMoreMenu, #emptyPartOverlay, #recoveryBanner,
-        #constraintBar {
+        #constraintBar, #linearPatternPanel, #circularPatternPanel, #mirrorPanel, #revolvePanel {
             background: %1; border: 1px solid %3; border-radius: 14px;
         }
+        QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }
         #errorFrame {
             background: #b91c1c; border: 1px solid #fecaca; border-radius: 14px;
         }
@@ -1454,11 +1526,13 @@ void StudioWindow::rebuild_feature_tree() {
         const auto& f = feats[i];
         bool feat_ok = true;
         QString feat_err;
+        QString feat_warn;
 #ifdef TCAD_HAS_OCCT
         for (const auto& st : session_.outcome().feature_statuses) {
             if (st.feature_id == f.id) {
                 feat_ok = st.ok;
                 feat_err = QString::fromStdString(st.message);
+                feat_warn = QString::fromStdString(st.warning);
                 break;
             }
         }
@@ -1483,6 +1557,11 @@ void StudioWindow::rebuild_feature_tree() {
             lbl_e->setWordWrap(true);
             lbl_e->setStyleSheet("color: #dc2626; font-weight: 600;");
             cl->addWidget(lbl_e);
+        } else if (!feat_warn.isEmpty()) {
+            auto* lbl_w = make_lbl(feat_warn, nullptr, card);
+            lbl_w->setWordWrap(true);
+            lbl_w->setStyleSheet("color: #b86e18; font-weight: 600;");
+            cl->addWidget(lbl_w);
         }
 
         auto* row = new QHBoxLayout();
@@ -1745,6 +1824,7 @@ void StudioWindow::set_sketch_tool(SketchToolKind tool) {
     circle_param_group_->setVisible(tool == SketchToolKind::Circle);
     line_param_group_->setVisible(tool == SketchToolKind::Line);
     if (slot_param_group_) slot_param_group_->setVisible(tool == SketchToolKind::Slot);
+    if (arc_param_group_) arc_param_group_->setVisible(tool == SketchToolKind::Arc);
     apply_theme();
     update_hud_layout();
 }
@@ -2198,6 +2278,17 @@ void StudioWindow::apply_sketch_param_inputs() {
         viewport_->selected_sketch_ent_id = active_sketch_ent_id_;
         refresh_sketch_ui();
         viewport_->fit_sketch_to_free_rect();
+    } else if (viewport_->sketch_tool == SketchToolKind::Arc) {
+        const auto arad = parse_number_expr(edit_arc_rad_->text());
+        if (!arad || *arad <= 0.0) {
+            show_error("Arc radius must be a positive number");
+            return;
+        }
+        if (active_sketch_ent_id_ != 0 && sketch_update_arc_radius(active_sketch_, active_sketch_ent_id_, *arad)) {
+            refresh_sketch_ui();
+        } else {
+            show_error("Draw an arc first (3 taps), then apply a new radius");
+        }
     }
     if (viewport_->overlay()) viewport_->overlay()->update();
 }
@@ -2801,14 +2892,16 @@ void StudioWindow::snap_standard_view(const QString& name) {
 // Responsive Zero-Overlap Layout Engine (R6, R7, R8, R9, J11, K9: 360x360..2560x1440 @ 100%/125%/150%)
 // ---------------------------------------------------------------------------
 void StudioWindow::update_hud_layout() {
-    const int w = std::max(320, viewport_->width());
-    const int h = std::max(240, viewport_->height());
+    const int vw = (viewport_->width() > 100) ? viewport_->width() : width();
+    const int vh = (viewport_->height() > 100) ? viewport_->height() : height();
+    const int w = std::max(320, vw);
+    const int h = std::max(240, vh);
     const int m = 8;
     const bool narrow = (w < 540);
     const bool compact_w = (w < 740);
     const bool short_h = (h < 460);
 
-    // 1. Top row: topBar (left) and utilBar (right), icon-only on phones/compact widths so text NEVER clips (R6, R9)!
+    // 1. Top row: topBar (left) and utilBar (right), icon-only on phones/compact widths so text NEVER clips (R6, R9, T11)!
     const bool in_sketch = viewport_->sketch_mode;
     const bool inline_sketch_hdr = in_sketch && short_h && (w >= 620);
     btn_measure_mode_->setVisible(!narrow && !inline_sketch_hdr);
@@ -2819,10 +2912,11 @@ void StudioWindow::update_hud_layout() {
     apply_btn_mode(btn_measure_mode_, "Measure", compact_w || inline_sketch_hdr);
     apply_btn_mode(btn_more_menu_, "", true);
 
+    // Use !isHidden() instead of isVisible() so pre-show layout (--example 0/1/2: T11) computes full utilBar width!
     int util_w = 12;
     int vis_util = 0;
     for (QPushButton* b : {btn_undo_, btn_redo_, btn_tree_toggle_, btn_measure_mode_, btn_more_menu_}) {
-        if (!b->isVisible()) continue;
+        if (b->isHidden()) continue;
         util_w += std::max(b->minimumWidth(), b->sizeHint().width());
         ++vis_util;
     }
@@ -2890,24 +2984,46 @@ void StudioWindow::update_hud_layout() {
         if (constraint_bar_) constraint_bar_->setVisible(show_con);
         if (constraint_bar_ && show_con) {
             sketch_param_bar_->setVisible(false);
-            constraint_bar_->adjustSize();
-            const int cb_w = std::min(w - 2 * m, std::max(680, constraint_bar_->sizeHint().width()));
-            const int cb_h = constraint_bar_->sizeHint().height();
+            // T8: Responsive column count so constraint buttons NEVER clip or overlap on 360x640 / 390x844!
+            const int target_cols = (w < 520) ? 3 : ((w < 740) ? 4 : 7);
+            if (constraint_grid_ && target_cols != last_constraint_cols_) {
+                while (constraint_grid_->count() > 0) constraint_grid_->takeAt(0);
+                for (int i = 0; i < static_cast<int>(constraint_btns_.size()); ++i) {
+                    constraint_grid_->addWidget(constraint_btns_[i], i / target_cols, i % target_cols);
+                }
+                last_constraint_cols_ = target_cols;
+            }
+            const int rows = (static_cast<int>(constraint_btns_.size()) + target_cols - 1) / target_cols;
+            const int ideal_h = rows * 48 + 18;
+            const int max_cb_h = std::max(108, sketch_bar_->y() - free_top - 12);
+            const int cb_h = std::min(ideal_h, std::min(max_cb_h, 256));
+            const int cb_w = (target_cols == 7) ? std::min(w - 2 * m, 720) : (w - 2 * m);
             constraint_bar_->setGeometry((w - cb_w) / 2, sketch_bar_->y() - 6 - cb_h, cb_w, cb_h);
             constraint_bar_->raise();
             free_bottom = constraint_bar_->y() - 6;
         } else {
-            // Sketch Param Bar directly above sketchBar; wraps to 2 rows on narrow phones so Apply NEVER clips (R6)!
-            const bool stack_param = (w < 540) && (rect_param_group_->isVisible() || circle_param_group_->isVisible() ||
-                                                 (slot_param_group_ && slot_param_group_->isVisible()));
-            sketch_param_layout_->setDirection(stack_param ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-            apply_btn_mode(btn_sketch_param_apply_, "Apply", false);
-            const int sp_h = stack_param ? 102 : 54;
-            const int sp_need = std::max(440, sketch_param_bar_->sizeHint().width() + 14);
-            const int sp_w = std::min(w - 2 * m, stack_param ? (w - 2 * m) : sp_need);
-            sketch_param_bar_->setGeometry((w - sp_w) / 2, h - m - 52 - 6 - sp_h, sp_w, sp_h);
-            sketch_param_bar_->setVisible(true);
-            free_bottom = sketch_param_bar_->y() - 6;
+            // T12: Show sketchParamBar ONLY for tools that actually have parameter fields (hide for Trim/Select/DeleteEnt)!
+            const bool tool_has_params = (viewport_->sketch_tool == SketchToolKind::Rect ||
+                                          viewport_->sketch_tool == SketchToolKind::Circle ||
+                                          viewport_->sketch_tool == SketchToolKind::Line ||
+                                          viewport_->sketch_tool == SketchToolKind::Slot ||
+                                          viewport_->sketch_tool == SketchToolKind::Arc);
+            if (tool_has_params) {
+                const bool stack_param = (w < 540) && (viewport_->sketch_tool == SketchToolKind::Rect ||
+                                                     viewport_->sketch_tool == SketchToolKind::Circle ||
+                                                     viewport_->sketch_tool == SketchToolKind::Slot);
+                sketch_param_layout_->setDirection(stack_param ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+                apply_btn_mode(btn_sketch_param_apply_, "Apply", false);
+                const int sp_h = stack_param ? 102 : 54;
+                const int sp_need = std::max(340, sketch_param_bar_->sizeHint().width() + 14);
+                const int sp_w = std::min(w - 2 * m, stack_param ? (w - 2 * m) : sp_need);
+                sketch_param_bar_->setGeometry((w - sp_w) / 2, h - m - 52 - 6 - sp_h, sp_w, sp_h);
+                sketch_param_bar_->setVisible(true);
+                free_bottom = sketch_param_bar_->y() - 6;
+            } else {
+                sketch_param_bar_->setVisible(false);
+                free_bottom = sketch_bar_->y() - 6;
+            }
         }
     } else {
         sketch_bar_->setVisible(false);
@@ -3038,33 +3154,42 @@ void StudioWindow::update_hud_layout() {
         error_frame_->raise();
     }
 
-    // 9. Popover menus (opaque & raised strictly above drawers: R8)
+    // 9. Popover menus (opaque, scrollable, & multi-column on short screens so buttons NEVER stack: R8, T9, T10)
     if (file_menu_->isVisible()) {
-        file_menu_->adjustSize();
-        const int fw = std::min(w - 2 * m, 240);
-        const int fh = std::min(h - m - 64, file_menu_->sizeHint().height());
+        const bool two_col = (h < 520 && w >= 420);
+        if (file_menu_grid_) {
+            while (file_menu_grid_->count() > 0) file_menu_grid_->takeAt(0);
+            const int cols = two_col ? 2 : 1;
+            for (int i = 0; i < static_cast<int>(file_menu_btns_.size()); ++i) {
+                file_menu_grid_->addWidget(file_menu_btns_[i], i / cols, i % cols);
+            }
+        }
+        const int fw = std::min(w - 2 * m, two_col ? 376 : 240);
+        const int max_fh = std::max(140, h - 2 * m - 58);
+        const int rows = two_col ? ((static_cast<int>(file_menu_btns_.size()) + 1) / 2) : static_cast<int>(file_menu_btns_.size());
+        const int ideal_fh = rows * 48 + 48;
+        const int fh = std::min(max_fh, ideal_fh);
         file_menu_->setGeometry(m, m + 58, fw, fh);
         file_menu_->raise();
     }
     if (examples_menu_->isVisible()) {
-        examples_menu_->adjustSize();
         const int ew = std::min(w - 2 * m, 250);
-        const int eh = std::min(h - 2 * m, examples_menu_->sizeHint().height());
-        examples_menu_->setGeometry((w - ew) / 2, (h - eh) / 2, ew, eh);
+        const int eh = std::min(h - 2 * m, 260);
+        examples_menu_->setGeometry((w - ew) / 2, std::max(m, (h - eh) / 2), ew, eh);
         examples_menu_->raise();
     }
     if (studio_menu_->isVisible()) {
-        studio_menu_->adjustSize();
-        const int sw = std::min(w - 2 * m, 220);
-        const int sh = std::min(h - m - 64, studio_menu_->sizeHint().height());
+        const int sw = std::min(w - 2 * m, 224);
+        const int sh = std::min(h - 2 * m - 58, 220);
         studio_menu_->setGeometry(w - m - sw, m + 58, sw, sh);
         studio_menu_->raise();
     }
     if (sketch_more_menu_->isVisible()) {
-        sketch_more_menu_->adjustSize();
-        const int mw = std::min(w - 2 * m, 340);
-        const int mh = sketch_more_menu_->sizeHint().height();
-        sketch_more_menu_->setGeometry((w - mw) / 2, std::max(free_top, sketch_param_bar_->y() - mh - 8), mw, mh);
+        const int mw = std::min(w - 2 * m, 360);
+        const int bottom_anchor = sketch_param_bar_->isVisible() ? sketch_param_bar_->y() : sketch_bar_->y();
+        const int avail_h = std::max(120, bottom_anchor - free_top - 8);
+        const int mh = std::min(avail_h, 232);
+        sketch_more_menu_->setGeometry((w - mw) / 2, std::max(free_top, bottom_anchor - mh - 6), mw, mh);
         sketch_more_menu_->raise();
     }
 
@@ -3076,6 +3201,12 @@ void StudioWindow::update_hud_layout() {
 // ---------------------------------------------------------------------------
 // Events & Keyboard Shortcuts (J12 & D7)
 // ---------------------------------------------------------------------------
+void StudioWindow::showEvent(QShowEvent* e) {
+    QMainWindow::showEvent(e);
+    update_hud_layout();
+    QTimer::singleShot(0, this, [this]() { update_hud_layout(); });
+}
+
 void StudioWindow::resizeEvent(QResizeEvent* e) {
     QMainWindow::resizeEvent(e);
     update_hud_layout();

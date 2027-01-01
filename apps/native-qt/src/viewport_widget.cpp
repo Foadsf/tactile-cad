@@ -1216,6 +1216,7 @@ bool CadViewportWidget::event(QEvent* ev) {
 void CadViewportWidget::resizeEvent(QResizeEvent* e) {
     QOpenGLWidget::resizeEvent(e);
     if (overlay_) overlay_->setGeometry(rect());
+    if (on_resized) on_resized();
 }
 
 void CadViewportWidget::focusOutEvent(QFocusEvent* e) {
@@ -1534,6 +1535,32 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
                 QFont df = p.font(); df.setPixelSize(12); df.setBold(true); p.setFont(df);
                 p.setPen(QColor("#0c7a6b"));
                 p.drawText(poly[2] + QPointF(-70, 16), dp.name);
+            }
+        }
+    }
+
+    // 0b. Live 3D Pattern / Mirror Preview Wireframes (teal = hits part, red = misses part!)
+    if (!sketch_mode && !pattern_previews.empty()) {
+        for (const auto& cp : pattern_previews) {
+            const QColor col = cp.hits_part ? QColor("#0c7a6b") : QColor("#dc2626");
+            p.setPen(QPen(col, 2.2, cp.hits_part ? Qt::DashLine : Qt::SolidLine));
+            for (const auto& seg : cp.wire_segs) {
+                auto a = project_3d({seg[0], seg[1], seg[2]}, vp.m, w, h);
+                auto b = project_3d({seg[3], seg[4], seg[5]}, vp.m, w, h);
+                if (a && b) p.drawLine(*a, *b);
+            }
+            if (auto c = project_3d({cp.center[0], cp.center[1], cp.center[2]}, vp.m, w, h)) {
+                p.setBrush(col);
+                p.setPen(QPen(Qt::white, 1.8));
+                p.drawEllipse(*c, 5.5, 5.5);
+                if (!cp.hits_part) {
+                    QFont mf = p.font(); mf.setPixelSize(11); mf.setBold(true); p.setFont(mf);
+                    const QRectF badge(c->x() - 26, c->y() - 24, 52, 18);
+                    p.setBrush(QColor("#dc2626")); p.setPen(Qt::NoPen);
+                    p.drawRoundedRect(badge, 6, 6);
+                    p.setPen(Qt::white);
+                    p.drawText(badge, Qt::AlignCenter, "Miss");
+                }
             }
         }
     }
