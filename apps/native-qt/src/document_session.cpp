@@ -580,7 +580,7 @@ bool DocumentSession::write_autosave() const {
             std::filesystem::rename(tmp, p, ec);
         }
         return !ec;
-    } catch (...) {
+    } catch (const std::exception&) {
         return false;
     }
 }

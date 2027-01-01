@@ -307,6 +307,11 @@ struct ProjectDocument {
         return nullptr;
     }
 
+    const FeatureNode* find_feature(std::uint32_t id) const {
+        for (const auto& f : features) if (f.id == id) return &f;
+        return nullptr;
+    }
+
     bool toggle_suppress(std::uint32_t id) {
         if (auto* f = find_feature(id)) { f->suppressed = !f->suppressed; return true; }
         return false;
