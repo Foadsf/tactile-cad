@@ -11,6 +11,7 @@
 #include <QIcon>
 #include <QKeyEvent>
 #include <QMessageBox>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSettings>
 #include <QStandardPaths>
@@ -257,6 +258,11 @@ StudioWindow::StudioWindow(bool start_empty) {
         update_hud_layout();
     };
     viewport_->on_multi_finger_tap = [this](int fingers) {
+        if (viewport_->sketch_mode) {
+            if (fingers == 2) sketch_undo();
+            else if (fingers == 3) sketch_redo();
+            return;
+        }
         if (fingers == 2 && session_.undo()) { sync_viewport_from_session(false); show_toast("Undo"); }
         else if (fingers == 3 && session_.redo()) { sync_viewport_from_session(false); show_toast("Redo"); }
     };
@@ -336,18 +342,17 @@ void StudioWindow::build_ui() {
     btn_undo_ = make_btn("Undo", "btnUndo", "Undo", util_bar_, "icon_undo_128.png");
     connect(btn_undo_, &QPushButton::clicked, this, [this]() {
         if (viewport_->sketch_mode) {
-            viewport_->reset_sketch_interaction();
-            if (!active_sketch_.entities.empty()) {
-                sketch_delete_entity(active_sketch_, active_sketch_.entities.back().id);
-                active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
-                refresh_sketch_ui();
-            }
+            sketch_undo();
             return;
         }
         if (session_.undo()) { sync_viewport_from_session(false); schedule_autosave(); show_toast("Undo"); }
     });
     btn_redo_ = make_btn("Redo", "btnRedo", "Redo", util_bar_, "icon_redo_128.png");
     connect(btn_redo_, &QPushButton::clicked, this, [this]() {
+        if (viewport_->sketch_mode) {
+            sketch_redo();
+            return;
+        }
         if (session_.redo()) { sync_viewport_from_session(false); schedule_autosave(); show_toast("Redo"); }
     });
     btn_tree_toggle_ = make_btn("Tree", "btnTreeToggle", "Feature Tree", util_bar_, "icon_tree_128.png");
@@ -498,7 +503,13 @@ void StudioWindow::build_ui() {
     connect(btn_units_, &QPushButton::clicked, this, [this]() {
         unit_inches_ = !unit_inches_;
         btn_units_->setText(unit_inches_ ? "Units: in" : "Units: mm");
+        viewport_->unit_inches = unit_inches_;
+        refresh_unit_labels();
         rebuild_feature_tree();
+        refresh_measure_ui();
+        if (viewport_->sketch_mode) refresh_sketch_ui();
+        viewport_->update();
+        if (viewport_->overlay()) viewport_->overlay()->update();
     });
     btn_section_ = make_btn("Section Cut: Off", "btnSectionCut", "Toggle Section Cut", sm_inner);
     connect(btn_section_, &QPushButton::clicked, this, [this]() {
@@ -691,16 +702,20 @@ void StudioWindow::build_ui() {
     auto* rpl = new QHBoxLayout(rect_param_group_);
     rpl->setContentsMargins(0, 0, 0, 0);
     rpl->setSpacing(4);
-    rpl->addWidget(make_lbl("W", nullptr, rect_param_group_));
+    lbl_rect_w_ = make_lbl("W (mm)", nullptr, rect_param_group_);
+    rpl->addWidget(lbl_rect_w_);
     edit_sketch_w_ = make_edit("60", "editSketchW", "Rectangle Width", rect_param_group_, 46);
     rpl->addWidget(edit_sketch_w_, 1);
-    rpl->addWidget(make_lbl("H", nullptr, rect_param_group_));
+    lbl_rect_h_ = make_lbl("H", nullptr, rect_param_group_);
+    rpl->addWidget(lbl_rect_h_);
     edit_sketch_h_ = make_edit("40", "editSketchH", "Rectangle Height", rect_param_group_, 46);
     rpl->addWidget(edit_sketch_h_, 1);
-    rpl->addWidget(make_lbl("X", nullptr, rect_param_group_));
+    lbl_rect_x_ = make_lbl("X", nullptr, rect_param_group_);
+    rpl->addWidget(lbl_rect_x_);
     edit_sketch_x_ = make_edit("0", "editSketchX", "Rectangle Origin X", rect_param_group_, 40);
     rpl->addWidget(edit_sketch_x_, 1);
-    rpl->addWidget(make_lbl("Y", nullptr, rect_param_group_));
+    lbl_rect_y_ = make_lbl("Y", nullptr, rect_param_group_);
+    rpl->addWidget(lbl_rect_y_);
     edit_sketch_y_ = make_edit("0", "editSketchY", "Rectangle Origin Y", rect_param_group_, 40);
     rpl->addWidget(edit_sketch_y_, 1);
 
@@ -709,13 +724,16 @@ void StudioWindow::build_ui() {
     auto* cpl = new QHBoxLayout(circle_param_group_);
     cpl->setContentsMargins(0, 0, 0, 0);
     cpl->setSpacing(4);
-    cpl->addWidget(make_lbl("Dia", nullptr, circle_param_group_));
+    lbl_circle_dia_ = make_lbl("Dia (mm)", nullptr, circle_param_group_);
+    cpl->addWidget(lbl_circle_dia_);
     edit_circle_dia_ = make_edit("10", "editCircleDia", "Circle Diameter", circle_param_group_, 48);
     cpl->addWidget(edit_circle_dia_, 1);
-    cpl->addWidget(make_lbl("X", nullptr, circle_param_group_));
+    lbl_circle_x_ = make_lbl("X", nullptr, circle_param_group_);
+    cpl->addWidget(lbl_circle_x_);
     edit_circle_x_ = make_edit("20", "editCircleX", "Circle Center X", circle_param_group_, 44);
     cpl->addWidget(edit_circle_x_, 1);
-    cpl->addWidget(make_lbl("Y", nullptr, circle_param_group_));
+    lbl_circle_y_ = make_lbl("Y", nullptr, circle_param_group_);
+    cpl->addWidget(lbl_circle_y_);
     edit_circle_y_ = make_edit("20", "editCircleY", "Circle Center Y", circle_param_group_, 44);
     cpl->addWidget(edit_circle_y_, 1);
 
@@ -724,7 +742,8 @@ void StudioWindow::build_ui() {
     auto* lpl = new QHBoxLayout(line_param_group_);
     lpl->setContentsMargins(0, 0, 0, 0);
     lpl->setSpacing(4);
-    lpl->addWidget(make_lbl("Length", nullptr, line_param_group_));
+    lbl_line_len_ = make_lbl("Length (mm)", nullptr, line_param_group_);
+    lpl->addWidget(lbl_line_len_);
     edit_line_len_ = make_edit("30", "editLineLen", "Line Length", line_param_group_, 60);
     lpl->addWidget(edit_line_len_, 1);
 
@@ -733,10 +752,12 @@ void StudioWindow::build_ui() {
     auto* slpl = new QHBoxLayout(slot_param_group_);
     slpl->setContentsMargins(0, 0, 0, 0);
     slpl->setSpacing(4);
-    slpl->addWidget(make_lbl("Center Dist", nullptr, slot_param_group_));
+    lbl_slot_len_ = make_lbl("Center Dist (mm)", nullptr, slot_param_group_);
+    slpl->addWidget(lbl_slot_len_);
     edit_slot_len_ = make_edit("40", "editSlotLen", "Slot Center Distance", slot_param_group_, 52);
     slpl->addWidget(edit_slot_len_, 1);
-    slpl->addWidget(make_lbl("Radius", nullptr, slot_param_group_));
+    lbl_slot_rad_ = make_lbl("Radius", nullptr, slot_param_group_);
+    slpl->addWidget(lbl_slot_rad_);
     edit_slot_rad_ = make_edit("6", "editSlotRad", "Slot Radius", slot_param_group_, 48);
     slpl->addWidget(edit_slot_rad_, 1);
 
@@ -745,7 +766,8 @@ void StudioWindow::build_ui() {
     auto* apl = new QHBoxLayout(arc_param_group_);
     apl->setContentsMargins(0, 0, 0, 0);
     apl->setSpacing(4);
-    apl->addWidget(make_lbl("Arc Radius", nullptr, arc_param_group_));
+    lbl_arc_rad_ = make_lbl("Arc Radius (mm)", nullptr, arc_param_group_);
+    apl->addWidget(lbl_arc_rad_);
     edit_arc_rad_ = make_edit("20", "editArcRad", "Arc Radius", arc_param_group_, 60);
     apl->addWidget(edit_arc_rad_, 1);
 
@@ -861,8 +883,11 @@ void StudioWindow::build_ui() {
     add_sm_tool("Trim", "btnToolTrim", "icon_trim.svg", 0, 2, [this]() { set_sketch_tool(SketchToolKind::Trim); });
     add_sm_tool("Construction", "btnToolConstruction", "icon_construction.svg", 1, 0, [this]() {
         const std::uint32_t eid = !selected_sketch_ent_ids_.empty() ? selected_sketch_ent_ids_.back() : active_sketch_ent_id_;
-        if (eid != 0 && sketch_toggle_construction(active_sketch_, eid)) {
-            refresh_sketch_ui();
+        if (eid != 0) {
+            push_sketch_undo();
+            if (sketch_toggle_construction(active_sketch_, eid)) {
+                refresh_sketch_ui();
+            }
         }
     });
     add_sm_tool("Select", "btnToolSelect", "icon_multi.svg", 1, 1, [this]() { set_sketch_tool(SketchToolKind::Select); });
@@ -885,7 +910,10 @@ void StudioWindow::build_ui() {
     });
     add_sm_tool("Delete", "btnToolDeleteEnt", "icon_delete.svg", 3, 0, [this]() {
         const std::uint32_t eid = !selected_sketch_ent_ids_.empty() ? selected_sketch_ent_ids_.back() : active_sketch_ent_id_;
+        const auto snapshot = active_sketch_;
         if (eid != 0 && sketch_delete_entity(active_sketch_, eid)) {
+            sketch_undo_stack_.push_back(snapshot);
+            sketch_redo_stack_.clear();
             selected_sketch_ent_ids_.clear();
             active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
             refresh_sketch_ui();
@@ -893,6 +921,7 @@ void StudioWindow::build_ui() {
     });
     add_sm_tool("Clear All", "btnSketchClearAll", "", 3, 1, [this]() {
         viewport_->reset_sketch_interaction();
+        if (!active_sketch_.entities.empty() || !active_sketch_.points.empty()) push_sketch_undo();
         active_sketch_.points.clear();
         active_sketch_.entities.clear();
         active_sketch_.constraints.clear();
@@ -969,12 +998,14 @@ void StudioWindow::build_ui() {
     cml->setSpacing(6);
     btn_op_cut_blind_ = make_btn("Pocket", "btnOpCutBlind", "Cut Pocket", cut_mode_row_);
     btn_op_cut_through_ = make_btn("Through", "btnOpCutThrough", "Cut Through", cut_mode_row_);
+    btn_op_flip_ = make_btn("Flip", "btnOpFlip", "Flip Direction", cut_mode_row_);
     connect(btn_op_cut_blind_, &QPushButton::clicked, this, [this]() {
         cut_through_ = false;
         btn_op_cut_blind_->setProperty("accent", true);
         btn_op_cut_through_->setProperty("accent", false);
         edit_op_value_->setEnabled(true);
         apply_theme();
+        update_extrude_dir_preview();
     });
     connect(btn_op_cut_through_, &QPushButton::clicked, this, [this]() {
         cut_through_ = true;
@@ -982,9 +1013,17 @@ void StudioWindow::build_ui() {
         btn_op_cut_through_->setProperty("accent", true);
         edit_op_value_->setEnabled(false);
         apply_theme();
+        update_extrude_dir_preview();
+    });
+    connect(btn_op_flip_, &QPushButton::clicked, this, [this]() {
+        op_flip_direction_ = !op_flip_direction_;
+        btn_op_flip_->setProperty("accent", op_flip_direction_);
+        apply_theme();
+        update_extrude_dir_preview();
     });
     cml->addWidget(btn_op_cut_blind_, 1);
     cml->addWidget(btn_op_cut_through_, 1);
+    cml->addWidget(btn_op_flip_, 1);
     opl->addWidget(cut_mode_row_);
     cut_mode_row_->setVisible(false);
 
@@ -1242,8 +1281,9 @@ void StudioWindow::build_feature_panels() {
         // Spacing 1
         auto* s1_row = new QHBoxLayout();
         s1_row->setSpacing(4);
-        s1_row->addWidget(make_lbl("Spacing 1", nullptr, par));
-        edit_pat_sx_ = make_edit("20", "editPatSx", "Direction 1 Spacing mm", par, 64);
+        lbl_pat_sx_ = make_lbl("Spacing 1 (mm)", nullptr, par);
+        s1_row->addWidget(lbl_pat_sx_);
+        edit_pat_sx_ = make_edit("20", "editPatSx", "Direction 1 Spacing", par, 64);
         auto* sx_kp = make_btn("123", "btnPatSxKeypad", "Spacing 1 Keypad", par);
         connect(sx_kp, &QPushButton::clicked, this, [this]() { open_numpad(edit_pat_sx_); });
         connect(edit_pat_sx_, &QLineEdit::textChanged, this, [this]() { refresh_feature_panel_preview(); });
@@ -1276,8 +1316,9 @@ void StudioWindow::build_feature_panels() {
         // Spacing 2
         auto* s2_row = new QHBoxLayout();
         s2_row->setSpacing(4);
-        s2_row->addWidget(make_lbl("Spacing 2", nullptr, par));
-        edit_pat_sy_ = make_edit("20", "editPatSy", "Direction 2 Spacing mm", par, 64);
+        lbl_pat_sy_ = make_lbl("Spacing 2 (mm)", nullptr, par);
+        s2_row->addWidget(lbl_pat_sy_);
+        edit_pat_sy_ = make_edit("20", "editPatSy", "Direction 2 Spacing", par, 64);
         auto* sy_kp = make_btn("123", "btnPatSyKeypad", "Spacing 2 Keypad", par);
         connect(sy_kp, &QPushButton::clicked, this, [this]() { open_numpad(edit_pat_sy_); });
         connect(edit_pat_sy_, &QLineEdit::textChanged, this, [this]() { refresh_feature_panel_preview(); });
@@ -1682,8 +1723,8 @@ void StudioWindow::open_linear_pattern_panel(std::uint32_t edit_fid) {
             pat_default_v_ = fn->pattern_axis_y;
             edit_pat_cx_->setText(QString::number(fn->pattern_count));
             edit_pat_cy_->setText(QString::number(fn->pattern_count_y));
-            edit_pat_sx_->setText(QString::number(fn->pattern_spacing_mm, 'g', 6));
-            edit_pat_sy_->setText(QString::number(fn->pattern_spacing_y_mm, 'g', 6));
+            edit_pat_sx_->setText(QString::number(to_display_len(fn->pattern_spacing_mm), 'g', 6));
+            edit_pat_sy_->setText(QString::number(to_display_len(fn->pattern_spacing_y_mm), 'g', 6));
         }
     } else {
         lbl_pat_title_->setText("Linear Pattern");
@@ -1707,9 +1748,10 @@ void StudioWindow::open_linear_pattern_panel(std::uint32_t edit_fid) {
 #endif
         edit_pat_cx_->setText("2");
         edit_pat_cy_->setText("1");
-        edit_pat_sx_->setText("20");
-        edit_pat_sy_->setText("20");
+        edit_pat_sx_->setText(unit_inches_ ? "1" : "20");
+        edit_pat_sy_->setText(unit_inches_ ? "1" : "20");
     }
+    refresh_unit_labels();
     btn_pat_pick_dir1_->setText(pat_dir1_ref_.empty() ? "Pick Edge" : "Edge Picked");
     btn_pat_pick_dir1_->setProperty("accent", false);
     btn_pat_flip_dir1_->setProperty("accent", pat_flip_x_);
@@ -1854,8 +1896,8 @@ tcad::FeatureNode StudioWindow::build_active_panel_spec() const {
         fn.type = tcad::FeatureType::LinearPattern;
         const auto cx = static_cast<std::uint32_t>(std::max(1.0, std::round(parse_number_expr(edit_pat_cx_->text()).value_or(2.0))));
         const auto cy = static_cast<std::uint32_t>(std::max(1.0, std::round(parse_number_expr(edit_pat_cy_->text()).value_or(1.0))));
-        const double sx = parse_number_expr(edit_pat_sx_->text()).value_or(20.0);
-        const double sy = parse_number_expr(edit_pat_sy_->text()).value_or(20.0);
+        const double sx = parse_length_mm(edit_pat_sx_->text()).value_or(20.0);
+        const double sy = parse_length_mm(edit_pat_sy_->text()).value_or(20.0);
         fn.name = "Linear Pattern " + std::to_string(cx) + "x" + std::to_string(cy);
         fn.pattern_target_ids = panel_target_fids_;
         fn.pattern_target_id = panel_target_fids_.empty() ? 0 : panel_target_fids_[0];
@@ -2390,8 +2432,9 @@ void StudioWindow::rebuild_feature_tree() {
         const double area = unit_inches_ ? (oc.area_mm2 / 645.16) : oc.area_mm2;
         const QString vu = unit_inches_ ? "in3" : "mm3";
         const QString au = unit_inches_ ? "in2" : "mm2";
+        const int prec = unit_inches_ ? 3 : 2;
         lbl_part_metrics_->setText(QString("Volume: %1 %2  |  Area: %3 %4")
-            .arg(vol, 0, 'f', 2).arg(vu).arg(area, 0, 'f', 2).arg(au));
+            .arg(vol, 0, 'f', prec).arg(vu).arg(area, 0, 'f', prec).arg(au));
         lbl_diagnostics_->setText(QString("OCCT Solid: %1 | Faces: %2 (Planar %3, Cyl %4) | Edges: %5 | Tris: %6")
             .arg(oc.valid ? "Valid" : "Invalid").arg(oc.face_count).arg(oc.planar_face_count)
             .arg(oc.cylindrical_face_count).arg(oc.edge_count).arg(oc.indices.size() / 3));
@@ -2491,6 +2534,7 @@ void StudioWindow::rebuild_feature_tree() {
                 else if (fn->type == tcad::FeatureType::BaseRevolve) { cur = fn->revolve_angle_deg; title = "Edit Revolve Angle (deg)"; }
                 else if (fn->type == tcad::FeatureType::DatumPlane) { cur = fn->offset_mm; title = "Edit Plane Offset (mm)"; }
                 edit_feature_id_ = fid;
+                op_flip_direction_ = fn->flip_direction;
                 start_op(OpMode::EditFeatureValue, title, cur);
             });
             row->addWidget(be, 1);
@@ -2559,6 +2603,9 @@ void StudioWindow::enter_sketch_new(const std::string& plane_mode, const std::st
     editing_existing_sketch_ = false;
     editing_sketch_feature_id_ = 0;
     active_sketch_ = tcad::SketchData{};
+    sketch_undo_stack_.clear();
+    sketch_redo_stack_.clear();
+    sketch_live_drag_pushed_ = false;
     active_sketch_.plane_mode = plane_mode;
     active_sketch_.host_face_ref = host_face_ref;
     active_sketch_ent_id_ = 0;
@@ -2628,6 +2675,9 @@ void StudioWindow::enter_sketch_edit(std::uint32_t feature_id) {
     editing_existing_sketch_ = true;
     editing_sketch_feature_id_ = feature_id;
     active_sketch_ = fn->sketch;
+    sketch_undo_stack_.clear();
+    sketch_redo_stack_.clear();
+    sketch_live_drag_pushed_ = false;
     viewport_->sketch_data = &active_sketch_;
 
     // Pre-select first entity into parameter bar so user can immediately edit e.g. width 60->70 (J4)
@@ -2637,19 +2687,19 @@ void StudioWindow::enter_sketch_edit(std::uint32_t feature_id) {
         viewport_->selected_sketch_ent_id = e.id;
         if (e.kind == "Rect") {
             set_sketch_tool(SketchToolKind::Rect);
-            edit_sketch_x_->setText(QString::number(e.dim_x, 'g', 6));
-            edit_sketch_y_->setText(QString::number(e.dim_y, 'g', 6));
-            edit_sketch_w_->setText(QString::number(e.dim_size, 'g', 6));
-            edit_sketch_h_->setText(QString::number(e.dim_height, 'g', 6));
+            edit_sketch_x_->setText(QString::number(to_display_len(e.dim_x), 'g', 6));
+            edit_sketch_y_->setText(QString::number(to_display_len(e.dim_y), 'g', 6));
+            edit_sketch_w_->setText(QString::number(to_display_len(e.dim_size), 'g', 6));
+            edit_sketch_h_->setText(QString::number(to_display_len(e.dim_height), 'g', 6));
         } else if (e.kind == "Circle") {
             set_sketch_tool(SketchToolKind::Circle);
-            edit_circle_dia_->setText(QString::number(e.radius * 2.0, 'g', 6));
-            edit_circle_x_->setText(QString::number(e.dim_x, 'g', 6));
-            edit_circle_y_->setText(QString::number(e.dim_y, 'g', 6));
+            edit_circle_dia_->setText(QString::number(to_display_len(e.radius * 2.0), 'g', 6));
+            edit_circle_x_->setText(QString::number(to_display_len(e.dim_x), 'g', 6));
+            edit_circle_y_->setText(QString::number(to_display_len(e.dim_y), 'g', 6));
         } else if (e.kind == "Slot") {
             set_sketch_tool(SketchToolKind::Slot);
-            edit_slot_len_->setText(QString::number(e.dim_size > 0.0 ? e.dim_size : 40.0, 'g', 6));
-            edit_slot_rad_->setText(QString::number(e.radius > 0.0 ? e.radius : 6.0, 'g', 6));
+            edit_slot_len_->setText(QString::number(to_display_len(e.dim_size > 0.0 ? e.dim_size : 40.0), 'g', 6));
+            edit_slot_rad_->setText(QString::number(to_display_len(e.radius > 0.0 ? e.radius : 6.0), 'g', 6));
         }
     }
     refresh_sketch_ui();
@@ -2668,6 +2718,10 @@ void StudioWindow::exit_sketch_mode() {
     viewport_->reset_sketch_interaction();
     editing_existing_sketch_ = false;
     editing_sketch_feature_id_ = 0;
+    sketch_undo_stack_.clear();
+    sketch_redo_stack_.clear();
+    sketch_live_drag_pushed_ = false;
+    viewport_->extrude_dir_preview.active = false;
     selected_sketch_ent_ids_.clear();
     selected_sketch_pt_id_ = 0;
     sketch_arc_stage_ = 0;
@@ -2718,11 +2772,12 @@ void StudioWindow::handle_sketch_drag_commit(tcad::Vec2 a, tcad::Vec2 b) {
     sketch_line_has_prev_ = false;
     sketch_circle_has_center_ = false;
     if (viewport_->sketch_tool == SketchToolKind::Line) {
+        if (std::hypot(b.x - a.x, b.y - a.y) > 1e-4) push_sketch_undo();
         const std::uint32_t lid = sketch_add_line(active_sketch_, a.x, a.y, b.x, b.y, 2.5);
         if (lid != 0) {
             active_sketch_ent_id_ = lid;
             viewport_->selected_sketch_ent_id = lid;
-            edit_line_len_->setText(QString::number(std::hypot(b.x - a.x, b.y - a.y), 'f', 2));
+            edit_line_len_->setText(QString::number(to_display_len(std::hypot(b.x - a.x, b.y - a.y)), 'f', unit_inches_ ? 3 : 2));
             refresh_sketch_ui();
         }
     } else if (viewport_->sketch_tool == SketchToolKind::Rect) {
@@ -2731,34 +2786,39 @@ void StudioWindow::handle_sketch_drag_commit(tcad::Vec2 a, tcad::Vec2 b) {
         const double rw = std::fabs(b.x - a.x);
         const double rh = std::fabs(b.y - a.y);
         if (rw >= 0.5 && rh >= 0.5) {
+            push_sketch_undo();
             const std::uint32_t rid = sketch_add_rect(active_sketch_, x0, y0, rw, rh, false, false);
             active_sketch_ent_id_ = rid;
             viewport_->selected_sketch_ent_id = rid;
-            edit_sketch_x_->setText(QString::number(x0, 'f', 2));
-            edit_sketch_y_->setText(QString::number(y0, 'f', 2));
-            edit_sketch_w_->setText(QString::number(rw, 'f', 2));
-            edit_sketch_h_->setText(QString::number(rh, 'f', 2));
+            const int dp = unit_inches_ ? 3 : 2;
+            edit_sketch_x_->setText(QString::number(to_display_len(x0), 'f', dp));
+            edit_sketch_y_->setText(QString::number(to_display_len(y0), 'f', dp));
+            edit_sketch_w_->setText(QString::number(to_display_len(rw), 'f', dp));
+            edit_sketch_h_->setText(QString::number(to_display_len(rh), 'f', dp));
             refresh_sketch_ui();
         }
     } else if (viewport_->sketch_tool == SketchToolKind::Circle) {
         const double r = std::hypot(b.x - a.x, b.y - a.y);
         if (r >= 0.5) {
+            push_sketch_undo();
             const std::uint32_t cid = sketch_add_circle(active_sketch_, a.x, a.y, r, false, false);
             active_sketch_ent_id_ = cid;
             viewport_->selected_sketch_ent_id = cid;
-            edit_circle_dia_->setText(QString::number(2.0 * r, 'f', 2));
-            edit_circle_x_->setText(QString::number(a.x, 'f', 2));
-            edit_circle_y_->setText(QString::number(a.y, 'f', 2));
+            const int dp = unit_inches_ ? 3 : 2;
+            edit_circle_dia_->setText(QString::number(to_display_len(2.0 * r), 'f', dp));
+            edit_circle_x_->setText(QString::number(to_display_len(a.x), 'f', dp));
+            edit_circle_y_->setText(QString::number(to_display_len(a.y), 'f', dp));
             refresh_sketch_ui();
         }
     } else if (viewport_->sketch_tool == SketchToolKind::Slot) {
         const double L = std::hypot(b.x - a.x, b.y - a.y);
         if (L >= 1.0) {
-            const double rad = parse_number_expr(edit_slot_rad_->text()).value_or(6.0);
+            push_sketch_undo();
+            const double rad = parse_length_mm(edit_slot_rad_->text()).value_or(6.0);
             const std::uint32_t sid = sketch_add_slot(active_sketch_, a.x, a.y, b.x, b.y, std::max(0.5, rad), false, false);
             active_sketch_ent_id_ = sid;
             viewport_->selected_sketch_ent_id = sid;
-            edit_slot_len_->setText(QString::number(L, 'f', 2));
+            edit_slot_len_->setText(QString::number(to_display_len(L), 'f', unit_inches_ ? 3 : 2));
             refresh_sketch_ui();
         }
     }
@@ -2774,6 +2834,7 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
             viewport_->sketch_drawing_anchor = true;
             viewport_->sketch_anchor_uv = uv;
         } else {
+            push_sketch_undo();
             const std::uint32_t lid = sketch_add_line(active_sketch_, sketch_line_prev_uv_.x, sketch_line_prev_uv_.y, uv.x, uv.y, 1.5);
             if (lid != 0) {
                 active_sketch_ent_id_ = lid;
@@ -2796,6 +2857,7 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
             viewport_->sketch_drawing_anchor = true;
             viewport_->sketch_anchor_uv = uv;
         } else {
+            push_sketch_undo();
             const double r = std::max(1.0, std::hypot(uv.x - sketch_circle_center_uv_.x, uv.y - sketch_circle_center_uv_.y));
             // Free undimensioned circle -> real solver computes 3 DOF (Decision 5)!
             const std::uint32_t cid = sketch_add_circle(active_sketch_, sketch_circle_center_uv_.x, sketch_circle_center_uv_.y, r, false, false);
@@ -2803,9 +2865,10 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
             viewport_->selected_sketch_ent_id = cid;
             sketch_circle_has_center_ = false;
             viewport_->sketch_drawing_anchor = false;
-            edit_circle_dia_->setText(QString::number(2.0 * r, 'f', 2));
-            edit_circle_x_->setText(QString::number(sketch_circle_center_uv_.x, 'f', 2));
-            edit_circle_y_->setText(QString::number(sketch_circle_center_uv_.y, 'f', 2));
+            const int dp = unit_inches_ ? 3 : 2;
+            edit_circle_dia_->setText(QString::number(to_display_len(2.0 * r), 'f', dp));
+            edit_circle_x_->setText(QString::number(to_display_len(sketch_circle_center_uv_.x), 'f', dp));
+            edit_circle_y_->setText(QString::number(to_display_len(sketch_circle_center_uv_.y), 'f', dp));
             refresh_sketch_ui();
         }
     } else if (viewport_->sketch_tool == SketchToolKind::Rect) {
@@ -2815,6 +2878,7 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
             viewport_->sketch_drawing_anchor = true;
             viewport_->sketch_anchor_uv = uv;
         } else {
+            push_sketch_undo();
             const double x0 = std::min(sketch_line_prev_uv_.x, uv.x);
             const double y0 = std::min(sketch_line_prev_uv_.y, uv.y);
             const double rw = std::max(1.0, std::fabs(uv.x - sketch_line_prev_uv_.x));
@@ -2824,10 +2888,11 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
             viewport_->selected_sketch_ent_id = rid;
             sketch_line_has_prev_ = false;
             viewport_->sketch_drawing_anchor = false;
-            edit_sketch_x_->setText(QString::number(x0, 'f', 2));
-            edit_sketch_y_->setText(QString::number(y0, 'f', 2));
-            edit_sketch_w_->setText(QString::number(rw, 'f', 2));
-            edit_sketch_h_->setText(QString::number(rh, 'f', 2));
+            const int dp = unit_inches_ ? 3 : 2;
+            edit_sketch_x_->setText(QString::number(to_display_len(x0), 'f', dp));
+            edit_sketch_y_->setText(QString::number(to_display_len(y0), 'f', dp));
+            edit_sketch_w_->setText(QString::number(to_display_len(rw), 'f', dp));
+            edit_sketch_h_->setText(QString::number(to_display_len(rh), 'f', dp));
             refresh_sketch_ui();
         }
     } else if (viewport_->sketch_tool == SketchToolKind::Arc) {
@@ -2843,6 +2908,7 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
             viewport_->sketch_mid_uv = uv;
             viewport_->sketch_has_mid_anchor = true;
         } else {
+            push_sketch_undo();
             const std::uint32_t aid = sketch_add_arc(active_sketch_,
                 sketch_arc_p0_.x, sketch_arc_p0_.y,
                 sketch_arc_p1_.x, sketch_arc_p1_.y,
@@ -2863,18 +2929,22 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
             viewport_->sketch_drawing_anchor = true;
             viewport_->sketch_anchor_uv = uv;
         } else {
-            const double rad = parse_number_expr(edit_slot_rad_->text()).value_or(6.0);
+            push_sketch_undo();
+            const double rad = parse_length_mm(edit_slot_rad_->text()).value_or(6.0);
             const std::uint32_t sid = sketch_add_slot(active_sketch_,
                 sketch_line_prev_uv_.x, sketch_line_prev_uv_.y, uv.x, uv.y, std::max(0.5, rad), false, false);
             active_sketch_ent_id_ = sid;
             viewport_->selected_sketch_ent_id = sid;
             sketch_line_has_prev_ = false;
             viewport_->sketch_drawing_anchor = false;
-            edit_slot_len_->setText(QString::number(std::hypot(uv.x - sketch_line_prev_uv_.x, uv.y - sketch_line_prev_uv_.y), 'f', 2));
+            edit_slot_len_->setText(QString::number(to_display_len(std::hypot(uv.x - sketch_line_prev_uv_.x, uv.y - sketch_line_prev_uv_.y)), 'f', unit_inches_ ? 3 : 2));
             refresh_sketch_ui();
         }
     } else if (viewport_->sketch_tool == SketchToolKind::Trim) {
+        const auto snapshot = active_sketch_;
         if (sketch_trim_at(active_sketch_, uv)) {
+            sketch_undo_stack_.push_back(snapshot);
+            sketch_redo_stack_.clear();
             refresh_sketch_ui();
         }
     } else if (viewport_->sketch_tool == SketchToolKind::Select) {
@@ -2948,11 +3018,19 @@ void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
     if (viewport_->overlay()) viewport_->overlay()->update();
 }
 
-void StudioWindow::handle_sketch_live_drag(tcad::Vec2 uv, bool) {
-    if (selected_sketch_pt_id_ == 0) return;
+void StudioWindow::handle_sketch_live_drag(tcad::Vec2 uv, bool finished) {
+    if (selected_sketch_pt_id_ == 0) {
+        if (finished) sketch_live_drag_pushed_ = false;
+        return;
+    }
+    if (!sketch_live_drag_pushed_) {
+        push_sketch_undo();
+        sketch_live_drag_pushed_ = true;
+    }
     if (sketch_drag_point_solved(active_sketch_, selected_sketch_pt_id_, uv)) {
         refresh_sketch_ui();
     }
+    if (finished) sketch_live_drag_pushed_ = false;
 }
 
 void StudioWindow::handle_sketch_dim_tap(std::uint32_t con_id) {
@@ -3072,11 +3150,14 @@ void StudioWindow::apply_sketch_constraint(const std::string& kind) {
         return;
     }
 
+    const auto snapshot = active_sketch_;
     std::string err;
     if (!sketch_try_add_constraint(active_sketch_, cn, err)) {
         show_error(QString::fromStdString(err));
         return;
     }
+    sketch_undo_stack_.push_back(snapshot);
+    sketch_redo_stack_.clear();
     selected_sketch_ent_ids_.clear();
     selected_sketch_pt_id_ = 0;
     viewport_->selected_sketch_ent_ids.clear();
@@ -3111,17 +3192,168 @@ std::uint32_t StudioWindow::default_pattern_target_id() const {
     return 0;
 }
 
+QString StudioWindow::unit_tag() const {
+    return unit_inches_ ? "in" : "mm";
+}
+
+double StudioWindow::to_display_len(double mm) const {
+    return unit_inches_ ? (mm / 25.4) : mm;
+}
+
+std::optional<double> StudioWindow::parse_length_mm(const QString& raw) const {
+    QString s = raw.trimmed();
+    if (s.isEmpty()) return std::nullopt;
+    double scale = unit_inches_ ? 25.4 : 1.0;
+    const QString low = s.toLower();
+    if (low.endsWith("inches")) { s = s.left(s.size() - 6).trimmed(); scale = 25.4; }
+    else if (low.endsWith("inch")) { s = s.left(s.size() - 4).trimmed(); scale = 25.4; }
+    else if (low.endsWith("in")) { s = s.left(s.size() - 2).trimmed(); scale = 25.4; }
+    else if (low.endsWith("\"")) { s = s.left(s.size() - 1).trimmed(); scale = 25.4; }
+    else if (low.endsWith("mm")) { s = s.left(s.size() - 2).trimmed(); scale = 1.0; }
+    else if (low.endsWith("cm")) { s = s.left(s.size() - 2).trimmed(); scale = 10.0; }
+    else if (low.endsWith("m") && !low.endsWith("mm") && !low.endsWith("cm")) { s = s.left(s.size() - 1).trimmed(); scale = 1000.0; }
+    const auto v = parse_number_expr(s);
+    if (!v) return std::nullopt;
+    return (*v) * scale;
+}
+
+void StudioWindow::refresh_unit_labels() {
+    const QString u = unit_tag();
+    if (lbl_rect_w_) lbl_rect_w_->setText(QString("W (%1)").arg(u));
+    if (lbl_circle_dia_) lbl_circle_dia_->setText(QString("Dia (%1)").arg(u));
+    if (lbl_line_len_) lbl_line_len_->setText(QString("Length (%1)").arg(u));
+    if (lbl_slot_len_) lbl_slot_len_->setText(QString("Center Dist (%1)").arg(u));
+    if (lbl_arc_rad_) lbl_arc_rad_->setText(QString("Arc Radius (%1)").arg(u));
+    if (lbl_pat_sx_) lbl_pat_sx_->setText(QString("Spacing 1 (%1)").arg(u));
+    if (lbl_pat_sy_) lbl_pat_sy_->setText(QString("Spacing 2 (%1)").arg(u));
+    if (!viewport_->sketch_mode) {
+        if (edit_sketch_w_) edit_sketch_w_->setText(unit_inches_ ? "2" : "60");
+        if (edit_sketch_h_) edit_sketch_h_->setText(unit_inches_ ? "1.5" : "40");
+        if (edit_circle_dia_) edit_circle_dia_->setText(unit_inches_ ? "0.5" : "10");
+        if (edit_circle_x_) edit_circle_x_->setText(unit_inches_ ? "1" : "20");
+        if (edit_circle_y_) edit_circle_y_->setText(unit_inches_ ? "1" : "20");
+        if (edit_line_len_) edit_line_len_->setText(unit_inches_ ? "1" : "30");
+        if (edit_slot_len_) edit_slot_len_->setText(unit_inches_ ? "1.5" : "40");
+        if (edit_slot_rad_) edit_slot_rad_->setText(unit_inches_ ? "0.25" : "6");
+        if (edit_arc_rad_) edit_arc_rad_->setText(unit_inches_ ? "1" : "20");
+    }
+    if (op_panel_ && op_panel_->isVisible() && lbl_op_title_) {
+        QString t = lbl_op_title_->text();
+        if (unit_inches_) t.replace("(mm)", "(in)");
+        else t.replace("(in)", "(mm)");
+        lbl_op_title_->setText(t);
+    }
+}
+
+void StudioWindow::push_sketch_undo() {
+    sketch_undo_stack_.push_back(active_sketch_);
+    if (sketch_undo_stack_.size() > 100) sketch_undo_stack_.erase(sketch_undo_stack_.begin());
+    sketch_redo_stack_.clear();
+}
+
+void StudioWindow::sketch_undo() {
+    viewport_->reset_sketch_interaction();
+    if (sketch_undo_stack_.empty()) {
+        show_toast("Nothing to undo in sketch");
+        return;
+    }
+    sketch_redo_stack_.push_back(active_sketch_);
+    active_sketch_ = std::move(sketch_undo_stack_.back());
+    sketch_undo_stack_.pop_back();
+    active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
+    selected_sketch_ent_ids_.clear();
+    selected_sketch_pt_id_ = 0;
+    viewport_->selected_sketch_ent_id = active_sketch_ent_id_;
+    viewport_->selected_sketch_ent_ids.clear();
+    viewport_->selected_sketch_pt_id = 0;
+    refresh_sketch_ui();
+    show_toast("Sketch Undo");
+}
+
+void StudioWindow::sketch_redo() {
+    viewport_->reset_sketch_interaction();
+    if (sketch_redo_stack_.empty()) {
+        show_toast("Nothing to redo in sketch");
+        return;
+    }
+    sketch_undo_stack_.push_back(active_sketch_);
+    active_sketch_ = std::move(sketch_redo_stack_.back());
+    sketch_redo_stack_.pop_back();
+    active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
+    selected_sketch_ent_ids_.clear();
+    selected_sketch_pt_id_ = 0;
+    viewport_->selected_sketch_ent_id = active_sketch_ent_id_;
+    viewport_->selected_sketch_ent_ids.clear();
+    viewport_->selected_sketch_pt_id = 0;
+    refresh_sketch_ui();
+    show_toast("Sketch Redo");
+}
+
+void StudioWindow::update_extrude_dir_preview() {
+    viewport_->extrude_dir_preview.active = false;
+    if (!viewport_->sketch_mode) {
+        if (viewport_->overlay()) viewport_->overlay()->update();
+        return;
+    }
+    if (op_mode_ != OpMode::ExtrudeBoss && op_mode_ != OpMode::CutProfile) {
+        if (viewport_->overlay()) viewport_->overlay()->update();
+        return;
+    }
+    const auto& pl = viewport_->sketch_plane;
+    double cx = 0.0, cy = 0.0;
+    int cnt = 0;
+    for (const auto& pt : active_sketch_.points) { cx += pt.x; cy += pt.y; ++cnt; }
+    if (cnt > 0) { cx /= cnt; cy /= cnt; }
+    const tcad::Vec3 origin{
+        pl.origin.x + pl.u.x * cx + pl.v.x * cy,
+        pl.origin.y + pl.u.y * cx + pl.v.y * cy,
+        pl.origin.z + pl.u.z * cx + pl.v.z * cy
+    };
+    const bool is_cut = (op_mode_ == OpMode::CutProfile);
+    tcad::Vec3 dir = pl.normal;
+    if (is_cut) {
+        if (active_sketch_.plane_mode == "Face") {
+            dir = {-pl.normal.x, -pl.normal.y, -pl.normal.z};
+        } else {
+            const auto& bm = viewport_->mesh();
+            if (bm.has_shape) {
+                const double xs[2] = {bm.bbox_min.x, bm.bbox_max.x};
+                const double ys[2] = {bm.bbox_min.y, bm.bbox_max.y};
+                const double zs[2] = {bm.bbox_min.z, bm.bbox_max.z};
+                double mn = 1e18, mx = -1e18;
+                for (double x : xs) for (double y : ys) for (double z : zs) {
+                    const double p = (x - pl.origin.x) * pl.normal.x + (y - pl.origin.y) * pl.normal.y + (z - pl.origin.z) * pl.normal.z;
+                    mn = std::min(mn, p); mx = std::max(mx, p);
+                }
+                if (mx > 1e-3 && mn >= -1e-3) dir = pl.normal;
+                else if (mn < -1e-3 && mx <= 1e-3) dir = {-pl.normal.x, -pl.normal.y, -pl.normal.z};
+                else if (-mn > mx) dir = {-pl.normal.x, -pl.normal.y, -pl.normal.z};
+            } else {
+                dir = {-pl.normal.x, -pl.normal.y, -pl.normal.z};
+            }
+        }
+    }
+    if (op_flip_direction_) dir = {-dir.x, -dir.y, -dir.z};
+    viewport_->extrude_dir_preview.active = true;
+    viewport_->extrude_dir_preview.is_cut = is_cut;
+    viewport_->extrude_dir_preview.origin = origin;
+    viewport_->extrude_dir_preview.dir = dir;
+    viewport_->extrude_dir_preview.length = std::max(14.0, viewport_->dist * 0.16);
+    if (viewport_->overlay()) viewport_->overlay()->update();
+}
+
 void StudioWindow::apply_sketch_param_inputs() {
     clear_error();
     if (viewport_->sketch_tool == SketchToolKind::Rect) {
-        const auto w = parse_number_expr(edit_sketch_w_->text());
-        const auto h = parse_number_expr(edit_sketch_h_->text());
-        const auto x = parse_number_expr(edit_sketch_x_->text());
-        const auto y = parse_number_expr(edit_sketch_y_->text());
+        const auto w = parse_length_mm(edit_sketch_w_->text());
+        const auto h = parse_length_mm(edit_sketch_h_->text());
+        const auto x = parse_length_mm(edit_sketch_x_->text());
+        const auto y = parse_length_mm(edit_sketch_y_->text());
         if (!w || !h || *w <= 0.0 || *h <= 0.0) {
             show_error("Rectangle width and height must be positive numbers");
             return;
         }
+        push_sketch_undo();
         const double ox = x.value_or(0.0), oy = y.value_or(0.0);
         if (active_sketch_ent_id_ != 0 && sketch_update_rect(active_sketch_, active_sketch_ent_id_, ox, oy, *w, *h, true, true)) {
             // updated existing rect
@@ -3132,13 +3364,14 @@ void StudioWindow::apply_sketch_param_inputs() {
         refresh_sketch_ui();
         viewport_->fit_sketch_to_free_rect();
     } else if (viewport_->sketch_tool == SketchToolKind::Circle) {
-        const auto dia = parse_number_expr(edit_circle_dia_->text());
-        const auto cx = parse_number_expr(edit_circle_x_->text());
-        const auto cy = parse_number_expr(edit_circle_y_->text());
+        const auto dia = parse_length_mm(edit_circle_dia_->text());
+        const auto cx = parse_length_mm(edit_circle_x_->text());
+        const auto cy = parse_length_mm(edit_circle_y_->text());
         if (!dia || *dia <= 0.0) {
             show_error("Circle diameter must be a positive number");
             return;
         }
+        push_sketch_undo();
         const double x = cx.value_or(0.0), y = cy.value_or(0.0);
         if (active_sketch_ent_id_ != 0 && sketch_update_circle(active_sketch_, active_sketch_ent_id_, x, y, *dia, true, true)) {
             // updated existing circle
@@ -3149,13 +3382,14 @@ void StudioWindow::apply_sketch_param_inputs() {
         refresh_sketch_ui();
         viewport_->fit_sketch_to_free_rect();
     } else if (viewport_->sketch_tool == SketchToolKind::Line) {
-        const auto len = parse_number_expr(edit_line_len_->text());
+        const auto len = parse_length_mm(edit_line_len_->text());
         if (!len || *len <= 0.0) {
             show_error("Line length must be positive");
             return;
         }
         for (auto& e : active_sketch_.entities) {
             if (e.id == active_sketch_ent_id_ && e.kind == "Line") {
+                push_sketch_undo();
                 e.has_dim_size = true;
                 e.dim_size = *len;
                 refresh_sketch_ui();
@@ -3163,12 +3397,13 @@ void StudioWindow::apply_sketch_param_inputs() {
             }
         }
     } else if (viewport_->sketch_tool == SketchToolKind::Slot) {
-        const auto slen = parse_number_expr(edit_slot_len_->text());
-        const auto srad = parse_number_expr(edit_slot_rad_->text());
+        const auto slen = parse_length_mm(edit_slot_len_->text());
+        const auto srad = parse_length_mm(edit_slot_rad_->text());
         if (!slen || !srad || *slen <= 0.0 || *srad <= 0.0) {
             show_error("Slot center distance and radius must be positive");
             return;
         }
+        push_sketch_undo();
         if (active_sketch_ent_id_ != 0 && sketch_update_slot(active_sketch_, active_sketch_ent_id_, *slen, *srad)) {
             // updated existing slot
         } else {
@@ -3178,12 +3413,15 @@ void StudioWindow::apply_sketch_param_inputs() {
         refresh_sketch_ui();
         viewport_->fit_sketch_to_free_rect();
     } else if (viewport_->sketch_tool == SketchToolKind::Arc) {
-        const auto arad = parse_number_expr(edit_arc_rad_->text());
+        const auto arad = parse_length_mm(edit_arc_rad_->text());
         if (!arad || *arad <= 0.0) {
             show_error("Arc radius must be a positive number");
             return;
         }
+        const auto snapshot = active_sketch_;
         if (active_sketch_ent_id_ != 0 && sketch_update_arc_radius(active_sketch_, active_sketch_ent_id_, *arad)) {
+            sketch_undo_stack_.push_back(snapshot);
+            sketch_redo_stack_.clear();
             refresh_sketch_ui();
         } else {
             show_error("Draw an arc first (3 taps), then apply a new radius");
@@ -3215,10 +3453,39 @@ void StudioWindow::refresh_sketch_ui() {
 void StudioWindow::start_op(OpMode mode, const QString& title, double initial_val) {
     clear_error();
     op_mode_ = mode;
-    lbl_op_title_->setText(title);
-    edit_op_value_->setText(QString::number(initial_val, 'g', 6));
+    if (mode != OpMode::EditFeatureValue) op_flip_direction_ = false;
+    const bool is_angle_op = title.contains("(deg)", Qt::CaseInsensitive) || mode == OpMode::Revolve || mode == OpMode::CircularPattern;
+    QString disp_title = title;
+    if (!is_angle_op && unit_inches_) disp_title.replace("(mm)", "(in)");
+    lbl_op_title_->setText(disp_title);
+
+    double disp_val = initial_val;
+    if (!is_angle_op && unit_inches_) {
+        if (mode == OpMode::ExtrudeBoss) disp_val = 0.5;
+        else if (mode == OpMode::CutProfile) disp_val = 0.25;
+        else if (mode == OpMode::Fillet || mode == OpMode::Chamfer) disp_val = 0.2;
+        else if (mode == OpMode::Shell) disp_val = 0.1;
+        else if (mode == OpMode::PushPull) disp_val = 0.1;
+        else if (mode == OpMode::DatumPlane) disp_val = 0.5;
+        else disp_val = to_display_len(initial_val);
+    }
+    edit_op_value_->setText(QString::number(disp_val, 'g', 6));
     edit_op_value_->setEnabled(true);
-    cut_mode_row_->setVisible(mode == OpMode::CutProfile);
+
+    bool edit_is_extrude = false;
+    if (mode == OpMode::EditFeatureValue) {
+        if (const auto* fn = session_.doc().find_feature(edit_feature_id_)) {
+            edit_is_extrude = (fn->type == tcad::FeatureType::SketchExtrude || fn->type == tcad::FeatureType::BaseExtrude);
+        }
+    }
+    const bool show_flip_row = (mode == OpMode::CutProfile || mode == OpMode::ExtrudeBoss || edit_is_extrude);
+    cut_mode_row_->setVisible(show_flip_row);
+    btn_op_cut_blind_->setVisible(mode == OpMode::CutProfile);
+    btn_op_cut_through_->setVisible(mode == OpMode::CutProfile);
+    if (btn_op_flip_) {
+        btn_op_flip_->setVisible(show_flip_row);
+        btn_op_flip_->setProperty("accent", op_flip_direction_);
+    }
     if (mirror_mode_row_) mirror_mode_row_->setVisible(mode == OpMode::Mirror);
     if (mode == OpMode::CutProfile) {
         btn_op_cut_blind_->setProperty("accent", !cut_through_);
@@ -3231,6 +3498,7 @@ void StudioWindow::start_op(OpMode mode, const QString& title, double initial_va
     op_panel_->setVisible(true);
     apply_theme();
     update_hud_layout();
+    update_extrude_dir_preview();
     edit_op_value_->setFocus();
     edit_op_value_->selectAll();
 }
@@ -3239,19 +3507,20 @@ void StudioWindow::commit_op() {
     const OpMode mode = op_mode_;
     if (mode == OpMode::None) return;
 
-    const auto parsed = parse_number_expr(edit_op_value_->text());
-    double val_mm = parsed.value_or(0.0);
-    if (unit_inches_ && parsed.has_value() &&
-        mode != OpMode::Revolve && mode != OpMode::CircularPattern &&
-        mode != OpMode::AddConstraintDim && mode != OpMode::EditConstraintDim) {
-        val_mm *= 25.4;
-    }
+    const bool is_angle_op = (lbl_op_title_ && lbl_op_title_->text().contains("(deg)", Qt::CaseInsensitive)) ||
+                             mode == OpMode::Revolve || mode == OpMode::CircularPattern;
+    const auto parsed_raw = parse_number_expr(edit_op_value_->text());
+    const auto parsed_len = parse_length_mm(edit_op_value_->text());
+    const bool has_val = is_angle_op ? parsed_raw.has_value() : parsed_len.has_value();
+    const double val_mm = is_angle_op ? parsed_raw.value_or(0.0) : parsed_len.value_or(0.0);
 
     if (mode == OpMode::ExtrudeBoss) {
-        if (!parsed || val_mm <= 0.0) { show_error("Extrude height must be greater than zero"); return; }
+        if (!has_val || val_mm <= 0.0) { show_error("Extrude height must be greater than zero"); return; }
         const std::string name = session_.is_empty() ? "Base Extrude" : "Extrude Boss";
-        session_.add_sketch_extrude(active_sketch_, "Boss", val_mm, name);
+        session_.add_sketch_extrude(active_sketch_, "Boss", val_mm, name, op_flip_direction_);
         op_mode_ = OpMode::None;
+        op_flip_direction_ = false;
+        viewport_->extrude_dir_preview.active = false;
         op_panel_->setVisible(false);
         close_numpad();
         exit_sketch_mode();
@@ -3259,11 +3528,13 @@ void StudioWindow::commit_op() {
         sync_viewport_from_session(session_.doc().features.size() == 1);
         schedule_autosave();
     } else if (mode == OpMode::CutProfile) {
-        if (!cut_through_ && (!parsed || val_mm <= 0.0)) { show_error("Cut depth must be greater than zero"); return; }
+        if (!cut_through_ && (!has_val || val_mm <= 0.0)) { show_error("Cut depth must be greater than zero"); return; }
         const std::string op = cut_through_ ? "CutThrough" : "CutBlind";
         const std::string name = cut_through_ ? "Cut Through" : "Cut Pocket";
-        session_.add_sketch_extrude(active_sketch_, op, cut_through_ ? 10.0 : val_mm, name);
+        session_.add_sketch_extrude(active_sketch_, op, cut_through_ ? 10.0 : val_mm, name, op_flip_direction_);
         op_mode_ = OpMode::None;
+        op_flip_direction_ = false;
+        viewport_->extrude_dir_preview.active = false;
         op_panel_->setVisible(false);
         close_numpad();
         exit_sketch_mode();
@@ -3271,7 +3542,7 @@ void StudioWindow::commit_op() {
         sync_viewport_from_session(false);
         schedule_autosave();
     } else if (mode == OpMode::Revolve) {
-        if (!parsed || val_mm <= 0.0 || val_mm > 360.0) { show_error("Revolve angle must be between 1 and 360 degrees"); return; }
+        if (!parsed_raw || val_mm <= 0.0 || val_mm > 360.0) { show_error("Revolve angle must be between 1 and 360 degrees"); return; }
         std::string axis = "Y";
         for (const auto& e : active_sketch_.entities) {
             if (e.construction && e.kind == "Line") { axis = "Line:" + std::to_string(e.id); break; }
@@ -3312,7 +3583,7 @@ void StudioWindow::commit_op() {
         sync_viewport_from_session(false);
         schedule_autosave();
     } else if (mode == OpMode::CircularPattern) {
-        if (!parsed || *parsed < 2.0) { show_error("Circular pattern count must be at least 2"); return; }
+        if (!parsed_raw || *parsed_raw < 2.0) { show_error("Circular pattern count must be at least 2"); return; }
         tcad::Vec3 origin{0.0, 0.0, 0.0};
 #ifdef TCAD_HAS_OCCT
         const auto& oc = session_.outcome();
@@ -3321,7 +3592,7 @@ void StudioWindow::commit_op() {
             origin.y = 0.5 * (oc.bbox_min[1] + oc.bbox_max[1]);
         }
 #endif
-        session_.add_circular_pattern(pattern_target_fid_, static_cast<std::uint32_t>(std::round(*parsed)), origin, {0.0, 0.0, 1.0}, 360.0);
+        session_.add_circular_pattern(pattern_target_fid_, static_cast<std::uint32_t>(std::round(*parsed_raw)), origin, {0.0, 0.0, 1.0}, 360.0);
         op_mode_ = OpMode::None;
         op_panel_->setVisible(false);
         close_numpad();
@@ -3344,7 +3615,7 @@ void StudioWindow::commit_op() {
         sync_viewport_from_session(false);
         schedule_autosave();
     } else if (mode == OpMode::DatumPlane) {
-        if (!parsed) { show_error("Enter a valid offset in mm"); return; }
+        if (!has_val) { show_error(QString("Enter a valid offset in %1").arg(unit_tag())); return; }
         std::string base_mode = "XY";
         std::string base_ref;
         if (!selected_refs_.empty()) {
@@ -3358,7 +3629,7 @@ void StudioWindow::commit_op() {
         sync_viewport_from_session(false);
         schedule_autosave();
     } else if (mode == OpMode::AddConstraintDim) {
-        if (!parsed || *parsed <= 0.0) { show_error("Dimension value must be greater than zero"); return; }
+        if (!has_val || val_mm <= 0.0) { show_error("Dimension value must be greater than zero"); return; }
         auto find_ent = [&](std::uint32_t id) -> const tcad::SketchEntityData* {
             for (const auto& e : active_sketch_.entities) if (e.id == id) return &e;
             return nullptr;
@@ -3367,7 +3638,7 @@ void StudioWindow::commit_op() {
         const tcad::SketchEntityData* e1 = (selected_sketch_ent_ids_.size() >= 2) ? find_ent(selected_sketch_ent_ids_[0]) : nullptr;
         tcad::SketchConstraintData cn;
         cn.kind = pending_con_kind_;
-        cn.value = *parsed;
+        cn.value = val_mm;
         if (pending_con_kind_ == "Distance" && e0 && e0->kind == "Line") {
             cn.a = e0->p0; cn.b = e0->p1; cn.ent0 = e0->id;
         } else if (pending_con_kind_ == "Radius" && e0) {
@@ -3379,11 +3650,14 @@ void StudioWindow::commit_op() {
             show_error("No valid sketch entity selected for dimension");
             return;
         }
+        const auto snapshot = active_sketch_;
         std::string err;
         if (!sketch_try_add_constraint(active_sketch_, cn, err)) {
             show_error(QString::fromStdString(err));
             return;
         }
+        sketch_undo_stack_.push_back(snapshot);
+        sketch_redo_stack_.clear();
         op_mode_ = OpMode::None;
         op_panel_->setVisible(false);
         close_numpad();
@@ -3394,19 +3668,22 @@ void StudioWindow::commit_op() {
         refresh_sketch_ui();
         update_hud_layout();
     } else if (mode == OpMode::EditConstraintDim) {
-        if (!parsed || *parsed <= 0.0) { show_error("Dimension value must be greater than zero"); return; }
+        if (!has_val || val_mm <= 0.0) { show_error("Dimension value must be greater than zero"); return; }
+        const auto snapshot = active_sketch_;
         std::string err;
-        if (!sketch_update_constraint_value(active_sketch_, editing_con_id_, *parsed, err)) {
+        if (!sketch_update_constraint_value(active_sketch_, editing_con_id_, val_mm, err)) {
             show_error(QString::fromStdString(err));
             return;
         }
+        sketch_undo_stack_.push_back(snapshot);
+        sketch_redo_stack_.clear();
         op_mode_ = OpMode::None;
         op_panel_->setVisible(false);
         close_numpad();
         refresh_sketch_ui();
         update_hud_layout();
     } else if (mode == OpMode::Fillet || mode == OpMode::Chamfer) {
-        if (!parsed || val_mm <= 0.0) { show_error("Size must be greater than zero"); return; }
+        if (!has_val || val_mm <= 0.0) { show_error("Size must be greater than zero"); return; }
         std::vector<std::string> edge_refs;
 #ifdef TCAD_HAS_OCCT
         for (const auto& r : selected_refs_) {
@@ -3423,7 +3700,7 @@ void StudioWindow::commit_op() {
         sync_viewport_from_session(false);
         schedule_autosave();
     } else if (mode == OpMode::PushPull) {
-        if (!parsed) { show_error("Enter a valid offset in mm"); return; }
+        if (!has_val) { show_error(QString("Enter a valid offset in %1").arg(unit_tag())); return; }
         if (selected_refs_.empty()) { show_error("Select a planar face first"); return; }
         session_.add_push_pull(selected_refs_[0], val_mm);
         op_mode_ = OpMode::None;
@@ -3433,7 +3710,7 @@ void StudioWindow::commit_op() {
         sync_viewport_from_session(false);
         schedule_autosave();
     } else if (mode == OpMode::Shell) {
-        if (!parsed || val_mm <= 0.0) { show_error("Wall thickness must be greater than zero"); return; }
+        if (!has_val || val_mm <= 0.0) { show_error("Wall thickness must be greater than zero"); return; }
         std::vector<std::string> face_refs;
 #ifdef TCAD_HAS_OCCT
         for (const auto& r : selected_refs_) {
@@ -3449,13 +3726,15 @@ void StudioWindow::commit_op() {
         sync_viewport_from_session(false);
         schedule_autosave();
     } else if (mode == OpMode::EditFeatureValue) {
-        if (!parsed) { show_error("Enter a valid number"); return; }
+        if (!has_val) { show_error("Enter a valid number"); return; }
         std::string err;
+        session_.set_feature_flip(edit_feature_id_, op_flip_direction_, err);
         if (!session_.edit_feature_value(edit_feature_id_, val_mm, err)) {
             show_error(QString::fromStdString(err));
             return;
         }
         op_mode_ = OpMode::None;
+        op_flip_direction_ = false;
         op_panel_->setVisible(false);
         close_numpad();
         sync_viewport_from_session(false);
@@ -3465,8 +3744,11 @@ void StudioWindow::commit_op() {
 
 void StudioWindow::cancel_op() {
     op_mode_ = OpMode::None;
+    op_flip_direction_ = false;
+    viewport_->extrude_dir_preview.active = false;
     op_panel_->setVisible(false);
     close_numpad();
+    if (viewport_->overlay()) viewport_->overlay()->update();
     update_hud_layout();
 }
 
@@ -3538,6 +3820,32 @@ void StudioWindow::toggle_measure_mode(bool active) {
 void StudioWindow::refresh_measure_ui() {
     viewport_->measure_overlay = {};
     if (!measure_mode_) return;
+    auto fmt_meas = [this](const std::string& raw) -> QString {
+        QString s = QString::fromStdString(raw);
+        if (!unit_inches_) return s;
+        static const QRegularExpression re_mm2(R"((-?\d+(?:\.\d+)?)\s*mm2\b)");
+        QString out;
+        int last = 0;
+        auto it2 = re_mm2.globalMatch(s);
+        while (it2.hasNext()) {
+            const auto m = it2.next();
+            out += s.mid(last, m.capturedStart() - last);
+            out += QString::number(m.captured(1).toDouble() / 645.16, 'f', 3) + " in2";
+            last = m.capturedEnd();
+        }
+        out += s.mid(last);
+        s = out; out.clear(); last = 0;
+        static const QRegularExpression re_mm(R"((-?\d+(?:\.\d+)?)\s*mm\b)");
+        auto it = re_mm.globalMatch(s);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            out += s.mid(last, m.capturedStart() - last);
+            out += QString::number(m.captured(1).toDouble() / 25.4, 'f', 3) + " in";
+            last = m.capturedEnd();
+        }
+        out += s.mid(last);
+        return out;
+    };
 #ifdef TCAD_HAS_OCCT
     if (selected_refs_.empty()) {
         set_label_accessible(lbl_measure_result_, "Measurement Result", "Tap 1 or 2 faces or edges to measure");
@@ -3545,24 +3853,28 @@ void StudioWindow::refresh_measure_ui() {
     } else if (selected_refs_.size() == 1) {
         const auto m = session_.measure_single(selected_refs_[0]);
         if (m.valid) {
-            set_label_accessible(lbl_measure_result_, "Measurement Result", QString::fromStdString(m.summary));
-            set_label_accessible(lbl_measure_details_, "Measurement Details", QString::fromStdString(m.details));
+            const QString sum = fmt_meas(m.summary);
+            const QString det = fmt_meas(m.details);
+            set_label_accessible(lbl_measure_result_, "Measurement Result", sum);
+            set_label_accessible(lbl_measure_details_, "Measurement Details", det);
             viewport_->measure_overlay.active = true;
             viewport_->measure_overlay.has_points = m.has_points;
             viewport_->measure_overlay.pt_a = {m.pt_a[0], m.pt_a[1], m.pt_a[2]};
             viewport_->measure_overlay.pt_b = {m.pt_b[0], m.pt_b[1], m.pt_b[2]};
-            viewport_->measure_overlay.label = QString::fromStdString(m.summary);
+            viewport_->measure_overlay.label = sum;
         }
     } else {
         const auto m = session_.measure_pair(selected_refs_[0], selected_refs_[1]);
         if (m.valid) {
-            set_label_accessible(lbl_measure_result_, "Measurement Result", QString::fromStdString(m.summary));
-            set_label_accessible(lbl_measure_details_, "Measurement Details", QString::fromStdString(m.details));
+            const QString sum = fmt_meas(m.summary);
+            const QString det = fmt_meas(m.details);
+            set_label_accessible(lbl_measure_result_, "Measurement Result", sum);
+            set_label_accessible(lbl_measure_details_, "Measurement Details", det);
             viewport_->measure_overlay.active = true;
             viewport_->measure_overlay.has_points = m.has_points;
             viewport_->measure_overlay.pt_a = {m.pt_a[0], m.pt_a[1], m.pt_a[2]};
             viewport_->measure_overlay.pt_b = {m.pt_b[0], m.pt_b[1], m.pt_b[2]};
-            viewport_->measure_overlay.label = QString::fromStdString(m.summary);
+            viewport_->measure_overlay.label = sum;
         }
     }
 #endif
@@ -4233,12 +4545,8 @@ void StudioWindow::keyPressEvent(QKeyEvent* e) {
 
     if ((mods & Qt::ControlModifier) && k == Qt::Key_Z) {
         if (viewport_->sketch_mode) {
-            viewport_->reset_sketch_interaction();
-            if (!active_sketch_.entities.empty()) {
-                sketch_delete_entity(active_sketch_, active_sketch_.entities.back().id);
-                active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
-                refresh_sketch_ui();
-            }
+            if (mods & Qt::ShiftModifier) sketch_redo();
+            else sketch_undo();
             return;
         }
         if (mods & Qt::ShiftModifier) {
@@ -4249,6 +4557,10 @@ void StudioWindow::keyPressEvent(QKeyEvent* e) {
         return;
     }
     if ((mods & Qt::ControlModifier) && k == Qt::Key_Y) {
+        if (viewport_->sketch_mode) {
+            sketch_redo();
+            return;
+        }
         if (session_.redo()) { sync_viewport_from_session(false); schedule_autosave(); show_toast("Redo"); }
         return;
     }
@@ -4267,7 +4579,10 @@ void StudioWindow::keyPressEvent(QKeyEvent* e) {
     }
     if (k == Qt::Key_Delete) {
         if (viewport_->sketch_mode && active_sketch_ent_id_ != 0) {
+            const auto snapshot = active_sketch_;
             if (sketch_delete_entity(active_sketch_, active_sketch_ent_id_)) {
+                sketch_undo_stack_.push_back(snapshot);
+                sketch_redo_stack_.clear();
                 active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
                 refresh_sketch_ui();
             }

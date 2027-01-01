@@ -948,7 +948,7 @@ bool DocumentSession::recover_autosave(std::string& err_out) {
 }
 
 std::uint32_t DocumentSession::add_sketch_extrude(
-    const tcad::SketchData& sk, const std::string& op, double depth_mm, const std::string& name)
+    const tcad::SketchData& sk, const std::string& op, double depth_mm, const std::string& name, bool flip_direction)
 {
     push_undo();
     tcad::FeatureNode fn;
@@ -958,12 +958,25 @@ std::uint32_t DocumentSession::add_sketch_extrude(
     fn.has_sketch = true;
     fn.sketch = sk;
     fn.extrude_op = op;
+    fn.flip_direction = flip_direction;
     fn.height_or_depth = depth_mm;
     doc_.features.push_back(std::move(fn));
     doc_.rollback_count = doc_.features.size();
     dirty_ = true;
     rebuild();
     return doc_.features.back().id;
+}
+
+bool DocumentSession::set_feature_flip(std::uint32_t fid, bool flip_direction, std::string& err_out) {
+    auto* f = doc_.find_feature(fid);
+    if (!f) { err_out = "Feature not found"; return false; }
+    if (f->flip_direction == flip_direction) return true;
+    push_undo();
+    f = doc_.find_feature(fid);
+    f->flip_direction = flip_direction;
+    dirty_ = true;
+    rebuild();
+    return true;
 }
 
 std::uint32_t DocumentSession::add_sketch_revolve(

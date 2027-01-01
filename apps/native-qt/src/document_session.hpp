@@ -75,7 +75,8 @@ public:
     bool recover_autosave(std::string& err_out);
 
     // Feature commands
-    std::uint32_t add_sketch_extrude(const tcad::SketchData& sk, const std::string& op, double depth_mm, const std::string& name);
+    std::uint32_t add_sketch_extrude(const tcad::SketchData& sk, const std::string& op, double depth_mm, const std::string& name, bool flip_direction = false);
+    bool set_feature_flip(std::uint32_t fid, bool flip_direction, std::string& err_out);
     std::uint32_t add_sketch_revolve(const tcad::SketchData& sk, const std::string& axis, double angle_deg, const std::string& op, const std::string& name);
     std::uint32_t add_linear_pattern(std::uint32_t target_fid, std::uint32_t count_x, std::uint32_t count_y, double spacing_x, double spacing_y,
                                      const tcad::Vec3& axis_x = {1, 0, 0}, const tcad::Vec3& axis_y = {0, 1, 0});

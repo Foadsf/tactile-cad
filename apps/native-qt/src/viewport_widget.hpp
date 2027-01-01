@@ -93,6 +93,14 @@ struct SketchDimPill {
     QString text;
 };
 
+struct ExtrudeDirPreview {
+    bool active{false};
+    bool is_cut{false};
+    tcad::Vec3 origin{0, 0, 0};
+    tcad::Vec3 dir{0, 0, 1};
+    double length{20.0};
+};
+
 // Interactive 3D Orientation ViewCube Widget
 class ViewCubeWidget : public QWidget {
 public:
@@ -143,6 +151,7 @@ public:
     double dist{128.0};
     tcad::Vec3 target{30.0, 20.0, 5.0};
     bool dark_theme{false};
+    bool unit_inches{false};
     bool section_enabled{false};
     double section_z{10.0};
 
@@ -162,6 +171,9 @@ public:
 
     // Live 3D Pattern / Mirror preview copies (Part B: teal = hits part, red = misses part)
     std::vector<tcad::OcctPreviewCopy> pattern_previews;
+
+    // Live 3D Extrude / Cut direction preview arrow (S1)
+    ExtrudeDirPreview extrude_dir_preview;
 
     // Tappable 2D Sketch Dimension Pills (populated during overlay paint)
     std::vector<SketchDimPill> sketch_dim_pills;

@@ -229,6 +229,7 @@ struct FeatureNode {
     bool has_sketch{false};
     SketchData sketch;
     std::string extrude_op{"Boss"}; // "Boss" | "CutBlind" | "CutThrough"
+    bool flip_direction{false};
 
     // Persistent topological entity references (Fillet, Chamfer, Shell, FaceOffset)
     std::vector<std::string> target_refs;
@@ -870,6 +871,7 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
             o << (k ? ", " : "") << "[" << f.corner_radii[k].first << ", " << f.corner_radii[k].second << "]";
         }
         o << "],\n      \"extrude_op\": \"" << json_escape_str(f.extrude_op) << "\",\n"
+          << "      \"flip_direction\": " << (f.flip_direction ? "true" : "false") << ",\n"
           << "      \"offset_mm\": " << f.offset_mm << ",\n"
           << "      \"has_sketch\": " << (f.has_sketch ? "true" : "false") << ",\n"
           << "      \"target_refs\": [";
@@ -1027,6 +1029,7 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
             }
         }
         if (fv.has("extrude_op")) f.extrude_op = fv.at("extrude_op").as_str();
+        if (fv.has("flip_direction")) f.flip_direction = fv.at("flip_direction").as_bool();
         if (fv.has("offset_mm")) f.offset_mm = fv.at("offset_mm").as_num();
         if (fv.has("has_sketch")) f.has_sketch = fv.at("has_sketch").as_bool();
         if (fv.has("target_refs") && fv.at("target_refs").is_arr()) {

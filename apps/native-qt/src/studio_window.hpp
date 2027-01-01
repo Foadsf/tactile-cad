@@ -110,6 +110,14 @@ private:
     void handle_sketch_dim_tap(std::uint32_t con_id);
     void apply_sketch_constraint(const std::string& kind);
     void apply_sketch_param_inputs();
+    void push_sketch_undo();
+    void sketch_undo();
+    void sketch_redo();
+    void refresh_unit_labels();
+    QString unit_tag() const;
+    double to_display_len(double mm) const;
+    std::optional<double> parse_length_mm(const QString& raw) const;
+    void update_extrude_dir_preview();
     void close_popovers();
     std::uint32_t default_pattern_target_id() const;
     void start_op(OpMode mode, const QString& title, double initial_val);
@@ -156,6 +164,9 @@ private:
     bool editing_existing_sketch_{false};
     std::uint32_t editing_sketch_feature_id_{0};
     tcad::SketchData active_sketch_;
+    std::vector<tcad::SketchData> sketch_undo_stack_;
+    std::vector<tcad::SketchData> sketch_redo_stack_;
+    bool sketch_live_drag_pushed_{false};
     SketchSolveSummary active_sketch_summary_;
     std::uint32_t active_sketch_ent_id_{0};
     std::vector<std::uint32_t> selected_sketch_ent_ids_;
@@ -174,6 +185,7 @@ private:
     OpMode op_mode_{OpMode::None};
     PickRefMode pick_ref_mode_{PickRefMode::None};
     bool cut_through_{false};
+    bool op_flip_direction_{false};
     bool mirror_body_mode_{false};
     std::string mirror_plane_choice_{"MidX"};
     std::string mirror_plane_ref_;
@@ -252,20 +264,31 @@ private:
     QFrame* sketch_param_bar_{nullptr};
     QBoxLayout* sketch_param_layout_{nullptr};
     QWidget* rect_param_group_{nullptr};
+    QLabel* lbl_rect_w_{nullptr};
+    QLabel* lbl_rect_h_{nullptr};
+    QLabel* lbl_rect_x_{nullptr};
+    QLabel* lbl_rect_y_{nullptr};
     QLineEdit* edit_sketch_x_{nullptr};
     QLineEdit* edit_sketch_y_{nullptr};
     QLineEdit* edit_sketch_w_{nullptr};
     QLineEdit* edit_sketch_h_{nullptr};
     QWidget* circle_param_group_{nullptr};
+    QLabel* lbl_circle_dia_{nullptr};
+    QLabel* lbl_circle_x_{nullptr};
+    QLabel* lbl_circle_y_{nullptr};
     QLineEdit* edit_circle_dia_{nullptr};
     QLineEdit* edit_circle_x_{nullptr};
     QLineEdit* edit_circle_y_{nullptr};
     QWidget* line_param_group_{nullptr};
+    QLabel* lbl_line_len_{nullptr};
     QLineEdit* edit_line_len_{nullptr};
     QWidget* slot_param_group_{nullptr};
+    QLabel* lbl_slot_len_{nullptr};
+    QLabel* lbl_slot_rad_{nullptr};
     QLineEdit* edit_slot_len_{nullptr};
     QLineEdit* edit_slot_rad_{nullptr};
     QWidget* arc_param_group_{nullptr};
+    QLabel* lbl_arc_rad_{nullptr};
     QLineEdit* edit_arc_rad_{nullptr};
     QPushButton* btn_sketch_param_apply_{nullptr};
 
@@ -288,6 +311,7 @@ private:
     QWidget* cut_mode_row_{nullptr};
     QPushButton* btn_op_cut_blind_{nullptr};
     QPushButton* btn_op_cut_through_{nullptr};
+    QPushButton* btn_op_flip_{nullptr};
     QWidget* mirror_mode_row_{nullptr};
     QPushButton* btn_op_mirror_feat_{nullptr};
     QPushButton* btn_op_mirror_body_{nullptr};
@@ -304,8 +328,10 @@ private:
     QPushButton* btn_pat_pick_dir1_{nullptr};
     QPushButton* btn_pat_flip_dir1_{nullptr};
     QLineEdit* edit_pat_cx_{nullptr};
+    QLabel* lbl_pat_sx_{nullptr};
     QLineEdit* edit_pat_sx_{nullptr};
     QLineEdit* edit_pat_cy_{nullptr};
+    QLabel* lbl_pat_sy_{nullptr};
     QLineEdit* edit_pat_sy_{nullptr};
     QLabel* lbl_pat_preview_{nullptr};
 
