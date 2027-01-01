@@ -46,7 +46,7 @@ if(TCAD_WITH_OCCT)
     add_library(tactile_cad_occt STATIC adapters/occt/src/occt_bridge.cpp)
     target_include_directories(tactile_cad_occt PUBLIC adapters/occt/include ${OpenCASCADE_INCLUDE_DIR})
     target_link_libraries(tactile_cad_occt PUBLIC
-        TKDESTEP TKXCAF TKCAF TKLCAF TKCDF TKXSBase TKHLR TKFillet TKOffset TKBO TKBool TKPrim TKMesh
+        TKDESTEP TKXCAF TKCAF TKLCAF TKCDF TKXSBase TKHLR TKFillet TKOffset TKShHealing TKBO TKBool TKPrim TKMesh
         TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel
     )
 
@@ -61,6 +61,7 @@ endif()
 # 4. Opt-in Native Qt6 + OpenGL 3.3 TactileCAD Studio Desktop MVP
 if(TCAD_WITH_QT_STUDIO)
     find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets)
+    find_package(Qt6 OPTIONAL_COMPONENTS Test)
     find_package(GLEW REQUIRED)
     find_package(OpenGL REQUIRED)
     add_executable(tcad-studio apps/native-qt/src/main.cpp)
@@ -69,7 +70,16 @@ if(TCAD_WITH_QT_STUDIO)
         target_compile_definitions(tcad-studio PRIVATE TCAD_HAS_OCCT=1)
         target_link_libraries(tcad-studio PRIVATE tactile_cad_occt)
     endif()
-    add_test(NAME qt_studio_gpu_and_sketch COMMAND tcad-studio --gpu-test --sketch-test)
+    if(WIN32)
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_FOUND)
+            add_custom_command(TARGET tcad-studio POST_BUILD
+                COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/deploy_studio_windows.py" "$<TARGET_FILE:tcad-studio>"
+                COMMENT "Deploying Windows runtime DLL and Qt6 plugin closure beside tcad-studio.exe"
+            )
+        endif()
+    endif()
+    add_test(NAME qt_studio_startup COMMAND tcad-studio --self-check-startup)
 endif()
 
 # 5. Opt-in Minimal SDL2 + OpenGL 3.3 GPU Viewport Harness
