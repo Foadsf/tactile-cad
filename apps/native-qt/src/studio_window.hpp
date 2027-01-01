@@ -77,7 +77,9 @@ private:
     void exit_sketch_mode();
     void set_sketch_tool(SketchToolKind tool);
     void handle_sketch_canvas_click(tcad::Vec2 uv);
+    void handle_sketch_drag_commit(tcad::Vec2 a, tcad::Vec2 b);
     void apply_sketch_param_inputs();
+    void close_popovers();
     void start_op(OpMode mode, const QString& title, double initial_val);
     void commit_op();
     void cancel_op();
@@ -179,7 +181,7 @@ private:
 
     QFrame* context_bar_{nullptr};
     QBoxLayout* ctx_layout_{nullptr};
-    struct CtxBtn { QPushButton* btn; QString full_label; QString short_label; };
+    struct CtxBtn { QPushButton* btn; QString full_label; QString icon_name; };
     std::vector<CtxBtn> ctx_buttons_;
 
     QFrame* sketch_header_bar_{nullptr};
@@ -189,6 +191,7 @@ private:
     QPushButton* btn_sketch_cancel_{nullptr};
 
     QFrame* sketch_param_bar_{nullptr};
+    QBoxLayout* sketch_param_layout_{nullptr};
     QWidget* rect_param_group_{nullptr};
     QLineEdit* edit_sketch_x_{nullptr};
     QLineEdit* edit_sketch_y_{nullptr};

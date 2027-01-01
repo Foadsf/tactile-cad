@@ -6,6 +6,7 @@
 #include <QNativeGestureEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTabletEvent>
 #include <QTouchEvent>
 #include <QWheelEvent>
 
@@ -590,9 +591,16 @@ CadViewportWidget::CadViewportWidget(QWidget* parent) : QOpenGLWidget(parent) {
     setMouseTracking(true);
     setAttribute(Qt::WA_AcceptTouchEvents, true);
     setFocusPolicy(Qt::StrongFocus);
+    setProperty("loupeActive", false);
     clock_.start();
     overlay_ = new ViewportOverlay(this);
     overlay_->draw_fn = [this](QPainter& p) { paint_2d_overlay(p); };
+    loupe_timer_.setSingleShot(true);
+    connect(&loupe_timer_, &QTimer::timeout, this, [this]() {
+        if (touch_single_active_ && !touch_moved_ && !sketch_mode) {
+            activate_loupe_at(touch_single_start_);
+        }
+    });
 }
 
 CadViewportWidget::~CadViewportWidget() = default;
@@ -606,29 +614,148 @@ void CadViewportWidget::set_mesh(const ViewportMesh& mesh, bool fit_camera) {
 }
 
 void CadViewportWidget::set_free_canvas_rect(const QRect& free_rect) {
+    const bool size_changed = (free_rect_.size() != free_rect.size());
     if (free_rect_ == free_rect) return;
     free_rect_ = free_rect;
+    if (size_changed) {
+        if (sketch_mode && use_sketch_camera) {
+            fit_sketch_to_free_rect();
+        } else if (mesh_.has_shape) {
+            fit_to_bounds();
+        }
+    }
     update();
     if (overlay_) overlay_->update();
 }
 
 void CadViewportWidget::fit_to_bounds() {
+    const int lw = std::max(1, width()), lh = std::max(1, height());
+    const double aspect = static_cast<double>(lw) / static_cast<double>(lh);
+    const double fw_frac = (free_rect_.isValid() && free_rect_.width() > 60)
+        ? std::clamp(static_cast<double>(free_rect_.width()) / lw, 0.30, 1.0) : 0.92;
+    const double fh_frac = (free_rect_.isValid() && free_rect_.height() > 60)
+        ? std::clamp(static_cast<double>(free_rect_.height()) / lh, 0.30, 1.0) : 0.85;
+    const double scale_ratio = std::min(fw_frac, fh_frac);
+    const double eff_fov = (scale_ratio < 0.92 && scale_ratio > 0.30)
+        ? std::clamp(0.75 / std::sqrt(scale_ratio), 0.75, 1.12) : 0.75;
+    const double tan_half_y = std::tan(0.5 * eff_fov) * fh_frac;
+    const double tan_half_x = std::tan(0.5 * eff_fov) * aspect * fw_frac;
+    const double limiting_tan = std::max(0.08, std::min(tan_half_x, tan_half_y));
+
     if (mesh_.has_shape) {
         target = mesh_.bbox_center;
-        dist = std::max(72.0, mesh_.bbox_radius * 2.55);
+        // Account for both horizontal (portrait 390x844!) and vertical free-rect FOV (R7)
+        const double r = std::max(12.0, mesh_.bbox_radius);
+        dist = std::clamp((r * 1.08) / limiting_tan + r * 0.15, 42.0, 680.0);
     } else {
         target = {30.0, 20.0, 0.0};
-        dist = 115.0;
+        dist = std::clamp(58.0 / limiting_tan, 80.0, 420.0);
     }
     update();
     if (overlay_) overlay_->update();
     if (on_camera_changed) on_camera_changed();
 }
 
+void CadViewportWidget::fit_sketch_to_free_rect() {
+    double min_u = 0.0, max_u = std::max(40.0, sketch_plane.u_span);
+    double min_v = 0.0, max_v = std::max(30.0, sketch_plane.v_span);
+    if (sketch_data && !sketch_data->points.empty()) {
+        bool has_face_span = (sketch_plane.u_span > 1.0 && sketch_plane.v_span > 1.0 &&
+                              sketch_data->plane_mode == "Face");
+        if (!has_face_span) {
+            min_u = 1e9; max_u = -1e9; min_v = 1e9; max_v = -1e9;
+        }
+        std::unordered_map<std::uint32_t, tcad::Vec2> pmap;
+        for (const auto& pt : sketch_data->points) {
+            pmap[pt.id] = {pt.x, pt.y};
+            min_u = std::min(min_u, pt.x); max_u = std::max(max_u, pt.x);
+            min_v = std::min(min_v, pt.y); max_v = std::max(max_v, pt.y);
+        }
+        for (const auto& e : sketch_data->entities) {
+            if ((e.kind == "Circle" || e.kind == "Arc") && pmap.count(e.p0)) {
+                const auto c = pmap[e.p0];
+                min_u = std::min(min_u, c.x - e.radius); max_u = std::max(max_u, c.x + e.radius);
+                min_v = std::min(min_v, c.y - e.radius); max_v = std::max(max_v, c.y + e.radius);
+            } else if (e.kind == "Slot" && pmap.count(e.p0) && pmap.count(e.p1)) {
+                for (auto pid : {e.p0, e.p1}) {
+                    const auto c = pmap[pid];
+                    min_u = std::min(min_u, c.x - e.radius); max_u = std::max(max_u, c.x + e.radius);
+                    min_v = std::min(min_v, c.y - e.radius); max_v = std::max(max_v, c.y + e.radius);
+                }
+            }
+        }
+    }
+    const double span_u = std::max(24.0, max_u - min_u);
+    const double span_v = std::max(18.0, max_v - min_v);
+    const double cu = 0.5 * (min_u + max_u);
+    const double cv = 0.5 * (min_v + max_v);
+    target = sketch_to_world({cu, cv}, 0.0);
+
+    const int lw = std::max(1, width()), lh = std::max(1, height());
+    const double aspect = static_cast<double>(lw) / static_cast<double>(lh);
+    const double fw_frac = (free_rect_.isValid() && free_rect_.width() > 60)
+        ? std::clamp(static_cast<double>(free_rect_.width()) / lw, 0.30, 1.0) : 0.90;
+    const double fh_frac = (free_rect_.isValid() && free_rect_.height() > 60)
+        ? std::clamp(static_cast<double>(free_rect_.height()) / lh, 0.25, 1.0) : 0.72;
+    const double scale_ratio = std::min(fw_frac, fh_frac);
+    const double eff_fov = (scale_ratio < 0.92 && scale_ratio > 0.30)
+        ? std::clamp(0.75 / std::sqrt(scale_ratio), 0.75, 1.12) : 0.75;
+    const double tan_half_y = std::tan(0.5 * eff_fov) * fh_frac;
+    const double tan_half_x = std::tan(0.5 * eff_fov) * aspect * fw_frac;
+
+    double dist_u = (0.5 * span_u * 1.32) / std::max(0.08, tan_half_x);
+    double dist_v = (0.5 * span_v * 1.32) / std::max(0.08, tan_half_y);
+    double best_dist = std::max(dist_u, dist_v);
+
+    // Also ensure any existing 3D solid fits strictly inside free_rect_ (fixes R8 at 740x360!)
+    if (mesh_.has_shape) {
+        const tcad::Vec3 center3d = target;
+        for (int ix = 0; ix < 2; ++ix) for (int iy = 0; iy < 2; ++iy) for (int iz = 0; iz < 2; ++iz) {
+            const tcad::Vec3 corner{
+                ix ? mesh_.bbox_max.x : mesh_.bbox_min.x,
+                iy ? mesh_.bbox_max.y : mesh_.bbox_min.y,
+                iz ? mesh_.bbox_max.z : mesh_.bbox_min.z
+            };
+            const tcad::Vec3 rel = corner - center3d;
+            const double du = std::fabs(rel.dot(sketch_plane.u));
+            const double dv = std::fabs(rel.dot(sketch_plane.v));
+            const double dn = rel.dot(sketch_plane.normal);
+            best_dist = std::max(best_dist, (du * 1.18) / std::max(0.08, tan_half_x) + std::max(0.0, dn));
+            best_dist = std::max(best_dist, (dv * 1.18) / std::max(0.08, tan_half_y) + std::max(0.0, dn));
+        }
+    }
+    dist = std::clamp(best_dist, 35.0, 680.0);
+    update();
+    if (overlay_) overlay_->update();
+}
+
 void CadViewportWidget::reset_sketch_interaction() {
     sketch_drawing_anchor = false;
+    sketch_has_mid_anchor = false;
     sketch_hover_valid = false;
     sketch_hover_snapped = false;
+    sketch_drag_candidate_ = false;
+    sketch_dragging_ = false;
+    sketch_tap_consumed_ = false;
+    sketch_select_dragging_ = false;
+    pen_ink_stroke_.clear();
+    if (overlay_) overlay_->update();
+}
+
+void CadViewportWidget::activate_loupe_at(QPointF pt) {
+    loupe_active_ = true;
+    loupe_touch_px_ = pt;
+    if (gl_ready_) loupe_snapshot_ = grabFramebuffer();
+    setProperty("loupeActive", true);
+    if (overlay_) overlay_->update();
+}
+
+void CadViewportWidget::deactivate_loupe() {
+    loupe_timer_.stop();
+    if (!loupe_active_) return;
+    loupe_active_ = false;
+    loupe_snapshot_ = QImage();
+    setProperty("loupeActive", false);
     if (overlay_) overlay_->update();
 }
 
@@ -647,6 +774,9 @@ void CadViewportWidget::pan_pixels(double dx, double dy) {
 }
 
 tcad::Vec3 CadViewportWidget::compute_eye() const {
+    if (sketch_mode && use_sketch_camera) {
+        return target + sketch_plane.normal * dist;
+    }
     return {
         target.x + dist * std::cos(pitch) * std::cos(yaw),
         target.y + dist * std::cos(pitch) * std::sin(yaw),
@@ -657,7 +787,10 @@ tcad::Vec3 CadViewportWidget::compute_eye() const {
 CadViewportWidget::Mat4f CadViewportWidget::compute_vp(int dw, int dh) const {
     const tcad::Vec3 eye = compute_eye();
     tcad::Vec3 up{0.0, 0.0, 1.0};
-    if (std::fabs(roll) > 1e-4) {
+    if (sketch_mode && use_sketch_camera) {
+        // Guaranteed right-handed screen basis (+X right, +Y up) on ALL planar faces including +/-Z & chamfers (R2 & K2)!
+        up = sketch_plane.v;
+    } else if (std::fabs(roll) > 1e-4) {
         const tcad::Vec3 fwd = (target - eye).norm();
         const double c = std::cos(roll), s = std::sin(roll);
         const tcad::Vec3 kxu = fwd.cross(up);
@@ -732,17 +865,122 @@ std::optional<tcad::Vec2> CadViewportWidget::unproject_to_sketch_plane(const QPo
 
 bool CadViewportWidget::find_snap_point(const tcad::Vec2& raw_uv, tcad::Vec2& out_uv) const {
     if (!sketch_data) return false;
-    double best_d = 1.5; // 1.5 mm vertex snap radius
+    const auto raw_px = project_sketch_point(raw_uv);
+    double best_score = 1e9;
     bool found = false;
     for (const auto& pt : sketch_data->points) {
-        const double d = std::hypot(pt.x - raw_uv.x, pt.y - raw_uv.y);
-        if (d < best_d) {
-            best_d = d;
-            out_uv = {pt.x, pt.y};
-            found = true;
+        const double d_mm = std::hypot(pt.x - raw_uv.x, pt.y - raw_uv.y);
+        double d_px = 1e9;
+        if (raw_px) {
+            if (auto p_px = project_sketch_point({pt.x, pt.y})) {
+                d_px = QLineF(*raw_px, *p_px).length();
+            }
+        }
+        if (d_mm <= 2.5 || d_px <= 16.0) {
+            const double score = std::min(d_mm, d_px * 0.15);
+            if (score < best_score) {
+                best_score = score;
+                out_uv = {pt.x, pt.y};
+                found = true;
+            }
         }
     }
     return found;
+}
+
+tcad::Vec2 CadViewportWidget::snap_or_grid(const tcad::Vec2& raw_uv) const {
+    tcad::Vec2 snapped = raw_uv;
+    if (!find_snap_point(raw_uv, snapped)) {
+        snapped.x = std::round(raw_uv.x * 2.0) / 2.0;
+        snapped.y = std::round(raw_uv.y * 2.0) / 2.0;
+    }
+    return snapped;
+}
+
+void CadViewportWidget::handle_sketch_pointer_press(const QPoint& pos) {
+    auto uv_opt = unproject_to_sketch_plane(pos);
+    if (!uv_opt) return;
+    const tcad::Vec2 snapped = snap_or_grid(*uv_opt);
+    sketch_hover_valid = true;
+    sketch_hover_snapped = find_snap_point(*uv_opt, sketch_snap_uv);
+    sketch_hover_uv = snapped;
+
+    if (sketch_tool == SketchToolKind::Select) {
+        sketch_press_px_ = pos;
+        sketch_select_dragging_ = true;
+        if (on_sketch_click) on_sketch_click(snapped);
+        if (overlay_) overlay_->update();
+        return;
+    }
+    if (sketch_tool == SketchToolKind::Trim || sketch_tool == SketchToolKind::DeleteEnt ||
+        sketch_tool == SketchToolKind::Dim || sketch_tool == SketchToolKind::Arc) {
+        if (on_sketch_click) on_sketch_click(snapped);
+        if (overlay_) overlay_->update();
+        return;
+    }
+
+    // For Line, Rect, Circle, Slot: support BOTH press-drag-release (R4/R5) AND tap-tap!
+    if (sketch_drawing_anchor) {
+        // Second tap in tap-tap mode -> commit immediately and suppress release
+        sketch_tap_consumed_ = true;
+        sketch_drag_candidate_ = false;
+        sketch_dragging_ = false;
+        if (on_sketch_click) on_sketch_click(snapped);
+    } else {
+        sketch_press_px_ = pos;
+        sketch_drag_candidate_ = true;
+        sketch_dragging_ = false;
+        sketch_tap_consumed_ = false;
+        sketch_drawing_anchor = true;
+        sketch_anchor_uv = snapped;
+    }
+    if (overlay_) overlay_->update();
+}
+
+void CadViewportWidget::handle_sketch_pointer_move(const QPoint& pos) {
+    auto uv_opt = unproject_to_sketch_plane(pos);
+    if (!uv_opt) return;
+    sketch_hover_valid = true;
+    sketch_hover_snapped = find_snap_point(*uv_opt, sketch_snap_uv);
+    sketch_hover_uv = sketch_hover_snapped ? sketch_snap_uv : *uv_opt;
+
+    if (sketch_select_dragging_ && (pos - sketch_press_px_).manhattanLength() > 4) {
+        if (on_sketch_live_drag) on_sketch_live_drag(*uv_opt, false);
+    } else if (sketch_drag_candidate_ && (pos - sketch_press_px_).manhattanLength() > 6) {
+        sketch_dragging_ = true;
+    }
+    if (overlay_) overlay_->update();
+}
+
+void CadViewportWidget::handle_sketch_pointer_release(const QPoint& pos) {
+    if (sketch_select_dragging_) {
+        sketch_select_dragging_ = false;
+        if (auto uv_opt = unproject_to_sketch_plane(pos)) {
+            if ((pos - sketch_press_px_).manhattanLength() > 4 && on_sketch_live_drag) {
+                on_sketch_live_drag(*uv_opt, true);
+            }
+        }
+        if (overlay_) overlay_->update();
+        return;
+    }
+    if (sketch_tap_consumed_) {
+        sketch_tap_consumed_ = false;
+        return;
+    }
+    auto uv_opt = unproject_to_sketch_plane(pos);
+    if (sketch_dragging_ && uv_opt) {
+        const tcad::Vec2 final_uv = snap_or_grid(*uv_opt);
+        const tcad::Vec2 start_uv = sketch_anchor_uv;
+        sketch_dragging_ = false;
+        sketch_drag_candidate_ = false;
+        sketch_drawing_anchor = false; // No stray preview after drag-release (R4)!
+        if (on_sketch_drag_commit) on_sketch_drag_commit(start_uv, final_uv);
+    } else if (sketch_drag_candidate_) {
+        // Short tap -> enter tap-tap mode (first anchor stays active for second tap)
+        sketch_drag_candidate_ = false;
+        if (on_sketch_click) on_sketch_click(sketch_anchor_uv);
+    }
+    if (overlay_) overlay_->update();
 }
 
 std::uint32_t CadViewportWidget::run_gpu_pick_at(int px_logical, int py_logical) {
@@ -769,18 +1007,20 @@ std::uint32_t CadViewportWidget::run_gpu_pick_at(int px_logical, int py_logical)
     if (section_enabled) glUniform4f(glGetUniformLocation(prog_pick_, "uClipPlane"), 0.0f, 0.0f, 1.0f, static_cast<float>(-section_z));
     else glUniform4f(glGetUniformLocation(prog_pick_, "uClipPlane"), 0.0f, 0.0f, 0.0f, 1.0f);
 
-    // Pass 1: Faces (TopologyKind::Face = 4)
+    // Pass 1: Faces (TopologyKind::Face = 4) with polygon offset so visible edges win
+    // without occluded back edges ever bleeding through the solid at far distances!
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(1.0f, 1.0f);
     glBindVertexArray(mesh_vao_);
     glDrawElements(GL_TRIANGLES, index_count_, GL_UNSIGNED_INT, nullptr);
+    glDisable(GL_POLYGON_OFFSET_FILL);
 
-    // Pass 2: Topological B-Rep Edges (TopologyKind::Edge = 2) with depth bias; NO fake midpoint vertices (fixes E6!)
+    // Pass 2: Topological B-Rep Edges (TopologyKind::Edge = 2); NO fake midpoint vertices (fixes E6!)
     if (edge_vert_count_ > 0) {
-        glDepthRange(0.0, 0.9990);
-        glLineWidth(5.0f);
+        glLineWidth(2.0f);
         glBindVertexArray(edge_vao_);
         glDrawArrays(GL_LINES, 0, edge_vert_count_);
         glLineWidth(1.0f);
-        glDepthRange(0.0, 1.0);
     }
     glFinish();
 
@@ -795,9 +1035,9 @@ std::uint32_t CadViewportWidget::run_gpu_pick_at(int px_logical, int py_logical)
     glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
     doneCurrent();
 
-    // Resolve center-weighted: if an edge is within 6 px of tap center, pick edge; otherwise pick face at center!
+    // Resolve center-weighted: if an edge is within 2 px of tap center, pick edge; otherwise pick face at center!
     const float half = 0.5f * static_cast<float>(kPatch - 1);
-    std::uint32_t best_edge = 0; float best_edge_d2 = 36.0f * static_cast<float>(dpr * dpr);
+    std::uint32_t best_edge = 0; float best_edge_d2 = 4.0f * static_cast<float>(dpr * dpr);
     std::uint32_t best_face = 0; float best_face_d2 = 1e9f;
     for (int y = 0; y < kPatch; ++y) {
         for (int x = 0; x < kPatch; ++x) {
@@ -839,28 +1079,80 @@ bool CadViewportWidget::event(QEvent* ev) {
     }
     if (ev->type() == QEvent::TouchBegin || ev->type() == QEvent::TouchUpdate ||
         ev->type() == QEvent::TouchEnd || ev->type() == QEvent::TouchCancel) {
+        // R10 palm rejection: ignore all touch/palm events while pen is down or within 250ms of pen lift
+        if (pen_down_ || (clock_.elapsed() - last_pen_ms_ < 250)) {
+            ev->accept();
+            return true;
+        }
         auto* te = static_cast<QTouchEvent*>(ev);
         std::vector<QPointF> valid;
+        std::vector<QPointF> all_pts;
         for (const auto& pt : te->points()) {
-            if (pt.state() == QEventPoint::State::Released) continue;
             const QSizeF ell = pt.ellipseDiameters();
-            if (ell.width() > 38.0 || ell.height() > 38.0) continue;
-            valid.push_back(pt.position());
+            if (ell.width() > 38.0 || ell.height() > 38.0) continue; // palm rejection
+            QPointF p = pt.position();
+            if (p.isNull() && !pt.scenePosition().isNull()) p = pt.scenePosition();
+            all_pts.push_back(p);
+            if (pt.state() != QEventPoint::State::Released) valid.push_back(p);
         }
         if (ev->type() == QEvent::TouchBegin) {
+            if (on_outside_tap) on_outside_tap();
             touch_peak_ = static_cast<int>(valid.size());
             touch_start_ms_ = clock_.elapsed();
             touch_moved_ = false;
             touch_last_pts_ = valid;
+            if (valid.size() == 1) {
+                touch_single_active_ = true;
+                touch_single_start_ = valid[0];
+                touch_single_last_ = valid[0];
+                if (sketch_mode) {
+                    handle_sketch_pointer_press(valid[0].toPoint());
+                } else {
+                    loupe_timer_.start(280);
+                }
+                ev->accept();
+                return true;
+            }
+            touch_single_active_ = false;
+            deactivate_loupe();
             if (valid.size() == 2) {
                 touch_dist0_ = QLineF(valid[0], valid[1]).length();
                 touch_mid0_ = 0.5 * (valid[0] + valid[1]);
                 touch_angle0_ = std::atan2(valid[1].y() - valid[0].y(), valid[1].x() - valid[0].x());
+                ev->accept();
                 return true;
             }
+            ev->accept();
+            return true;
         } else if (ev->type() == QEvent::TouchUpdate) {
             touch_peak_ = std::max(touch_peak_, static_cast<int>(valid.size()));
             if (!valid.empty()) touch_last_pts_ = valid;
+            if (valid.size() >= 2) {
+                touch_single_active_ = false;
+                deactivate_loupe();
+            }
+            if (valid.size() == 1 && touch_single_active_) {
+                const QPointF cur = valid[0];
+                if (QLineF(cur, touch_single_start_).length() > 8.0) {
+                    touch_moved_ = true;
+                    loupe_timer_.stop();
+                }
+                if (loupe_active_) {
+                    loupe_touch_px_ = cur;
+                    if (overlay_) overlay_->update();
+                } else if (sketch_mode) {
+                    handle_sketch_pointer_move(cur.toPoint());
+                } else if (touch_moved_) {
+                    const QPointF d = cur - touch_single_last_;
+                    yaw -= d.x() * 0.008;
+                    pitch = std::clamp(pitch + d.y() * 0.008, -1.48, 1.48);
+                    update();
+                    if (on_camera_changed) on_camera_changed();
+                }
+                touch_single_last_ = cur;
+                ev->accept();
+                return true;
+            }
             if (valid.size() == 2) {
                 const double d = QLineF(valid[0], valid[1]).length();
                 const QPointF mid = 0.5 * (valid[0] + valid[1]);
@@ -875,19 +1167,40 @@ bool CadViewportWidget::event(QEvent* ev) {
                 touch_dist0_ = d; touch_mid0_ = mid; touch_angle0_ = ang;
                 update();
                 if (on_camera_changed) on_camera_changed();
+                ev->accept();
                 return true;
             }
         } else if (ev->type() == QEvent::TouchEnd || ev->type() == QEvent::TouchCancel) {
             dragging_ = false;
             dragging_handle_ = false;
+            loupe_timer_.stop();
+            const bool was_loupe = loupe_active_;
+            const QPointF end_pt = !all_pts.empty() ? all_pts[0] : touch_single_last_;
+            deactivate_loupe();
             if (touch_peak_ >= 2) {
-                if (!touch_moved_ && (clock_.elapsed() - touch_start_ms_) < 320) {
+                touch_single_active_ = false;
+                if (!touch_moved_ && (clock_.elapsed() - touch_start_ms_) < 380) {
                     if (on_multi_finger_tap) on_multi_finger_tap(touch_peak_);
                 }
                 touch_peak_ = 0;
+                ev->accept();
                 return true;
             }
+            if (touch_single_active_) {
+                touch_single_active_ = false;
+                if (sketch_mode) {
+                    handle_sketch_pointer_release(end_pt.toPoint());
+                } else if (was_loupe || !touch_moved_) {
+                    const std::uint32_t pid = run_gpu_pick_at(static_cast<int>(std::round(end_pt.x())),
+                                                              static_cast<int>(std::round(end_pt.y())));
+                    add_ripple(end_pt, pid ? QColor("#0c7a6b") : QColor("#5b6e82"));
+                    if (on_pick) on_pick(pid, end_pt, false);
+                    update();
+                }
+            }
             touch_peak_ = 0;
+            ev->accept();
+            return true;
         }
     }
     return QOpenGLWidget::event(ev);
@@ -1030,6 +1343,7 @@ void CadViewportWidget::paintGL() {
 }
 
 void CadViewportWidget::mousePressEvent(QMouseEvent* e) {
+    if (on_outside_tap) on_outside_tap();
     press_pos_ = e->pos();
     last_pos_ = e->pos();
     moved_ = false;
@@ -1038,23 +1352,13 @@ void CadViewportWidget::mousePressEvent(QMouseEvent* e) {
         return;
     }
     if (e->button() == Qt::RightButton && sketch_mode) {
-        sketch_drawing_anchor = false;
-        if (overlay_) overlay_->update();
+        reset_sketch_interaction();
         return;
     }
     if (e->button() != Qt::LeftButton) return;
 
     if (sketch_mode) {
-        if (auto uv = unproject_to_sketch_plane(e->pos())) {
-            tcad::Vec2 snapped = *uv;
-            if (!find_snap_point(*uv, snapped)) {
-                // Soft 0.5 mm grid snap when not snapping to an existing vertex
-                snapped.x = std::round(uv->x * 2.0) / 2.0;
-                snapped.y = std::round(uv->y * 2.0) / 2.0;
-            }
-            if (on_sketch_click) on_sketch_click(snapped);
-            if (overlay_) overlay_->update();
-        }
+        handle_sketch_pointer_press(e->pos());
         return;
     }
 
@@ -1078,12 +1382,7 @@ void CadViewportWidget::mouseMoveEvent(QMouseEvent* e) {
         return;
     }
     if (sketch_mode) {
-        if (auto uv = unproject_to_sketch_plane(e->pos())) {
-            sketch_hover_valid = true;
-            sketch_hover_snapped = find_snap_point(*uv, sketch_snap_uv);
-            sketch_hover_uv = sketch_hover_snapped ? sketch_snap_uv : *uv;
-            if (overlay_) overlay_->update();
-        }
+        handle_sketch_pointer_move(e->pos());
         return;
     }
     if (dragging_handle_) {
@@ -1129,6 +1428,10 @@ void CadViewportWidget::mouseReleaseEvent(QMouseEvent* e) {
         handle_drag_accum_ = 0.0;
         return;
     }
+    if (sketch_mode && e->button() == Qt::LeftButton) {
+        handle_sketch_pointer_release(e->pos());
+        return;
+    }
     const bool was_click = dragging_ && !moved_;
     dragging_ = false;
     moved_ = false;
@@ -1149,6 +1452,47 @@ void CadViewportWidget::mouseReleaseEvent(QMouseEvent* e) {
         if (on_pick) on_pick(pid, e->pos(), shift);
         update();
     }
+}
+
+void CadViewportWidget::tabletEvent(QTabletEvent* e) {
+    const QPoint pos = e->position().toPoint();
+    last_pen_ms_ = clock_.elapsed();
+    if (e->type() == QEvent::TabletPress) {
+        if (on_outside_tap) on_outside_tap();
+        pen_down_ = true;
+        pen_ink_stroke_.clear();
+        if (sketch_mode) {
+            pen_ink_stroke_.push_back({e->position(), std::clamp(static_cast<double>(e->pressure()), 0.1, 1.0)});
+            handle_sketch_pointer_press(pos);
+        } else {
+            const std::uint32_t pid = run_gpu_pick_at(pos.x(), pos.y());
+            add_ripple(e->position(), pid ? QColor("#0c7a6b") : QColor("#5b6e82"));
+            if (on_pick) on_pick(pid, e->position(), false);
+            update();
+        }
+        e->accept();
+        return;
+    }
+    if (e->type() == QEvent::TabletMove) {
+        if (sketch_mode) {
+            if (pen_down_) {
+                pen_ink_stroke_.push_back({e->position(), std::clamp(static_cast<double>(e->pressure()), 0.1, 1.0)});
+            }
+            handle_sketch_pointer_move(pos);
+        }
+        e->accept();
+        return;
+    }
+    if (e->type() == QEvent::TabletRelease) {
+        pen_down_ = false;
+        if (sketch_mode) {
+            handle_sketch_pointer_release(pos);
+            pen_ink_stroke_.clear();
+        }
+        e->accept();
+        return;
+    }
+    e->ignore();
 }
 
 void CadViewportWidget::wheelEvent(QWheelEvent* e) {
@@ -1266,13 +1610,73 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
             }
         }
 
-        // Rubberband preview while placing Line / Circle / Rect
+        // Tool-specific live rubberband preview + live size readout (R4!)
         if (sketch_drawing_anchor && sketch_hover_valid) {
-            auto a = project_3d(sketch_to_world(sketch_anchor_uv, 0.25), vp.m, w, h);
-            auto b = project_3d(sketch_to_world(sketch_hover_uv, 0.25), vp.m, w, h);
-            if (a && b) {
-                p.setPen(QPen(QColor("#0c7a6b"), 2.0, Qt::DashLine));
-                p.drawLine(*a, *b);
+            auto draw_size_pill = [&](QPointF mid, const QString& txt) {
+                QFont pf("Consolas"); pf.setBold(true); pf.setPixelSize(13); p.setFont(pf);
+                const QFontMetrics fm(pf);
+                const int pw = std::max(76, fm.horizontalAdvance(txt) + 18);
+                const QRectF pr(mid.x() - pw * 0.5, mid.y() - 15.0, pw, 30.0);
+                p.setBrush(QColor(18, 58, 99, 240));
+                p.setPen(QPen(QColor("#0c7a6b"), 1.5));
+                p.drawRoundedRect(pr, 10.0, 10.0);
+                p.setPen(Qt::white);
+                p.drawText(pr, Qt::AlignCenter, txt);
+            };
+            p.setPen(QPen(QColor("#0c7a6b"), 2.2, Qt::DashLine));
+            p.setBrush(QColor(12, 122, 107, 28));
+            if (sketch_tool == SketchToolKind::Rect) {
+                const double x0 = std::min(sketch_anchor_uv.x, sketch_hover_uv.x);
+                const double y0 = std::min(sketch_anchor_uv.y, sketch_hover_uv.y);
+                const double x1 = std::max(sketch_anchor_uv.x, sketch_hover_uv.x);
+                const double y1 = std::max(sketch_anchor_uv.y, sketch_hover_uv.y);
+                QPolygonF poly;
+                const tcad::Vec2 cs[4] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+                for (const auto& c : cs) {
+                    if (auto sp = project_3d(sketch_to_world(c, 0.25), vp.m, w, h)) poly << *sp;
+                }
+                if (poly.size() == 4) {
+                    p.drawPolygon(poly);
+                    const QPointF mid = 0.5 * (poly[0] + poly[2]);
+                    draw_size_pill(mid, QString("%1 x %2 mm").arg(x1 - x0, 0, 'f', 1).arg(y1 - y0, 0, 'f', 1));
+                }
+            } else if (sketch_tool == SketchToolKind::Circle) {
+                const double r = std::hypot(sketch_hover_uv.x - sketch_anchor_uv.x, sketch_hover_uv.y - sketch_anchor_uv.y);
+                QPainterPath path;
+                bool started = false;
+                for (int k = 0; k <= 48; ++k) {
+                    const double ang = 2.0 * kPi * k / 48.0;
+                    const tcad::Vec2 pt{sketch_anchor_uv.x + r * std::cos(ang), sketch_anchor_uv.y + r * std::sin(ang)};
+                    if (auto sp = project_3d(sketch_to_world(pt, 0.25), vp.m, w, h)) {
+                        if (!started) { path.moveTo(*sp); started = true; } else path.lineTo(*sp);
+                    }
+                }
+                p.drawPath(path);
+                auto a = project_3d(sketch_to_world(sketch_anchor_uv, 0.25), vp.m, w, h);
+                auto b = project_3d(sketch_to_world(sketch_hover_uv, 0.25), vp.m, w, h);
+                if (a && b) {
+                    p.drawLine(*a, *b);
+                    draw_size_pill(0.5 * (*a + *b), QString("Dia %1 mm").arg(2.0 * r, 0, 'f', 1));
+                }
+            } else {
+                auto a = project_3d(sketch_to_world(sketch_anchor_uv, 0.25), vp.m, w, h);
+                auto b = project_3d(sketch_to_world(sketch_hover_uv, 0.25), vp.m, w, h);
+                if (a && b) {
+                    p.setBrush(Qt::NoBrush);
+                    p.drawLine(*a, *b);
+                    const double len = std::hypot(sketch_hover_uv.x - sketch_anchor_uv.x, sketch_hover_uv.y - sketch_anchor_uv.y);
+                    if (len > 0.5) draw_size_pill(0.5 * (*a + *b), QString("%1 mm").arg(len, 0, 'f', 1));
+                }
+            }
+            p.setBrush(Qt::NoBrush);
+        }
+
+        // Pressure-modulated pen ink feedback while stylus is down (R10: ink only)
+        if (pen_down_ && pen_ink_stroke_.size() >= 2) {
+            for (std::size_t i = 1; i < pen_ink_stroke_.size(); ++i) {
+                const double w_px = 1.5 + 3.5 * pen_ink_stroke_[i].pressure;
+                p.setPen(QPen(QColor(18, 58, 99, 140), w_px, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(pen_ink_stroke_[i - 1].px, pen_ink_stroke_[i].px);
             }
         }
         if (sketch_hover_snapped) {
@@ -1309,7 +1713,34 @@ void CadViewportWidget::paint_2d_overlay(QPainter& p) {
         }
     }
 
-    // 4. Touch ripples
+    // 4. 2.5x Offset Magnifying Loupe (K10: hold fingertip to inspect & pick with 1px crosshair)
+    if (loupe_active_ && !loupe_snapshot_.isNull()) {
+        const double R = 56.0;
+        const double dpr = devicePixelRatioF();
+        const double lx = std::clamp(loupe_touch_px_.x(), R + 12.0, w - R - 12.0);
+        double ly = loupe_touch_px_.y() - (92.0 + R);
+        if (ly < R + 64.0) ly = loupe_touch_px_.y() + (92.0 + R);
+        const QRectF dest(lx - R, ly - R, 2.0 * R, 2.0 * R);
+        const double src_half = (R / 2.5) * dpr;
+        const QRectF src(loupe_touch_px_.x() * dpr - src_half, loupe_touch_px_.y() * dpr - src_half,
+                         2.0 * src_half, 2.0 * src_half);
+        p.save();
+        QPainterPath clip;
+        clip.addEllipse(dest);
+        p.setClipPath(clip);
+        p.drawImage(dest, loupe_snapshot_, src);
+        p.restore();
+        p.setPen(QPen(QColor("#123a63"), 3.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(dest);
+        p.setPen(QPen(QColor("#0c7a6b"), 1.5));
+        p.drawLine(QPointF(lx - 10, ly), QPointF(lx + 10, ly));
+        p.drawLine(QPointF(lx, ly - 10), QPointF(lx, ly + 10));
+        p.setPen(QPen(QColor("#123a63"), 1.8, Qt::DashLine));
+        p.drawLine(QPointF(lx, ly + (ly < loupe_touch_px_.y() ? R : -R)), loupe_touch_px_);
+    }
+
+    // 5. Touch ripples
     const qint64 now = clock_.elapsed();
     ripples_.erase(std::remove_if(ripples_.begin(), ripples_.end(),
         [now](const TouchRipple& r) { return now - r.t0_ms > 420; }), ripples_.end());

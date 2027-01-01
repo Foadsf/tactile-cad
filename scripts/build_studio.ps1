@@ -75,17 +75,26 @@ try {
     & $Gxx -std=c++20 -O1 -Wall -Wextra -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc @QtFlags apps/native-qt/src/main.cpp @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs @QtLibs -o build/tcad-studio.exe
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "== Deploying standalone DLL closure beside build/tcad-studio.exe =="
-    python scripts/deploy_studio_windows.py build/tcad-studio.exe
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
     if ($RunJourneys) {
-        Write-Host "== Building and running test_journeys.exe =="
+        Write-Host "== Building test_journeys.exe and test_phase2.exe =="
         & $Moc apps/native-qt/tests/test_journeys.cpp -o build/test_journeys.moc
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $QtTestFlags = @("-DQT_TESTLIB_LIB", "-IC:/msys64/ucrt64/include/qt6/QtTest")
         & $Gxx -std=c++20 -O1 -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc -Ibuild @QtFlags @QtTestFlags apps/native-qt/tests/test_journeys.cpp @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs -lQt6Test @QtLibs -o build/test_journeys.exe
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if (Test-Path "apps/native-qt/tests/test_phase2.cpp") {
+            & $Moc apps/native-qt/tests/test_phase2.cpp -o build/test_phase2.moc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $Gxx -std=c++20 -O1 -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc -Ibuild @QtFlags @QtTestFlags apps/native-qt/tests/test_phase2.cpp @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs -lQt6Test @QtLibs -o build/test_phase2.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+    }
+
+    Write-Host "== Deploying standalone DLL closure beside build/tcad-studio.exe =="
+    python scripts/deploy_studio_windows.py build/tcad-studio.exe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    if ($RunJourneys) {
         $outLog = Join-Path $Build "journeys_latest.txt"
         $argsList = @("-o", "$outLog,txt")
         if ($JourneyFilter -ne "") { $argsList = @($JourneyFilter) + $argsList }

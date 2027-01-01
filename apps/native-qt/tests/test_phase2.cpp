@@ -846,14 +846,17 @@ private slots:
         // 3) End face (+X)
         QVERIFY2(click_button(win.get(), "btnIsoView", &err), qPrintable(err));
         QVERIFY2(test_face("end(+X)", 90, 17.5, 6, 17.5, 6, v_end), qPrintable(err));
-        // 4) Opposite long side (-Y)
-        drag_viewport_px(vp, QPoint(720, 450), QPoint(420, 450));
+        // 4) Opposite long side (-Y): from ISO (yaw=0.72), drag RIGHT +290px -> yaw=-1.60 facing -Y
+        QVERIFY2(click_button(win.get(), "btnIsoView", &err), qPrintable(err));
+        drag_viewport_px(vp, QPoint(500, 450), QPoint(790, 450));
         QVERIFY2(test_face("long(-Y)", 45, 0, 6, 45, 6, v_side), qPrintable(err));
-        // 5) Opposite end (-X)
-        drag_viewport_px(vp, QPoint(720, 450), QPoint(520, 450));
+        // 5) Opposite end (-X): from ISO (yaw=0.72), drag LEFT -300px -> yaw=3.12 facing -X
+        QVERIFY2(click_button(win.get(), "btnIsoView", &err), qPrintable(err));
+        drag_viewport_px(vp, QPoint(820, 450), QPoint(520, 450));
         QVERIFY2(test_face("end(-X)", 0, 17.5, 6, 17.5, 6, v_end), qPrintable(err));
-        // 6) Bottom face (-Z)
-        drag_viewport_px(vp, QPoint(720, 450), QPoint(720, 180));
+        // 6) Bottom face (-Z): from ISO (pitch=0.52), drag UP -240px -> pitch=-1.40 facing -Z
+        QVERIFY2(click_button(win.get(), "btnIsoView", &err), qPrintable(err));
+        drag_viewport_px(vp, QPoint(720, 560), QPoint(720, 320));
         QVERIFY2(test_face("bottom(-Z)", 45, 17.5, 0, 45, 17.5, v_top), qPrintable(err));
 
         // 7) Chamfer face: chamfer top +X edge by 6 mm, then sketch & cut on the 45-deg chamfer face

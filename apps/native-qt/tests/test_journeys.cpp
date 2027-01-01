@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -56,7 +57,21 @@ QString shots_dir() {
     return s;
 }
 
-void pump(int ms = 40) {
+template <typename Pred>
+bool wait_until(Pred&& pred, int timeout_ms = 2000, int step_ms = 12) {
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < timeout_ms) {
+        QApplication::processEvents();
+        if (pred()) return true;
+        QTest::qWait(step_ms);
+    }
+    QApplication::processEvents();
+    return pred();
+}
+
+void pump(int ms = 30) {
+    QApplication::processEvents();
     QTest::qWait(ms);
     QApplication::processEvents();
 }
@@ -66,39 +81,44 @@ QWidget* must_find(QMainWindow* win, const char* name) {
 }
 
 bool click_button(QMainWindow* win, const char* name, QString* err = nullptr) {
-    auto* btn = win->findChild<QPushButton*>(QString::fromLatin1(name));
-    if (!btn) {
-        if (err) *err = QString("Widget not found: %1").arg(name);
-        return false;
-    }
-    if (!btn->isVisible()) {
-        if (err) *err = QString("Widget not visible: %1").arg(name);
-        return false;
-    }
-    if (!btn->isEnabled()) {
-        if (err) *err = QString("Widget disabled: %1").arg(name);
+    QPushButton* btn = nullptr;
+    const bool ready = wait_until([&]() {
+        btn = win->findChild<QPushButton*>(QString::fromLatin1(name));
+        return btn && btn->isVisible() && btn->isEnabled();
+    }, 2000);
+    if (!ready || !btn) {
+        btn = win->findChild<QPushButton*>(QString::fromLatin1(name));
+        QStringList vis_btns;
+        for (auto* b : win->findChildren<QPushButton*>()) {
+            if (b->isVisible()) vis_btns << b->objectName();
+        }
+        if (!btn) { if (err) *err = QString("Widget not found: %1 (visible: %2)").arg(name, vis_btns.join(",")); }
+        else if (!btn->isVisible()) { if (err) *err = QString("Widget not visible: %1").arg(name); }
+        else { if (err) *err = QString("Widget disabled: %1").arg(name); }
         return false;
     }
     QTest::mouseClick(btn, Qt::LeftButton);
-    pump(35);
+    pump(25);
     return true;
 }
 
 bool type_into(QMainWindow* win, const char* name, const QString& text, QString* err = nullptr) {
-    auto* ed = win->findChild<QLineEdit*>(QString::fromLatin1(name));
-    if (!ed) {
-        if (err) *err = QString("LineEdit not found: %1").arg(name);
-        return false;
-    }
-    if (!ed->isVisible()) {
-        if (err) *err = QString("LineEdit not visible: %1").arg(name);
+    QLineEdit* ed = nullptr;
+    const bool ready = wait_until([&]() {
+        ed = win->findChild<QLineEdit*>(QString::fromLatin1(name));
+        return ed && ed->isVisible() && ed->isEnabled();
+    }, 2000);
+    if (!ready || !ed) {
+        ed = win->findChild<QLineEdit*>(QString::fromLatin1(name));
+        if (!ed) { if (err) *err = QString("LineEdit not found: %1").arg(name); }
+        else { if (err) *err = QString("LineEdit not visible: %1").arg(name); }
         return false;
     }
     ed->setFocus();
     QTest::keyClick(ed, Qt::Key_A, Qt::ControlModifier);
     QTest::keyClick(ed, Qt::Key_Backspace);
     QTest::keyClicks(ed, text);
-    pump(20);
+    pump(15);
     return true;
 }
 
@@ -242,6 +262,9 @@ private slots:
         clear_test_file_dialog_queue();
         set_test_messagebox_auto_button(0);
         reset_test_messagebox_count();
+        // Isolate QSettings so test runs never touch the user's real recent-files list (R13)
+        static QTemporaryDir g_settings_td;
+        qputenv("TCAD_SETTINGS_DIR", (g_settings_td.path() + "/settings").toUtf8());
     }
 
     void J1_bracket_from_nothing() {
@@ -910,6 +933,17 @@ private slots:
                     err = QString("[%1] Button %2 (%3) target %4x%5 < 44px (E9)")
                         .arg(tag, btn->objectName(), btn->text()).arg(btn->width()).arg(btn->height());
                     return false;
+                }
+                const QString btxt = btn->text().trimmed();
+                if (!btxt.isEmpty()) {
+                    const QFontMetrics fm(btn->font());
+                    const int iw = btn->icon().isNull() ? 0 : (btn->iconSize().width() + 6);
+                    const int need = std::max(fm.horizontalAdvance(btxt) + iw + 18, btn->sizeHint().width());
+                    if (need > btn->width() + 1) {
+                        err = QString("[%1] Button %2 ('%3') text clipped: needed=%4px > width=%5px (R6)")
+                            .arg(tag, btn->objectName(), btxt).arg(need).arg(btn->width());
+                        return false;
+                    }
                 }
                 const int px = btn->fontInfo().pixelSize();
                 if (px > 0 && px < 13) {

@@ -2,10 +2,13 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontMetrics>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QMessageBox>
 #include <QScrollArea>
@@ -15,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 
 namespace tcad_studio {
@@ -103,15 +107,75 @@ std::optional<double> parse_number_expr(const QString& q) {
     return val;
 }
 
-QPushButton* make_btn(const QString& text, const char* obj_name, const QString& acc_name, QWidget* parent) {
+QIcon load_cad_icon(const QString& filename) {
+    if (filename.isEmpty()) return {};
+    const QString app_dir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        app_dir + "/assets/icons/" + filename,
+        app_dir + "/../assets/icons/" + filename,
+        QStringLiteral("assets/icons/") + filename,
+    };
+    for (const auto& p : candidates) {
+        if (QFileInfo::exists(p)) {
+            QIcon ic(p);
+            if (!ic.isNull()) return ic;
+        }
+    }
+    return {};
+}
+
+std::unique_ptr<QSettings> make_studio_settings() {
+    const QByteArray env_dir = qgetenv("TCAD_SETTINGS_DIR");
+    if (!env_dir.isEmpty()) {
+        const QString dir = QString::fromUtf8(env_dir);
+        QDir().mkpath(dir);
+        return std::make_unique<QSettings>(dir + "/studio.ini", QSettings::IniFormat);
+    }
+    return std::make_unique<QSettings>("TactileCAD", "Studio");
+}
+
+void set_label_accessible(QLabel* l, const QString& field_name, const QString& value) {
+    if (!l) return;
+    l->setText(value);
+    l->setAccessibleName(value.isEmpty() ? field_name : (field_name + ": " + value));
+}
+
+void apply_btn_mode(QPushButton* b, const QString& full_text, bool icon_only) {
+    if (!b) return;
+    if (icon_only && !b->icon().isNull()) {
+        b->setText("");
+        b->setIconSize(QSize(22, 22));
+        b->setMinimumSize(44, 44);
+    } else {
+        b->setText(full_text);
+        if (!b->icon().isNull()) b->setIconSize(QSize(18, 18));
+        const QFontMetrics fm(b->font());
+        const int iw = b->icon().isNull() ? 0 : (b->iconSize().width() + 6);
+        const int need_w = std::max(44, fm.horizontalAdvance(full_text) + iw + 22);
+        b->setMinimumSize(need_w, 44);
+    }
+}
+
+QPushButton* make_btn(const QString& text, const char* obj_name, const QString& acc_name, QWidget* parent, const QString& icon_file = QString()) {
     auto* b = new QPushButton(text, parent);
     b->setObjectName(QString::fromLatin1(obj_name));
     b->setAccessibleName(acc_name);
-    b->setMinimumSize(44, 44);
+    b->setToolTip(acc_name);
     QFont f = b->font();
     f.setPixelSize(13);
     f.setWeight(QFont::DemiBold);
     b->setFont(f);
+    if (!icon_file.isEmpty()) {
+        const QIcon ic = load_cad_icon(icon_file);
+        if (!ic.isNull()) {
+            b->setIcon(ic);
+            b->setIconSize(QSize(18, 18));
+        }
+    }
+    const QFontMetrics fm(f);
+    const int iw = b->icon().isNull() ? 0 : (b->iconSize().width() + 6);
+    const int need_w = text.isEmpty() ? 44 : std::max(44, fm.horizontalAdvance(text) + iw + 22);
+    b->setMinimumSize(need_w, 44);
     return b;
 }
 
@@ -145,6 +209,8 @@ StudioWindow::StudioWindow(bool start_empty) {
     QFont base_font("Segoe UI");
     base_font.setPixelSize(13);
     setFont(base_font);
+    const QIcon app_ic = load_cad_icon("tactilecad_logo_64.png");
+    if (!app_ic.isNull()) setWindowIcon(app_ic);
 
     // Configure autosave directory (isolated via TCAD_AUTOSAVE_DIR in tests)
     const QByteArray env_as = qgetenv("TCAD_AUTOSAVE_DIR");
@@ -174,6 +240,12 @@ StudioWindow::StudioWindow(bool start_empty) {
     };
     viewport_->on_sketch_click = [this](tcad::Vec2 uv) {
         handle_sketch_canvas_click(uv);
+    };
+    viewport_->on_sketch_drag_commit = [this](tcad::Vec2 a, tcad::Vec2 b) {
+        handle_sketch_drag_commit(a, b);
+    };
+    viewport_->on_outside_tap = [this]() {
+        close_popovers();
     };
     viewport_->on_multi_finger_tap = [this](int fingers) {
         if (fingers == 2 && session_.undo()) { sync_viewport_from_session(false); show_toast("Undo"); }
@@ -230,13 +302,10 @@ void StudioWindow::build_ui() {
     tbl->setContentsMargins(4, 4, 8, 4);
     tbl->setSpacing(6);
 
-    btn_file_menu_ = make_btn("File", "btnFileMenu", "File", top_bar_);
-    btn_file_menu_->setMinimumWidth(52);
+    btn_file_menu_ = make_btn("File", "btnFileMenu", "File", top_bar_, "icon_file.svg");
     connect(btn_file_menu_, &QPushButton::clicked, this, [this]() {
         const bool show = !file_menu_->isVisible();
-        studio_menu_->setVisible(false);
-        examples_menu_->setVisible(false);
-        sketch_more_menu_->setVisible(false);
+        close_popovers();
         if (show) refresh_recent_files_ui();
         file_menu_->setVisible(show);
         update_hud_layout();
@@ -244,7 +313,7 @@ void StudioWindow::build_ui() {
     tbl->addWidget(btn_file_menu_);
 
     lbl_doc_title_ = make_lbl("Untitled", "lblDocTitle", top_bar_, true);
-    lbl_doc_title_->setAccessibleName("Document Title");
+    set_label_accessible(lbl_doc_title_, "Document Title", "Untitled");
     tbl->addWidget(lbl_doc_title_, 1);
 
     // 2. Utility Capsule (Undo, Redo, Tree, Measure, Settings)
@@ -253,32 +322,41 @@ void StudioWindow::build_ui() {
     util_bar_->setAccessibleName("Utility Bar");
     auto* ubl = new QHBoxLayout(util_bar_);
     ubl->setContentsMargins(4, 4, 4, 4);
-    ubl->setSpacing(2);
+    ubl->setSpacing(4);
 
-    btn_undo_ = make_btn("Undo", "btnUndo", "Undo", util_bar_);
+    btn_undo_ = make_btn("Undo", "btnUndo", "Undo", util_bar_, "icon_undo_128.png");
     connect(btn_undo_, &QPushButton::clicked, this, [this]() {
+        if (viewport_->sketch_mode) {
+            viewport_->reset_sketch_interaction();
+            if (!active_sketch_.entities.empty()) {
+                sketch_delete_entity(active_sketch_, active_sketch_.entities.back().id);
+                active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
+                refresh_sketch_ui();
+            }
+            return;
+        }
         if (session_.undo()) { sync_viewport_from_session(false); schedule_autosave(); show_toast("Undo"); }
     });
-    btn_redo_ = make_btn("Redo", "btnRedo", "Redo", util_bar_);
+    btn_redo_ = make_btn("Redo", "btnRedo", "Redo", util_bar_, "icon_redo_128.png");
     connect(btn_redo_, &QPushButton::clicked, this, [this]() {
         if (session_.redo()) { sync_viewport_from_session(false); schedule_autosave(); show_toast("Redo"); }
     });
-    btn_tree_toggle_ = make_btn("Tree", "btnTreeToggle", "Feature Tree", util_bar_);
+    btn_tree_toggle_ = make_btn("Tree", "btnTreeToggle", "Feature Tree", util_bar_, "icon_tree_128.png");
     connect(btn_tree_toggle_, &QPushButton::clicked, this, [this]() {
-        file_menu_->setVisible(false);
-        studio_menu_->setVisible(false);
+        close_popovers();
         tree_open_ = !tree_open_;
         update_hud_layout();
     });
-    btn_measure_mode_ = make_btn("Meas", "btnMeasureMode", "Measure", util_bar_);
+    btn_measure_mode_ = make_btn("Measure", "btnMeasureMode", "Measure", util_bar_, "icon_measure.svg");
     connect(btn_measure_mode_, &QPushButton::clicked, this, [this]() {
+        close_popovers();
         toggle_measure_mode(!measure_mode_);
     });
-    btn_more_menu_ = make_btn("...", "btnMoreMenu", "Settings", util_bar_);
+    btn_more_menu_ = make_btn("", "btnMoreMenu", "Settings", util_bar_, "icon_settings.svg");
     connect(btn_more_menu_, &QPushButton::clicked, this, [this]() {
-        file_menu_->setVisible(false);
-        examples_menu_->setVisible(false);
-        studio_menu_->setVisible(!studio_menu_->isVisible());
+        const bool show = !studio_menu_->isVisible();
+        close_popovers();
+        studio_menu_->setVisible(show);
         update_hud_layout();
     });
 
@@ -288,10 +366,11 @@ void StudioWindow::build_ui() {
     ubl->addWidget(btn_measure_mode_);
     ubl->addWidget(btn_more_menu_);
 
-    // 3. File Menu Popover
+    // 3. File Menu Popover (Opaque: R8)
     file_menu_ = new QFrame(viewport_);
     file_menu_->setObjectName("fileMenu");
     file_menu_->setAccessibleName("File Menu");
+    file_menu_->setAutoFillBackground(true);
     auto* fml = new QVBoxLayout(file_menu_);
     fml->setContentsMargins(8, 8, 8, 8);
     fml->setSpacing(4);
@@ -329,10 +408,11 @@ void StudioWindow::build_ui() {
     fml->addWidget(rec_box);
     file_menu_->setVisible(false);
 
-    // 4. Examples Picker Popover
+    // 4. Examples Picker Popover (Opaque: R8)
     examples_menu_ = new QFrame(viewport_);
     examples_menu_->setObjectName("examplesMenu");
     examples_menu_->setAccessibleName("Examples Menu");
+    examples_menu_->setAutoFillBackground(true);
     auto* eml = new QVBoxLayout(examples_menu_);
     eml->setContentsMargins(10, 10, 10, 10);
     eml->setSpacing(6);
@@ -354,10 +434,11 @@ void StudioWindow::build_ui() {
     eml->addWidget(btn_ex_close);
     examples_menu_->setVisible(false);
 
-    // 5. Settings Popover (Plain language; diagnostics hidden by default)
+    // 5. Settings Popover (Opaque, plain language; diagnostics hidden by default)
     studio_menu_ = new QFrame(viewport_);
     studio_menu_->setObjectName("studioMenu");
     studio_menu_->setAccessibleName("Settings Menu");
+    studio_menu_->setAutoFillBackground(true);
     auto* sml = new QVBoxLayout(studio_menu_);
     sml->setContentsMargins(10, 10, 10, 10);
     sml->setSpacing(6);
@@ -553,13 +634,13 @@ void StudioWindow::build_ui() {
     shl->addWidget(btn_sketch_cancel_);
     sketch_header_bar_->setVisible(false);
 
-    // 13. Sketch Parameter Bar (Exact typed dimensions for Rect / Circle / Line)
+    // 13. Sketch Parameter Bar (Exact typed dimensions for Rect / Circle / Line; wraps cleanly on phones so Apply never clips: R6)
     sketch_param_bar_ = new QFrame(viewport_);
     sketch_param_bar_->setObjectName("sketchParamBar");
     sketch_param_bar_->setAccessibleName("Sketch Dimensions");
-    auto* spl = new QHBoxLayout(sketch_param_bar_);
-    spl->setContentsMargins(6, 4, 6, 4);
-    spl->setSpacing(4);
+    sketch_param_layout_ = new QBoxLayout(QBoxLayout::LeftToRight, sketch_param_bar_);
+    sketch_param_layout_->setContentsMargins(6, 4, 6, 4);
+    sketch_param_layout_->setSpacing(4);
 
     // Rect params
     rect_param_group_ = new QWidget(sketch_param_bar_);
@@ -567,17 +648,17 @@ void StudioWindow::build_ui() {
     rpl->setContentsMargins(0, 0, 0, 0);
     rpl->setSpacing(4);
     rpl->addWidget(make_lbl("W", nullptr, rect_param_group_));
-    edit_sketch_w_ = make_edit("60", "editSketchW", "Rectangle Width", rect_param_group_, 52);
-    rpl->addWidget(edit_sketch_w_);
+    edit_sketch_w_ = make_edit("60", "editSketchW", "Rectangle Width", rect_param_group_, 46);
+    rpl->addWidget(edit_sketch_w_, 1);
     rpl->addWidget(make_lbl("H", nullptr, rect_param_group_));
-    edit_sketch_h_ = make_edit("40", "editSketchH", "Rectangle Height", rect_param_group_, 52);
-    rpl->addWidget(edit_sketch_h_);
+    edit_sketch_h_ = make_edit("40", "editSketchH", "Rectangle Height", rect_param_group_, 46);
+    rpl->addWidget(edit_sketch_h_, 1);
     rpl->addWidget(make_lbl("X", nullptr, rect_param_group_));
-    edit_sketch_x_ = make_edit("0", "editSketchX", "Rectangle Origin X", rect_param_group_, 44);
-    rpl->addWidget(edit_sketch_x_);
+    edit_sketch_x_ = make_edit("0", "editSketchX", "Rectangle Origin X", rect_param_group_, 40);
+    rpl->addWidget(edit_sketch_x_, 1);
     rpl->addWidget(make_lbl("Y", nullptr, rect_param_group_));
-    edit_sketch_y_ = make_edit("0", "editSketchY", "Rectangle Origin Y", rect_param_group_, 44);
-    rpl->addWidget(edit_sketch_y_);
+    edit_sketch_y_ = make_edit("0", "editSketchY", "Rectangle Origin Y", rect_param_group_, 40);
+    rpl->addWidget(edit_sketch_y_, 1);
 
     // Circle params
     circle_param_group_ = new QWidget(sketch_param_bar_);
@@ -585,35 +666,36 @@ void StudioWindow::build_ui() {
     cpl->setContentsMargins(0, 0, 0, 0);
     cpl->setSpacing(4);
     cpl->addWidget(make_lbl("Dia", nullptr, circle_param_group_));
-    edit_circle_dia_ = make_edit("10", "editCircleDia", "Circle Diameter", circle_param_group_, 52);
-    cpl->addWidget(edit_circle_dia_);
+    edit_circle_dia_ = make_edit("10", "editCircleDia", "Circle Diameter", circle_param_group_, 48);
+    cpl->addWidget(edit_circle_dia_, 1);
     cpl->addWidget(make_lbl("X", nullptr, circle_param_group_));
-    edit_circle_x_ = make_edit("20", "editCircleX", "Circle Center X", circle_param_group_, 50);
-    cpl->addWidget(edit_circle_x_);
+    edit_circle_x_ = make_edit("20", "editCircleX", "Circle Center X", circle_param_group_, 44);
+    cpl->addWidget(edit_circle_x_, 1);
     cpl->addWidget(make_lbl("Y", nullptr, circle_param_group_));
-    edit_circle_y_ = make_edit("20", "editCircleY", "Circle Center Y", circle_param_group_, 50);
-    cpl->addWidget(edit_circle_y_);
+    edit_circle_y_ = make_edit("20", "editCircleY", "Circle Center Y", circle_param_group_, 44);
+    cpl->addWidget(edit_circle_y_, 1);
 
     // Line params
     line_param_group_ = new QWidget(sketch_param_bar_);
     auto* lpl = new QHBoxLayout(line_param_group_);
     lpl->setContentsMargins(0, 0, 0, 0);
     lpl->setSpacing(4);
-    lpl->addWidget(make_lbl("Len", nullptr, line_param_group_));
+    lpl->addWidget(make_lbl("Length", nullptr, line_param_group_));
     edit_line_len_ = make_edit("30", "editLineLen", "Line Length", line_param_group_, 60);
-    lpl->addWidget(edit_line_len_);
+    lpl->addWidget(edit_line_len_, 1);
 
     btn_sketch_param_apply_ = make_btn("Apply", "btnSketchParamApply", "Apply Sketch Dimension", sketch_param_bar_);
     btn_sketch_param_apply_->setProperty("accent", true);
+    btn_sketch_param_apply_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     connect(btn_sketch_param_apply_, &QPushButton::clicked, this, [this]() { apply_sketch_param_inputs(); });
 
-    spl->addWidget(rect_param_group_);
-    spl->addWidget(circle_param_group_);
-    spl->addWidget(line_param_group_);
-    spl->addWidget(btn_sketch_param_apply_);
+    sketch_param_layout_->addWidget(rect_param_group_, 1);
+    sketch_param_layout_->addWidget(circle_param_group_, 1);
+    sketch_param_layout_->addWidget(line_param_group_, 1);
+    sketch_param_layout_->addWidget(btn_sketch_param_apply_, 0);
     sketch_param_bar_->setVisible(false);
 
-    // 14. Primary Sketch Tool Bar (Concise 6 buttons; extra tools behind "More" -> J11)
+    // 14. Primary Sketch Tool Bar (Concise 6 buttons with icons & whole words; icon-only on phones: R9)
     sketch_bar_ = new QFrame(viewport_);
     sketch_bar_->setObjectName("sketchBar");
     sketch_bar_->setAccessibleName("Sketch Tools");
@@ -621,13 +703,13 @@ void StudioWindow::build_ui() {
     sbl->setContentsMargins(4, 4, 4, 4);
     sbl->setSpacing(4);
 
-    btn_tool_line_ = make_btn("Line", "btnToolLine", "Line Tool", sketch_bar_);
-    btn_tool_rect_ = make_btn("Rect", "btnToolRect", "Rectangle Tool", sketch_bar_);
-    btn_tool_circle_ = make_btn("Circle", "btnToolCircle", "Circle Tool", sketch_bar_);
-    btn_sketch_more_ = make_btn("More", "btnSketchMore", "More Sketch Tools", sketch_bar_);
-    btn_sketch_extrude_ = make_btn("Extrude", "btnSketchExtrude", "Extrude", sketch_bar_);
+    btn_tool_line_ = make_btn("Line", "btnToolLine", "Line Tool", sketch_bar_, "icon_line.svg");
+    btn_tool_rect_ = make_btn("Rectangle", "btnToolRect", "Rectangle Tool", sketch_bar_, "icon_rect.svg");
+    btn_tool_circle_ = make_btn("Circle", "btnToolCircle", "Circle Tool", sketch_bar_, "icon_circle.svg");
+    btn_sketch_more_ = make_btn("More", "btnSketchMore", "More Sketch Tools", sketch_bar_, "icon_more.svg");
+    btn_sketch_extrude_ = make_btn("Extrude", "btnSketchExtrude", "Extrude", sketch_bar_, "icon_extrude_128.png");
     btn_sketch_extrude_->setProperty("primary", true);
-    btn_sketch_cut_ = make_btn("Cut", "btnSketchCut", "Cut", sketch_bar_);
+    btn_sketch_cut_ = make_btn("Cut", "btnSketchCut", "Cut", sketch_bar_, "icon_cut.svg");
     btn_sketch_cut_->setProperty("accent", true);
 
     connect(btn_tool_line_, &QPushButton::clicked, this, [this]() { set_sketch_tool(SketchToolKind::Line); });
@@ -673,10 +755,11 @@ void StudioWindow::build_ui() {
     sbl->addWidget(btn_sketch_cut_, 1);
     sketch_bar_->setVisible(false);
 
-    // 14b. "More" Sketch Tools Popover (Extra sketch tools & datum planes behind More: J11)
+    // 14b. "More" Sketch Tools Popover (Opaque, extra sketch tools & datum planes behind More: J11 & R8)
     sketch_more_menu_ = new QFrame(viewport_);
     sketch_more_menu_->setObjectName("sketchMoreMenu");
     sketch_more_menu_->setAccessibleName("More Sketch Tools");
+    sketch_more_menu_->setAutoFillBackground(true);
     auto* smm = new QGridLayout(sketch_more_menu_);
     smm->setContentsMargins(8, 8, 8, 8);
     smm->setSpacing(6);
@@ -704,6 +787,7 @@ void StudioWindow::build_ui() {
         }
     });
     add_sm_tool("Clear All", "btnSketchClearAll", 1, 1, [this]() {
+        viewport_->reset_sketch_interaction();
         active_sketch_.points.clear();
         active_sketch_.entities.clear();
         active_sketch_.constraints.clear();
@@ -712,11 +796,13 @@ void StudioWindow::build_ui() {
         sketch_circle_has_center_ = false;
         refresh_sketch_ui();
     });
-    add_sm_tool("Horiz", "btnConH", 1, 2, [this]() {
+    add_sm_tool("Horizontal", "btnConH", 1, 2, [this]() {
         if (!active_sketch_.entities.empty()) {
             const auto& e = active_sketch_.entities.back();
             if (e.kind == "Line") {
-                active_sketch_.constraints.push_back({"Horizontal", e.p0, e.p1, 0, 0, 0.0});
+                tcad::SketchConstraintData cn;
+                cn.kind = "Horizontal"; cn.a = e.p0; cn.b = e.p1;
+                active_sketch_.constraints.push_back(cn);
                 refresh_sketch_ui();
             }
         }
@@ -882,38 +968,40 @@ void StudioWindow::build_ui() {
 }
 
 void StudioWindow::apply_theme() {
-    const QString bg = dark_theme_ ? "rgba(22, 30, 42, 236)" : "rgba(255, 255, 255, 238)";
+    // 100% opaque panel & popover backgrounds so menus never bleed through Feature Tree (R8)
+    const QString bg = dark_theme_ ? "#18212c" : "#ffffff";
     const QString fg = dark_theme_ ? "#eef4fa" : "#111c29";
-    const QString bdr = dark_theme_ ? "rgba(210, 226, 244, 38)" : "rgba(15, 32, 54, 28)";
-    const QString soft = dark_theme_ ? "rgba(255, 255, 255, 22)" : "rgba(18, 58, 99, 14)";
+    const QString bdr = dark_theme_ ? "#334457" : "#c7d3df";
+    const QString soft = dark_theme_ ? "#243242" : "#edf2f7";
     setStyleSheet(QString(R"(
         QWidget { font-family: "Segoe UI"; font-size: 13px; color: %2; }
         #topBar, #utilBar, #contextBar, #sketchBar, #sketchParamBar, #statusPill,
         #opPanel, #numpadPanel, #measurePanel, #inspectorDrawer, #fileMenu,
-        #examplesMenu, #studioMenu, #sketchMoreMenu, #emptyPartOverlay, #recoveryBanner {
+        #examplesMenu, #studioMenu, #sketchMoreMenu, #emptyPartOverlay, #recoveryBanner,
+        #constraintBar {
             background: %1; border: 1px solid %3; border-radius: 14px;
         }
         #errorFrame {
             background: #b91c1c; border: 1px solid #fecaca; border-radius: 14px;
         }
         #errorFrame QLabel { color: white; font-size: 13px; font-weight: 700; }
-        #errorFrame QPushButton { background: rgba(255,255,255,40); color: white; }
+        #errorFrame QPushButton { background: #dc2626; color: white; border: 1px solid #fca5a5; }
         #lblToast {
-            background: rgba(17, 28, 41, 230); color: white; border-radius: 14px;
+            background: #111c29; color: white; border-radius: 14px;
             padding: 8px 16px; font-size: 13px; font-weight: 700;
         }
         #lblSketchGap { color: #dc2626; font-weight: 700; }
         QLabel { font-size: 13px; color: %2; background: transparent; }
         QLineEdit {
             background: %4; color: %2; border: 1px solid %3; border-radius: 8px;
-            padding: 4px 8px; font-size: 13px; font-weight: 600;
+            padding: 4px 6px; font-size: 13px; font-weight: 600;
         }
         QPushButton {
             background: %4; color: %2; border: 1px solid %3; border-radius: 10px;
             padding: 4px 8px; font-size: 13px; font-weight: 600;
         }
         QPushButton:hover { border-color: #0c7a6b; }
-        #utilBar QPushButton { padding: 4px 4px; }
+        #utilBar QPushButton, #sketchBar QPushButton, #contextBar QPushButton { padding: 4px 6px; }
         QPushButton:disabled { opacity: 0.45; color: #7a8b9d; }
         QPushButton[primary="true"] { background: #123a63; color: white; border: none; }
         QPushButton[accent="true"] { background: #0c7a6b; color: white; border: none; }
@@ -922,7 +1010,7 @@ void StudioWindow::apply_theme() {
             background: %4; border: 1px solid %3; border-radius: 10px;
         }
         QFrame[featFailed="true"] {
-            background: rgba(220, 38, 38, 28); border: 1px solid #dc2626; border-radius: 10px;
+            background: #fee2e2; border: 1px solid #dc2626; border-radius: 10px;
         }
     )").arg(bg, fg, bdr, soft));
 }
@@ -971,7 +1059,7 @@ void StudioWindow::update_window_title() {
     const QString name = QString::fromStdString(session_.display_name());
     const QString star = session_.is_dirty() ? "*" : "";
     setWindowTitle(QString("TactileCAD Studio - %1%2").arg(name, star));
-    if (lbl_doc_title_) lbl_doc_title_->setText(name + star);
+    set_label_accessible(lbl_doc_title_, "Document Title", name + star);
 }
 
 void StudioWindow::remap_selection_after_rebuild() {
@@ -1090,14 +1178,14 @@ void StudioWindow::rebuild_context_bar(bool force) {
     }
     ctx_buttons_.clear();
 
-    auto add_btn = [&](const QString& full_lbl, const QString& short_lbl, const char* oname, const char* prop, bool enabled, const QString& tip, auto fn) {
-        auto* b = make_btn(full_lbl, oname, full_lbl, context_bar_);
+    auto add_btn = [&](const QString& full_lbl, const QString& icon_name, const char* oname, const char* prop, bool enabled, const QString& tip, auto fn) {
+        auto* b = make_btn(full_lbl, oname, full_lbl, context_bar_, icon_name);
         b->setEnabled(enabled);
         b->setToolTip(tip);
         if (prop) b->setProperty(prop, true);
         connect(b, &QPushButton::clicked, this, fn);
         ctx_layout_->addWidget(b);
-        ctx_buttons_.push_back({b, full_lbl, short_lbl});
+        ctx_buttons_.push_back({b, full_lbl, icon_name});
         return b;
     };
 
@@ -1105,75 +1193,75 @@ void StudioWindow::rebuild_context_bar(bool force) {
     const char* multi_prop = multi_select_mode_ ? "accent" : nullptr;
 
     if (session_.is_empty()) {
-        add_btn("New Sketch", "Sketch", "btnCtxSketch", "accent", true, "Start a new sketch on XY plane", [this]() {
+        add_btn("New Sketch", "icon_sketch_128.png", "btnCtxSketch", "accent", true, "Start a new sketch on XY plane", [this]() {
             enter_sketch_new("XY", "");
         });
     } else if (edge_cnt >= 1 && face_cnt == 0) {
-        add_btn("Fillet", "Fillet", "btnCtxFillet", "accent", true, "Fillet selected edge(s)", [this]() {
+        add_btn("Fillet", "icon_fillet_128.png", "btnCtxFillet", "accent", true, "Fillet selected edge(s)", [this]() {
             start_op(OpMode::Fillet, "Fillet Radius (mm)", 5.0);
         });
-        add_btn("Chamfer", "Chamf", "btnCtxChamfer", "primary", true, "Chamfer selected edge(s)", [this]() {
+        add_btn("Chamfer", "icon_chamfer.svg", "btnCtxChamfer", "primary", true, "Chamfer selected edge(s)", [this]() {
             start_op(OpMode::Chamfer, "Chamfer Distance (mm)", 5.0);
         });
-        add_btn(multi_lbl, "Multi", "btnCtxMultiSelect", multi_prop, true, "Toggle touch multi-select", [this]() {
+        add_btn(multi_lbl, "icon_multi.svg", "btnCtxMultiSelect", multi_prop, true, "Toggle touch multi-select", [this]() {
             multi_select_mode_ = !multi_select_mode_;
             rebuild_context_bar(true);
             update_hud_layout();
         });
-        add_btn("Measure", "Meas", "btnCtxMeasure", nullptr, true, "Measure selected edge", [this]() {
+        add_btn("Measure", "icon_measure.svg", "btnCtxMeasure", nullptr, true, "Measure selected edge", [this]() {
             toggle_measure_mode(true);
         });
-        add_btn("Clear", "Clear", "btnCtxClear", nullptr, true, "Clear selection", [this]() {
+        add_btn("Clear", "", "btnCtxClear", nullptr, true, "Clear selection", [this]() {
             multi_select_mode_ = false;
             clear_selection();
         });
     } else if (face_cnt >= 2) {
-        add_btn("Measure", "Meas", "btnCtxMeasure", "accent", true, "Measure selected faces", [this]() {
+        add_btn("Measure", "icon_measure.svg", "btnCtxMeasure", "accent", true, "Measure selected faces", [this]() {
             toggle_measure_mode(true);
         });
-        add_btn("Shell", "Shell", "btnCtxShell", "primary", true, "Shell opening selected faces", [this]() {
+        add_btn("Shell", "icon_shell_128.png", "btnCtxShell", "primary", true, "Shell opening selected faces", [this]() {
             start_op(OpMode::Shell, "Shell Wall Thickness (mm)", 2.5);
         });
-        add_btn("Clear", "Clear", "btnCtxClear", nullptr, true, "Clear selection", [this]() {
+        add_btn("Clear", "", "btnCtxClear", nullptr, true, "Clear selection", [this]() {
             multi_select_mode_ = false;
             clear_selection();
         });
     } else if (face_cnt == 1) {
         const bool is_planar = (planar_cnt == 1);
-        add_btn("Push/Pull", "Pull", "btnCtxPushPull", "accent", is_planar,
+        add_btn("Push/Pull", "icon_pushpull.svg", "btnCtxPushPull", "accent", is_planar,
                 is_planar ? "Move selected face along its normal" : "Select a planar face to push/pull", [this]() {
             start_op(OpMode::PushPull, "Push / Pull Offset (mm)", 2.0);
         });
-        add_btn("Sketch", "Sketch", "btnCtxSketch", "primary", is_planar,
+        add_btn("Sketch", "icon_sketch_128.png", "btnCtxSketch", "primary", is_planar,
                 is_planar ? "Sketch on selected planar face" : "Select a planar face to sketch on", [this]() {
             if (!selected_refs_.empty()) enter_sketch_new("Face", selected_refs_[0]);
         });
-        add_btn("Shell", "Shell", "btnCtxShell", nullptr, true, "Shell part opening selected face", [this]() {
+        add_btn("Shell", "icon_shell_128.png", "btnCtxShell", nullptr, true, "Shell part opening selected face", [this]() {
             start_op(OpMode::Shell, "Shell Wall Thickness (mm)", 2.5);
         });
-        add_btn(multi_lbl, "Multi", "btnCtxMultiSelect", multi_prop, true, "Toggle touch multi-select", [this]() {
+        add_btn(multi_lbl, "icon_multi.svg", "btnCtxMultiSelect", multi_prop, true, "Toggle touch multi-select", [this]() {
             multi_select_mode_ = !multi_select_mode_;
             rebuild_context_bar(true);
             update_hud_layout();
         });
-        add_btn("Clear", "Clear", "btnCtxClear", nullptr, true, "Clear selection", [this]() {
+        add_btn("Clear", "", "btnCtxClear", nullptr, true, "Clear selection", [this]() {
             multi_select_mode_ = false;
             clear_selection();
         });
     } else {
         // 0 entities selected, solid exists
-        add_btn("Sketch", "Sketch", "btnCtxSketch", "primary", true, "New sketch on XY plane", [this]() {
+        add_btn("Sketch", "icon_sketch_128.png", "btnCtxSketch", "primary", true, "New sketch on XY plane", [this]() {
             enter_sketch_new("XY", "");
         });
-        add_btn(multi_lbl, "Multi", "btnCtxMultiSelect", multi_prop, true, "Toggle touch multi-select", [this]() {
+        add_btn(multi_lbl, "icon_multi.svg", "btnCtxMultiSelect", multi_prop, true, "Toggle touch multi-select", [this]() {
             multi_select_mode_ = !multi_select_mode_;
             rebuild_context_bar(true);
             update_hud_layout();
         });
-        add_btn("Measure", "Meas", "btnCtxMeasure", nullptr, true, "Measure distances, diameters and angles", [this]() {
+        add_btn("Measure", "icon_measure.svg", "btnCtxMeasure", nullptr, true, "Measure distances, diameters and angles", [this]() {
             toggle_measure_mode(true);
         });
-        add_btn("Fit", "Fit", "btnCtxFit", nullptr, true, "Fit part in view", [this]() {
+        add_btn("Fit", "icon_fit_128.png", "btnCtxFit", nullptr, true, "Fit part in view", [this]() {
             snap_standard_view("ISO");
         });
     }
@@ -1259,11 +1347,17 @@ void StudioWindow::rebuild_feature_tree() {
         const std::uint32_t fid = f.id;
         const bool has_num_param = (f.type == tcad::FeatureType::BaseExtrude ||
                                     f.type == tcad::FeatureType::SketchExtrude ||
+                                    f.type == tcad::FeatureType::BaseRevolve ||
+                                    f.type == tcad::FeatureType::SketchRevolve ||
+                                    f.type == tcad::FeatureType::ThroughHole ||
                                     f.type == tcad::FeatureType::CornerFillet ||
                                     f.type == tcad::FeatureType::Shell ||
                                     f.type == tcad::FeatureType::FaceOffset ||
                                     f.type == tcad::FeatureType::FaceBoss ||
-                                    f.type == tcad::FeatureType::FacePocket);
+                                    f.type == tcad::FeatureType::FacePocket ||
+                                    f.type == tcad::FeatureType::LinearPattern ||
+                                    f.type == tcad::FeatureType::CircularPattern ||
+                                    f.type == tcad::FeatureType::DatumPlane);
         if (has_num_param) {
             const std::string en = "btnFeatEdit_" + std::to_string(fid);
             auto* be = make_btn("Edit", en.c_str(), QString("Edit Feature %1").arg(fid), card);
@@ -1276,6 +1370,10 @@ void StudioWindow::rebuild_feature_tree() {
                 if (fn->type == tcad::FeatureType::CornerFillet) { cur = fn->radius; title = fn->as_chamfer ? "Edit Chamfer (mm)" : "Edit Fillet Radius (mm)"; }
                 else if (fn->type == tcad::FeatureType::Shell) { cur = fn->wall_thickness; title = "Edit Wall Thickness (mm)"; }
                 else if (fn->type == tcad::FeatureType::FaceOffset) { cur = fn->offset_mm; title = "Edit Push/Pull Offset (mm)"; }
+                else if (fn->type == tcad::FeatureType::ThroughHole) { cur = fn->radius * 2.0; title = "Edit Hole Diameter (mm)"; }
+                else if (fn->type == tcad::FeatureType::BaseRevolve || fn->type == tcad::FeatureType::SketchRevolve) { cur = fn->revolve_angle_deg; title = "Edit Revolve Angle (deg)"; }
+                else if (fn->type == tcad::FeatureType::CircularPattern) { cur = static_cast<double>(fn->pattern_count); title = "Edit Circular Pattern Count"; }
+                else if (fn->type == tcad::FeatureType::DatumPlane) { cur = fn->offset_mm; title = "Edit Plane Offset (mm)"; }
                 edit_feature_id_ = fid;
                 start_op(OpMode::EditFeatureValue, title, cur);
             });
@@ -1304,13 +1402,16 @@ void StudioWindow::rebuild_feature_tree() {
         row->addWidget(bsup, 1);
 
         const std::string deln = "btnFeatDelete_" + std::to_string(fid);
-        auto* bdel = make_btn("Del", deln.c_str(), QString("Delete Feature %1").arg(fid), card);
+        auto* bdel = make_btn("Delete", deln.c_str(), QString("Delete Feature %1").arg(fid), card, "icon_delete.svg");
+        bdel->setText(""); // clean icon-only delete button with whole-word accessibleName & tooltip (R9, prevents card crowding!)
+        bdel->setMinimumSize(44, 44);
+        bdel->setMaximumWidth(48);
         connect(bdel, &QPushButton::clicked, this, [this, fid]() {
             session_.delete_feature(fid);
             sync_viewport_from_session(false);
             schedule_autosave();
         });
-        row->addWidget(bdel, 1);
+        row->addWidget(bdel, 0);
 
         cl->addLayout(row);
         feat_list_layout_->addWidget(card);
@@ -1340,11 +1441,11 @@ void StudioWindow::enter_sketch_new(const std::string& plane_mode, const std::st
 
     SketchPlaneBasis basis;
     if (plane_mode == "XZ") {
-        basis = {{0,0,0}, {0,-1,0}, {1,0,0}, {0,0,1}};
+        basis = {{0,0,0}, {0,-1,0}, {1,0,0}, {0,0,1}, 80.0, 50.0};
     } else if (plane_mode == "YZ") {
-        basis = {{0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}};
+        basis = {{0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}, 80.0, 50.0};
     } else {
-        basis = {{0,0,0}, {0,0,1}, {1,0,0}, {0,1,0}};
+        basis = {{0,0,0}, {0,0,1}, {1,0,0}, {0,1,0}, 80.0, 50.0};
     }
 #ifdef TCAD_HAS_OCCT
     if (plane_mode == "Face" && !host_face_ref.empty()) {
@@ -1354,33 +1455,25 @@ void StudioWindow::enter_sketch_new(const std::string& plane_mode, const std::st
                 basis.normal = {f->normal[0], f->normal[1], f->normal[2]};
                 basis.u = {f->u_dir[0], f->u_dir[1], f->u_dir[2]};
                 basis.v = {f->v_dir[0], f->v_dir[1], f->v_dir[2]};
+                basis.u_span = std::max(10.0, f->u_span);
+                basis.v_span = std::max(10.0, f->v_span);
             }
         }
     }
 #endif
 
     viewport_->sketch_mode = true;
+    viewport_->use_sketch_camera = true;
     viewport_->sketch_plane = basis;
     viewport_->sketch_data = &active_sketch_;
     viewport_->reset_sketch_interaction();
-
-    // Align camera cleanly normal to sketch plane so clicking UV coordinates is exact
-    if (std::fabs(basis.normal.z) > 0.95) {
-        viewport_->yaw = -kPi * 0.5;
-        viewport_->pitch = (basis.normal.z > 0) ? 1.54 : -1.54;
-        viewport_->target = session_.is_empty() ? tcad::Vec3{25.0, 15.0, 0.0}
-                                                : tcad::Vec3{viewport_->mesh().bbox_center.x, viewport_->mesh().bbox_center.y, basis.origin.z};
-    } else {
-        viewport_->yaw = std::atan2(basis.normal.y, basis.normal.x);
-        viewport_->pitch = std::asin(std::clamp(basis.normal.z, -0.99, 0.99));
-        viewport_->target = basis.origin;
-    }
-    viewport_->dist = std::max(95.0, viewport_->mesh().bbox_radius * 2.4);
     viewport_->handle.visible = false;
 
     set_sketch_tool(SketchToolKind::Line);
     refresh_sketch_ui();
     update_hud_layout();
+    // Center & fit the sketch plane / face inside the unobstructed free rect (R2 & R7)!
+    viewport_->fit_sketch_to_free_rect();
     viewport_->update();
 }
 
@@ -1418,6 +1511,7 @@ void StudioWindow::enter_sketch_edit(std::uint32_t feature_id) {
 void StudioWindow::exit_sketch_mode() {
     cancel_op();
     viewport_->sketch_mode = false;
+    viewport_->use_sketch_camera = false;
     viewport_->sketch_data = nullptr;
     viewport_->selected_sketch_ent_id = 0;
     viewport_->reset_sketch_interaction();
@@ -1429,17 +1523,18 @@ void StudioWindow::exit_sketch_mode() {
     // Restore nice isometric camera
     viewport_->yaw = 0.72;
     viewport_->pitch = 0.52;
-    viewport_->fit_to_bounds();
+    viewport_->roll = 0.0;
     update_face_handle();
     rebuild_context_bar(true);
     update_hud_layout();
+    viewport_->fit_to_bounds();
 }
 
 void StudioWindow::set_sketch_tool(SketchToolKind tool) {
     viewport_->sketch_tool = tool;
     sketch_line_has_prev_ = false;
     sketch_circle_has_center_ = false;
-    viewport_->sketch_drawing_anchor = false;
+    viewport_->reset_sketch_interaction(); // No preview survives a tool change (R4)!
     if (!editing_existing_sketch_) {
         active_sketch_ent_id_ = 0;
         viewport_->selected_sketch_ent_id = 0;
@@ -1453,6 +1548,48 @@ void StudioWindow::set_sketch_tool(SketchToolKind tool) {
     line_param_group_->setVisible(tool == SketchToolKind::Line);
     apply_theme();
     update_hud_layout();
+}
+
+void StudioWindow::handle_sketch_drag_commit(tcad::Vec2 a, tcad::Vec2 b) {
+    sketch_line_has_prev_ = false;
+    sketch_circle_has_center_ = false;
+    if (viewport_->sketch_tool == SketchToolKind::Line) {
+        const std::uint32_t lid = sketch_add_line(active_sketch_, a.x, a.y, b.x, b.y, 2.5);
+        if (lid != 0) {
+            active_sketch_ent_id_ = lid;
+            viewport_->selected_sketch_ent_id = lid;
+            edit_line_len_->setText(QString::number(std::hypot(b.x - a.x, b.y - a.y), 'f', 2));
+            refresh_sketch_ui();
+        }
+    } else if (viewport_->sketch_tool == SketchToolKind::Rect) {
+        const double x0 = std::min(a.x, b.x);
+        const double y0 = std::min(a.y, b.y);
+        const double rw = std::fabs(b.x - a.x);
+        const double rh = std::fabs(b.y - a.y);
+        if (rw >= 0.5 && rh >= 0.5) {
+            const std::uint32_t rid = sketch_add_rect(active_sketch_, x0, y0, rw, rh, false, false);
+            active_sketch_ent_id_ = rid;
+            viewport_->selected_sketch_ent_id = rid;
+            edit_sketch_x_->setText(QString::number(x0, 'f', 2));
+            edit_sketch_y_->setText(QString::number(y0, 'f', 2));
+            edit_sketch_w_->setText(QString::number(rw, 'f', 2));
+            edit_sketch_h_->setText(QString::number(rh, 'f', 2));
+            refresh_sketch_ui();
+        }
+    } else if (viewport_->sketch_tool == SketchToolKind::Circle) {
+        const double r = std::hypot(b.x - a.x, b.y - a.y);
+        if (r >= 0.5) {
+            const std::uint32_t cid = sketch_add_circle(active_sketch_, a.x, a.y, r, false, false);
+            active_sketch_ent_id_ = cid;
+            viewport_->selected_sketch_ent_id = cid;
+            edit_circle_dia_->setText(QString::number(2.0 * r, 'f', 2));
+            edit_circle_x_->setText(QString::number(a.x, 'f', 2));
+            edit_circle_y_->setText(QString::number(a.y, 'f', 2));
+            refresh_sketch_ui();
+        }
+    }
+    viewport_->update();
+    if (viewport_->overlay()) viewport_->overlay()->update();
 }
 
 void StudioWindow::handle_sketch_canvas_click(tcad::Vec2 uv) {
@@ -1543,6 +1680,7 @@ void StudioWindow::apply_sketch_param_inputs() {
         }
         viewport_->selected_sketch_ent_id = active_sketch_ent_id_;
         refresh_sketch_ui();
+        viewport_->fit_sketch_to_free_rect();
     } else if (viewport_->sketch_tool == SketchToolKind::Circle) {
         const auto dia = parse_number_expr(edit_circle_dia_->text());
         const auto cx = parse_number_expr(edit_circle_x_->text());
@@ -1559,6 +1697,7 @@ void StudioWindow::apply_sketch_param_inputs() {
         }
         viewport_->selected_sketch_ent_id = active_sketch_ent_id_;
         refresh_sketch_ui();
+        viewport_->fit_sketch_to_free_rect();
     } else if (viewport_->sketch_tool == SketchToolKind::Line) {
         const auto len = parse_number_expr(edit_line_len_->text());
         if (!len || *len <= 0.0) {
@@ -1580,12 +1719,13 @@ void StudioWindow::apply_sketch_param_inputs() {
 void StudioWindow::refresh_sketch_ui() {
     active_sketch_summary_ = solve_and_analyze_sketch(active_sketch_);
     viewport_->sketch_summary = active_sketch_summary_;
-    lbl_sketch_dof_->setText(QString::fromStdString(active_sketch_summary_.dof_label));
+    set_label_accessible(lbl_sketch_dof_, "Sketch DOF", QString::fromStdString(active_sketch_summary_.dof_label));
 
     if (active_sketch_summary_.has_open_profile) {
-        lbl_sketch_gap_->setText(QString::fromStdString(active_sketch_summary_.gap_message));
+        set_label_accessible(lbl_sketch_gap_, "Sketch Gap Status", QString::fromStdString(active_sketch_summary_.gap_message));
         lbl_sketch_gap_->setVisible(true);
     } else {
+        set_label_accessible(lbl_sketch_gap_, "Sketch Gap Status", "");
         lbl_sketch_gap_->setVisible(false);
     }
     btn_sketch_commit_edit_->setVisible(editing_existing_sketch_);
@@ -1776,13 +1916,13 @@ void StudioWindow::refresh_measure_ui() {
     if (!measure_mode_) return;
 #ifdef TCAD_HAS_OCCT
     if (selected_refs_.empty()) {
-        lbl_measure_result_->setText("Tap 1 or 2 faces or edges to measure");
-        lbl_measure_details_->setText("");
+        set_label_accessible(lbl_measure_result_, "Measurement Result", "Tap 1 or 2 faces or edges to measure");
+        set_label_accessible(lbl_measure_details_, "Measurement Details", "");
     } else if (selected_refs_.size() == 1) {
         const auto m = session_.measure_single(selected_refs_[0]);
         if (m.valid) {
-            lbl_measure_result_->setText(QString::fromStdString(m.summary));
-            lbl_measure_details_->setText(QString::fromStdString(m.details));
+            set_label_accessible(lbl_measure_result_, "Measurement Result", QString::fromStdString(m.summary));
+            set_label_accessible(lbl_measure_details_, "Measurement Details", QString::fromStdString(m.details));
             viewport_->measure_overlay.active = true;
             viewport_->measure_overlay.has_points = m.has_points;
             viewport_->measure_overlay.pt_a = {m.pt_a[0], m.pt_a[1], m.pt_a[2]};
@@ -1792,8 +1932,8 @@ void StudioWindow::refresh_measure_ui() {
     } else {
         const auto m = session_.measure_pair(selected_refs_[0], selected_refs_[1]);
         if (m.valid) {
-            lbl_measure_result_->setText(QString::fromStdString(m.summary));
-            lbl_measure_details_->setText(QString::fromStdString(m.details));
+            set_label_accessible(lbl_measure_result_, "Measurement Result", QString::fromStdString(m.summary));
+            set_label_accessible(lbl_measure_details_, "Measurement Details", QString::fromStdString(m.details));
             viewport_->measure_overlay.active = true;
             viewport_->measure_overlay.has_points = m.has_points;
             viewport_->measure_overlay.pt_a = {m.pt_a[0], m.pt_a[1], m.pt_a[2]};
@@ -1952,13 +2092,21 @@ void StudioWindow::action_load_example(int idx) {
     sync_viewport_from_session(true);
 }
 
+void StudioWindow::close_popovers() {
+    bool changed = false;
+    for (QFrame* f : {file_menu_, examples_menu_, studio_menu_, sketch_more_menu_}) {
+        if (f && f->isVisible()) { f->setVisible(false); changed = true; }
+    }
+    if (changed) update_hud_layout();
+}
+
 void StudioWindow::record_recent_file(const QString& path) {
-    QSettings s("TactileCAD", "Studio");
-    QStringList list = s.value("recent_files").toStringList();
+    auto s = make_studio_settings();
+    QStringList list = s->value("recent_files").toStringList();
     list.removeAll(path);
     list.prepend(path);
     while (list.size() > 6) list.removeLast();
-    s.setValue("recent_files", list);
+    s->setValue("recent_files", list);
 }
 
 void StudioWindow::refresh_recent_files_ui() {
@@ -1966,8 +2114,8 @@ void StudioWindow::refresh_recent_files_ui() {
         if (auto* w = item->widget()) { w->hide(); w->setParent(nullptr); w->deleteLater(); }
         delete item;
     }
-    QSettings s("TactileCAD", "Studio");
-    const QStringList list = s.value("recent_files").toStringList();
+    auto s = make_studio_settings();
+    const QStringList list = s->value("recent_files").toStringList();
     int idx = 0;
     for (const auto& p : list) {
         if (!QFileInfo::exists(p)) continue;
@@ -1987,14 +2135,14 @@ void StudioWindow::schedule_autosave() {
 }
 
 void StudioWindow::show_error(const QString& msg) {
-    lbl_error_banner_->setText(msg);
+    set_label_accessible(lbl_error_banner_, "Error Message", msg);
     error_frame_->setVisible(true);
     error_frame_->raise();
     update_hud_layout();
 }
 
 void StudioWindow::clear_error() {
-    lbl_error_banner_->clear();
+    set_label_accessible(lbl_error_banner_, "Error Message", "");
     error_frame_->setVisible(false);
 }
 
@@ -2020,52 +2168,93 @@ void StudioWindow::snap_standard_view(const QString& name) {
 }
 
 // ---------------------------------------------------------------------------
-// Responsive Zero-Overlap Layout Engine (J11: 390x844, 844x390, 820x900, 1440x900 @ 100%/125%)
+// Responsive Zero-Overlap Layout Engine (R6, R7, R8, R9, J11, K9: 360x360..2560x1440 @ 100%/125%/150%)
 // ---------------------------------------------------------------------------
 void StudioWindow::update_hud_layout() {
     const int w = std::max(320, viewport_->width());
     const int h = std::max(240, viewport_->height());
     const int m = 8;
     const bool narrow = (w < 540);
+    const bool compact_w = (w < 740);
     const bool short_h = (h < 460);
 
-    // 1. Top row: topBar (left) and utilBar (right), guaranteed zero overlap even at w=390!
-    btn_measure_mode_->setVisible(!narrow);
-    const int util_btn_cnt = narrow ? 4 : 5;
-    const int util_btn_w = narrow ? 48 : 56;
-    const int util_w = util_btn_cnt * util_btn_w + (util_btn_cnt - 1) * 2 + 8;
-    const int top_w = std::min(narrow ? (w - 2 * m - util_w - 6) : 280, w - 2 * m - util_w - 6);
-    top_bar_->setGeometry(m, m, std::max(140, top_w), 52);
+    // 1. Top row: topBar (left) and utilBar (right), icon-only on phones/compact widths so text NEVER clips (R6, R9)!
+    const bool in_sketch = viewport_->sketch_mode;
+    const bool inline_sketch_hdr = in_sketch && short_h && (w >= 620);
+    btn_measure_mode_->setVisible(!narrow && !inline_sketch_hdr);
+    apply_btn_mode(btn_file_menu_, "File", narrow || inline_sketch_hdr);
+    apply_btn_mode(btn_undo_, "Undo", compact_w || inline_sketch_hdr);
+    apply_btn_mode(btn_redo_, "Redo", compact_w || inline_sketch_hdr);
+    apply_btn_mode(btn_tree_toggle_, "Tree", compact_w || inline_sketch_hdr);
+    apply_btn_mode(btn_measure_mode_, "Measure", compact_w || inline_sketch_hdr);
+    apply_btn_mode(btn_more_menu_, "", true);
+
+    int util_w = 12;
+    int vis_util = 0;
+    for (QPushButton* b : {btn_undo_, btn_redo_, btn_tree_toggle_, btn_measure_mode_, btn_more_menu_}) {
+        if (!b->isVisible()) continue;
+        util_w += std::max(b->minimumWidth(), b->sizeHint().width());
+        ++vis_util;
+    }
+    if (vis_util > 1) util_w += (vis_util - 1) * 4;
+    util_w = std::min(util_w, w - 2 * m - 110);
+    lbl_doc_title_->setVisible(!inline_sketch_hdr);
+    const int top_w = inline_sketch_hdr
+        ? 56
+        : std::min(narrow ? (w - 2 * m - util_w - 6) : 280, w - 2 * m - util_w - 6);
+    top_bar_->setGeometry(m, m, std::max(56, top_w), 52);
     util_bar_->setGeometry(w - m - util_w, m, util_w, 52);
     top_bar_->setVisible(true);
     util_bar_->setVisible(true);
 
-    // Track free canvas bounds for off-axis part refit (E4 / J11)
+    // Track free canvas bounds for off-axis part & sketch refit (E4 / R7 / R8 / J11 / K9)
     int free_left = m;
     int free_right = w - m;
     int free_top = m + 52 + 6;
     int free_bottom = h - m - 52 - 6;
 
     // 2. Bottom primary bar: either sketchBar OR contextBar (never both at once!)
-    const bool in_sketch = viewport_->sketch_mode;
     const bool hide_bottom_bar = (op_mode_ != OpMode::None) || numpad_open_ || measure_mode_;
 
     if (in_sketch && !hide_bottom_bar) {
         context_bar_->setVisible(false);
-        const int sb_w = std::min(w - 2 * m, narrow ? (w - 2 * m) : 520);
-        btn_sketch_extrude_->setText(narrow ? "Ext" : "Extrude");
+
+        const bool sketch_icon_only = (w < 680);
+        apply_btn_mode(btn_tool_line_, "Line", sketch_icon_only);
+        apply_btn_mode(btn_tool_rect_, "Rectangle", sketch_icon_only);
+        apply_btn_mode(btn_tool_circle_, "Circle", sketch_icon_only);
+        apply_btn_mode(btn_sketch_more_, "More", sketch_icon_only);
+        apply_btn_mode(btn_sketch_extrude_, "Extrude", sketch_icon_only);
+        apply_btn_mode(btn_sketch_cut_, "Cut", sketch_icon_only);
+
+        int sb_need = 12 + 5 * 4;
+        for (QPushButton* b : {btn_tool_line_, btn_tool_rect_, btn_tool_circle_, btn_sketch_more_, btn_sketch_extrude_, btn_sketch_cut_}) {
+            sb_need += std::max(b->minimumWidth(), b->sizeHint().width());
+        }
+        const int sb_w = std::min(w - 2 * m, std::max(sb_need, sketch_icon_only ? 296 : 560));
         sketch_bar_->setGeometry((w - sb_w) / 2, h - m - 52, sb_w, 52);
         sketch_bar_->setVisible(true);
 
-        // Sketch Header Bar (DOF + Gap + Cancel) directly under topBar
-        const int sh_w = std::min(w - 2 * m, 560);
-        sketch_header_bar_->setGeometry((w - sh_w) / 2, free_top, sh_w, 52);
-        sketch_header_bar_->setVisible(true);
-        free_top += 58;
+        // Sketch Header Bar (DOF + Gap + Cancel): inline in top row on short landscape (740x360: R8!) so part is unobstructed
+        if (inline_sketch_hdr) {
+            const int hx = top_bar_->geometry().right() + 6;
+            const int hw = std::max(180, util_bar_->geometry().left() - hx - 6);
+            sketch_header_bar_->setGeometry(hx, m, hw, 52);
+            sketch_header_bar_->setVisible(true);
+        } else {
+            const int sh_w = std::min(w - 2 * m, 520);
+            sketch_header_bar_->setGeometry((w - sh_w) / 2, free_top, sh_w, 52);
+            sketch_header_bar_->setVisible(true);
+            free_top += 56;
+        }
 
-        // Sketch Param Bar directly above sketchBar
-        const int sp_w = std::min(w - 2 * m, 520);
-        const int sp_h = 54;
+        // Sketch Param Bar directly above sketchBar; wraps to 2 rows on narrow phones so Apply NEVER clips (R6)!
+        const bool stack_param = (w < 540) && (rect_param_group_->isVisible() || circle_param_group_->isVisible());
+        sketch_param_layout_->setDirection(stack_param ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        apply_btn_mode(btn_sketch_param_apply_, "Apply", false);
+        const int sp_h = stack_param ? 102 : 54;
+        const int sp_need = std::max(440, sketch_param_bar_->sizeHint().width() + 14);
+        const int sp_w = std::min(w - 2 * m, stack_param ? (w - 2 * m) : sp_need);
         sketch_param_bar_->setGeometry((w - sp_w) / 2, h - m - 52 - 6 - sp_h, sp_w, sp_h);
         sketch_param_bar_->setVisible(true);
         free_bottom = sketch_param_bar_->y() - 6;
@@ -2077,22 +2266,26 @@ void StudioWindow::update_hud_layout() {
 
         if (!hide_bottom_bar && !session_.is_empty()) {
             const int nbtn = static_cast<int>(ctx_buttons_.size());
-            const bool use_short = (narrow || (w < 680 && nbtn >= 5));
+            const bool dock_tree = tree_open_ && (w >= 760);
+            const int drawer_w = dock_tree ? std::clamp(static_cast<int>(w * 0.34), 290, 340) : 0;
+            const int avail_l = dock_tree ? (m + drawer_w + 8) : m;
+            const int avail_w = std::max(160, (w - m) - avail_l);
+
+            // First try whole-word labels; if total width exceeds avail_w, switch icon buttons to icon-only (R6 & R9)
+            int full_sum = 12 + std::max(0, nbtn - 1) * 4;
             for (auto& cb : ctx_buttons_) {
-                cb.btn->setText(use_short ? cb.short_label : cb.full_label);
-                cb.btn->setMinimumSize(use_short ? 56 : 74, 44);
+                apply_btn_mode(cb.btn, cb.full_label, false);
+                full_sum += std::max(cb.btn->minimumWidth(), cb.btn->sizeHint().width());
             }
-            const int cell_w = use_short ? 64 : 84;
-            const int cw = std::min(w - 2 * m, std::max(120, nbtn * cell_w + (nbtn - 1) * 4 + 12));
-            // When Feature Tree is open on the left, place contextBar centered in the remaining right free area!
-            int cx = (w - cw) / 2;
-            if (tree_open_ && !narrow) {
-                const int drawer_w = std::min(320, static_cast<int>(w * 0.36));
-                const int avail_l = m + drawer_w + 8;
-                const int avail_w = std::max(cw, w - m - avail_l);
-                cx = avail_l + std::max(0, (avail_w - cw) / 2);
-                if (cx + cw > w - m) cx = w - m - cw;
+            const bool ctx_icon_only = (full_sum > avail_w);
+            int cur_sum = 12 + std::max(0, nbtn - 1) * 4;
+            for (auto& cb : ctx_buttons_) {
+                apply_btn_mode(cb.btn, cb.full_label, ctx_icon_only);
+                cur_sum += std::max(cb.btn->minimumWidth(), cb.btn->sizeHint().width());
             }
+            const int cw = std::min(avail_w, std::max(100, cur_sum));
+            int cx = avail_l + std::max(0, (avail_w - cw) / 2);
+            if (cx + cw > w - m) cx = w - m - cw;
             context_bar_->setGeometry(cx, h - m - 52, cw, 52);
             context_bar_->setVisible(true);
         } else {
@@ -2111,11 +2304,10 @@ void StudioWindow::update_hud_layout() {
         measure_panel_->setVisible(false);
     }
 
-    // 4. Operation Panel + Touch Numpad (zero overlap even at 844x390 and 390x844!)
+    // 4. Operation Panel + Touch Numpad (zero overlap even at 844x390 and 360x640!)
     if (numpad_open_) {
         const int np_w = 276, np_h = 204;
         if (short_h && op_panel_->isVisible()) {
-            // Side-by-side in short landscape (844x390)
             const int op_w = std::min(380, w - 2 * m - np_w - 10);
             const int op_h = cut_mode_row_->isVisible() ? 142 : 96;
             op_panel_->setGeometry(m, h - m - op_h, op_w, op_h);
@@ -2139,16 +2331,17 @@ void StudioWindow::update_hud_layout() {
         free_bottom = std::min(free_bottom, op_panel_->y() - 8);
     }
 
-    // 5. Feature Tree Drawer (Side drawer on >=540px, bottom sheet on phone portrait 390x844)
+    // 5. Feature Tree Drawer (Side drawer on >=760px, bottom sheet on <760px so 600x960 never covers toolbars: R8!)
     if (tree_open_ && !in_sketch && !numpad_open_ && op_mode_ == OpMode::None) {
-        if (narrow) {
+        if (w < 760) {
             const int dw = w - 2 * m;
-            const int dh = std::min(340, std::max(220, static_cast<int>(h * 0.42)));
+            const int max_dh = std::max(140, (context_bar_->isVisible() ? context_bar_->y() : (h - m)) - free_top - 16);
+            const int dh = std::min(max_dh, std::min(340, std::max(200, static_cast<int>(h * 0.40))));
             const int dy = (context_bar_->isVisible() ? context_bar_->y() : (h - m)) - 8 - dh;
-            inspector_drawer_->setGeometry(m, dy, dw, dh);
-            free_bottom = std::min(free_bottom, dy - 8);
+            inspector_drawer_->setGeometry(m, std::max(free_top, dy), dw, dh);
+            free_bottom = std::min(free_bottom, inspector_drawer_->y() - 8);
         } else {
-            const int dw = std::min(320, static_cast<int>(w * 0.36));
+            const int dw = std::clamp(static_cast<int>(w * 0.34), 290, 340);
             const int dh = h - free_top - m;
             inspector_drawer_->setGeometry(m, free_top, dw, dh);
             free_left = m + dw + 8;
@@ -2192,7 +2385,7 @@ void StudioWindow::update_hud_layout() {
         error_frame_->raise();
     }
 
-    // 9. Popover menus
+    // 9. Popover menus (opaque & raised strictly above drawers: R8)
     if (file_menu_->isVisible()) {
         file_menu_->adjustSize();
         const int fw = std::min(w - 2 * m, 240);
@@ -2216,14 +2409,14 @@ void StudioWindow::update_hud_layout() {
     }
     if (sketch_more_menu_->isVisible()) {
         sketch_more_menu_->adjustSize();
-        const int mw = std::min(w - 2 * m, 320);
+        const int mw = std::min(w - 2 * m, 340);
         const int mh = sketch_more_menu_->sizeHint().height();
         sketch_more_menu_->setGeometry((w - mw) / 2, std::max(free_top, sketch_param_bar_->y() - mh - 8), mw, mh);
         sketch_more_menu_->raise();
     }
 
-    // 10. Refit 3D viewport camera into unobstructed free canvas rectangle (E4 / J11)!
-    const QRect free_rc(free_left, free_top, std::max(80, free_right - free_left), std::max(80, free_bottom - free_top));
+    // 10. Refit 3D viewport camera into unobstructed free canvas rectangle (E4 / R7 / R8 / J11 / K9)!
+    const QRect free_rc(free_left, free_top, std::max(80, free_right - free_left), std::max(40, free_bottom - free_top));
     viewport_->set_free_canvas_rect(free_rc);
 }
 
@@ -2266,6 +2459,15 @@ void StudioWindow::keyPressEvent(QKeyEvent* e) {
     }
 
     if ((mods & Qt::ControlModifier) && k == Qt::Key_Z) {
+        if (viewport_->sketch_mode) {
+            viewport_->reset_sketch_interaction();
+            if (!active_sketch_.entities.empty()) {
+                sketch_delete_entity(active_sketch_, active_sketch_.entities.back().id);
+                active_sketch_ent_id_ = active_sketch_.entities.empty() ? 0 : active_sketch_.entities.back().id;
+                refresh_sketch_ui();
+            }
+            return;
+        }
         if (mods & Qt::ShiftModifier) {
             if (session_.redo()) { sync_viewport_from_session(false); schedule_autosave(); show_toast("Redo"); }
         } else {

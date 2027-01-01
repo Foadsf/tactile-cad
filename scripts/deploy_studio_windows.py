@@ -105,8 +105,18 @@ def main() -> int:
         if qwin.exists():
             copy_if_newer(qwin, out_dir / "platforms" / "qwindows.dll")
 
-    # 2. Compute complete transitive non-system DLL closure across exe + deployed Qt plugins
+    # 2. Compute complete transitive non-system DLL closure across exe + sibling test binaries + Qt plugins
     queue: collections.deque[pathlib.Path] = collections.deque([exe])
+    for extra_name in ("test_journeys.exe", "test_phase2.exe", "test_session_core.exe"):
+        extra_bin = out_dir / extra_name
+        if extra_bin.exists():
+            queue.append(extra_bin)
+    # Always ensure Qt6Test.dll is deployed beside build/ so QtTest suites run from plain PowerShell (R12)
+    qt6test_src = sys_bin / "Qt6Test.dll"
+    if qt6test_src.exists():
+        qt6test_dst = out_dir / "Qt6Test.dll"
+        copy_if_newer(qt6test_src, qt6test_dst)
+        queue.append(qt6test_dst)
     for sub in ("platforms", "styles", "imageformats", "iconengines"):
         pdir = out_dir / sub
         if pdir.is_dir():
@@ -145,6 +155,15 @@ def main() -> int:
                 copied += 1
             if str(dst).lower() not in visited:
                 queue.append(dst)
+
+    # 3. Deploy icon assets beside executable so standalone launches always find them (R9)
+    repo_icons = pathlib.Path(__file__).resolve().parent.parent / "assets" / "icons"
+    if repo_icons.is_dir():
+        dst_icons = out_dir / "assets" / "icons"
+        dst_icons.mkdir(parents=True, exist_ok=True)
+        for ic in repo_icons.iterdir():
+            if ic.is_file():
+                copy_if_newer(ic, dst_icons / ic.name)
 
     print(f"[deploy] {exe.name}: scanned {len(visited)} binaries, copied/updated {copied} DLLs into {out_dir}")
     if missing:

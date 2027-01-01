@@ -45,6 +45,8 @@ struct SketchPlaneBasis {
     tcad::Vec3 normal{0, 0, 1};
     tcad::Vec3 u{1, 0, 0};
     tcad::Vec3 v{0, 1, 0};
+    double u_span{80.0};
+    double v_span{50.0};
 };
 
 enum class SketchToolKind {
@@ -55,6 +57,8 @@ enum class SketchToolKind {
     Dim = 4,
     DeleteEnt = 5,
     Trim = 6,
+    Arc = 7,
+    Slot = 8,
 };
 
 struct ActiveHandleInfo {
@@ -140,13 +144,18 @@ public:
 
     // Active 2D Sketch rendering & interactive drawing
     bool sketch_mode{false};
+    bool use_sketch_camera{false};
     SketchPlaneBasis sketch_plane;
     SketchToolKind sketch_tool{SketchToolKind::Line};
     const tcad::SketchData* sketch_data{nullptr};
     SketchSolveSummary sketch_summary;
     std::uint32_t selected_sketch_ent_id{0};
+    std::vector<std::uint32_t> selected_sketch_ent_ids;
+    std::uint32_t selected_sketch_pt_id{0};
     bool sketch_drawing_anchor{false};
     tcad::Vec2 sketch_anchor_uv{0, 0};
+    tcad::Vec2 sketch_mid_uv{0, 0};
+    bool sketch_has_mid_anchor{false};
     tcad::Vec2 sketch_hover_uv{0, 0};
     bool sketch_hover_valid{false};
     bool sketch_hover_snapped{false};
@@ -157,9 +166,11 @@ public:
     std::function<void(double, bool)> on_handle_drag;          // signed_delta_mm, finished
     std::function<void(tcad::Vec2)> on_sketch_click;           // 2D uv click on sketch plane
     std::function<void(tcad::Vec2, tcad::Vec2)> on_sketch_drag_commit; // start_uv, end_uv
+    std::function<void(tcad::Vec2, bool)> on_sketch_live_drag; // live point/edge drag in Select mode (uv, finished)
     std::function<void(int)> on_multi_finger_tap;              // 2=undo, 3=redo
     std::function<void(bool)> on_double_tap;                   // hit_part
     std::function<void()> on_camera_changed;
+    std::function<void()> on_outside_tap;
 
     explicit CadViewportWidget(QWidget* parent = nullptr);
     ~CadViewportWidget() override;
@@ -167,7 +178,10 @@ public:
     void set_mesh(const ViewportMesh& mesh, bool fit_camera);
     void set_free_canvas_rect(const QRect& free_rect);
     void fit_to_bounds();
+    void fit_sketch_to_free_rect();
     void reset_sketch_interaction();
+    void activate_loupe_at(QPointF pt);
+    void deactivate_loupe();
 
     std::optional<QPoint> project_world_point(const tcad::Vec3& p) const;
     std::optional<QPoint> project_sketch_point(const tcad::Vec2& uv) const;
@@ -188,11 +202,13 @@ protected:
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
+    void tabletEvent(QTabletEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
 
 private:
     struct Mat4f { float m[16]{}; };
     struct TouchRipple { QPointF pos; qint64 t0_ms; QColor color; };
+    struct PenInkPt { QPointF px; double pressure; };
 
     tcad::Vec3 compute_eye() const;
     Mat4f compute_vp(int dw, int dh) const;
@@ -202,6 +218,10 @@ private:
     void paint_2d_overlay(QPainter& p);
     tcad::Vec3 sketch_to_world(const tcad::Vec2& uv, double lift = 0.15) const;
     bool find_snap_point(const tcad::Vec2& raw_uv, tcad::Vec2& out_uv) const;
+    tcad::Vec2 snap_or_grid(const tcad::Vec2& raw_uv) const;
+    void handle_sketch_pointer_press(const QPoint& pos);
+    void handle_sketch_pointer_move(const QPoint& pos);
+    void handle_sketch_pointer_release(const QPoint& pos);
 
     ViewportOverlay* overlay_{nullptr};
     QElapsedTimer clock_;
@@ -219,10 +239,31 @@ private:
     qint64 last_tap_ms_{0};
     qint64 last_hover_ms_{0};
 
+    // Sketch press-drag-release & live-drag state (R4, R5, K3, K7)
+    bool sketch_drag_candidate_{false};
+    bool sketch_dragging_{false};
+    bool sketch_tap_consumed_{false};
+    bool sketch_select_dragging_{false};
+    QPoint sketch_press_px_;
+
+    // Pen / stylus pressure ink + palm rejection (R10)
+    bool pen_down_{false};
+    qint64 last_pen_ms_{-10000};
+    std::vector<PenInkPt> pen_ink_stroke_;
+
+    // 2.5x touch magnifying loupe (K10)
+    QTimer loupe_timer_;
+    bool loupe_active_{false};
+    QPointF loupe_touch_px_;
+    QImage loupe_snapshot_;
+
     // Multi-touch state
     int touch_peak_{0};
     qint64 touch_start_ms_{0};
     bool touch_moved_{false};
+    bool touch_single_active_{false};
+    QPointF touch_single_start_;
+    QPointF touch_single_last_;
     double touch_dist0_{0.0};
     double touch_angle0_{0.0};
     QPointF touch_mid0_;
