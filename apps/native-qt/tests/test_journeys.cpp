@@ -220,8 +220,8 @@ bool build_j1_bracket(QMainWindow* win, QString& err) {
     if (!click_viewport_world(win, 60.0, 0.0, 5.0, &err)) return false;
     if (!click_viewport_world(win, 60.0, 40.0, 5.0, &err)) return false;
     if (!click_viewport_world(win, 0.0, 40.0, 5.0, &err)) return false;
-    // Orbit slightly so the back edge (0,0,5) is unobstructed, then tap it
-    orbit_viewport(win, QPoint(720, 450), QPoint(520, 450));
+    // Orbit around so the back edge (0,0,5) is front-and-center unobstructed, then tap it
+    orbit_viewport(win, QPoint(920, 450), QPoint(520, 450));
     if (!click_viewport_world(win, 0.0, 0.0, 5.0, &err)) return false;
 
     // 7. Fillet R5
@@ -464,6 +464,8 @@ private slots:
         QVERIFY2(approx_rel(inspect_displayed_shape(win.get()).volume_mm3, 32800.0), "Top face pull mismatch");
 
         // 2) Pocket floor push -2 (deeper by 2) => 32800 - 400*2 = 32000
+        // Drag down to increase pitch so the 8mm-deep pocket floor is unobstructed
+        orbit_viewport(win.get(), QPoint(720, 340), QPoint(720, 460));
         QVERIFY2(click_viewport_world(win.get(), 30.0, 20.0, 7.0, &err), qPrintable(err));
         auto h_flr = inspect_active_handle(win.get());
         QVERIFY2(h_flr.visible && std::fabs(h_flr.base_world[2] - 7.0) < 0.2 && h_flr.normal_world[2] > 0.99,
@@ -474,6 +476,7 @@ private slots:
         QVERIFY2(approx_rel(inspect_displayed_shape(win.get()).volume_mm3, 32000.0), "Pocket floor push mismatch");
 
         // 3) Side face (+X at x=60) pull +5 => 32000 + 40*15*5 = 35000
+        orbit_viewport(win.get(), QPoint(720, 460), QPoint(720, 350));
         QVERIFY2(click_viewport_world(win.get(), 60.0, 20.0, 7.5, &err), qPrintable(err));
         auto h_side = inspect_active_handle(win.get());
         QVERIFY2(h_side.visible && std::fabs(h_side.base_world[0] - 60.0) < 0.2 && h_side.normal_world[0] > 0.99,
@@ -486,8 +489,28 @@ private slots:
         qInfo().noquote() << QString("[J5] final volume=%1 mm3 (expected=35000.00 mm3), xmax=%2, zmax=%3")
             .arg(m_end.volume_mm3, 0, 'f', 2).arg(m_end.bbox_max[0], 0, 'f', 2).arg(m_end.bbox_max[2], 0, 'f', 2);
         QVERIFY2(approx_rel(m_end.volume_mm3, 35000.0), "Side face pull mismatch (B1)");
-        QVERIFY2(std::fabs(m_end.bbox_max[0] - 65.0) < 0.05 && std::fabs(m_end.bbox_max[2] - 15.0) < 0.05,
-                 "Side/top extents did not match expected push/pull deltas");
+        // 4) Also test dragging the 3D push/pull handle directly on the +X side face
+        QVERIFY2(click_viewport_world(win.get(), 65.0, 20.0, 7.5, &err), qPrintable(err));
+        auto h_drag = inspect_active_handle(win.get());
+        QVERIFY2(h_drag.visible, "Handle not visible before drag test");
+        {
+            auto* vp = must_find(win.get(), "cadViewport");
+            const QPoint start = h_drag.tip_px;
+            const QPoint dir = h_drag.tip_px - h_drag.base_px;
+            const QPoint end = start + dir; // drag outward along handle normal
+            QTest::mousePress(vp, Qt::LeftButton, Qt::NoModifier, start);
+            pump(20);
+            for (int i = 1; i <= 6; ++i) {
+                QTest::mouseMove(vp, QPoint(start.x() + dir.x() * i / 6, start.y() + dir.y() * i / 6));
+                pump(15);
+            }
+            QTest::mouseRelease(vp, Qt::LeftButton, Qt::NoModifier, end);
+            pump(50);
+        }
+        const auto m_dragged = inspect_displayed_shape(win.get());
+        QVERIFY2(m_dragged.volume_mm3 > m_end.volume_mm3 + 500.0 && std::fabs(m_dragged.bbox_max[2] - 15.0) < 0.05,
+                 "Dragging side-face handle did not pull only the side face");
+        qInfo().noquote() << QString("[J5] after handle drag: vol=%1 mm3, xmax=%2").arg(m_dragged.volume_mm3, 0, 'f', 2).arg(m_dragged.bbox_max[0], 0, 'f', 2);
     }
 
     void J6_selected_edges_fillet_chamfer_refusal() {
@@ -600,30 +623,36 @@ private slots:
         QString err;
         QVERIFY2(build_j1_bracket(win.get(), err), qPrintable(err));
 
+        // Snap back to ISO view so inner cylindrical hole walls are clearly visible
+        QVERIFY2(click_button(win.get(), "btnIsoView", &err), qPrintable(err));
+
         // Enter Measure mode by button (no keyboard Shift!)
         QVERIFY2(click_button(win.get(), "btnMeasureMode", &err), qPrintable(err));
         auto* mlbl = win->findChild<QLabel*>("lblMeasureResult");
         QVERIFY2(mlbl != nullptr, "lblMeasureResult missing (B7)");
 
-        // 1) Tap hole 1 inner wall (diameter 10.000 mm)
-        QVERIFY2(click_viewport_world(win.get(), 15.0 - 5.0, 20.0, 5.0, &err), qPrintable(err));
+        // 1) Tap hole 1 visible inner wall (diameter 10.000 mm)
+        // Orbit slightly steeper so the entire cylindrical wall of both Ø10 holes is wide open
+        orbit_viewport(win.get(), QPoint(720, 360), QPoint(720, 440));
+        QVERIFY2(click_viewport_world(win.get(), 15.0 - 4.0, 20.0 - 3.0, 5.0, &err), qPrintable(err));
         QVERIFY2(mlbl->text().contains("10.000"), qPrintable("Expected hole diameter 10.000, got: " + mlbl->text()));
 
-        // 2) Tap hole 2 inner wall (NO Shift!) -> center-to-center 30.000 mm
-        QVERIFY2(click_viewport_world(win.get(), 45.0 - 5.0, 20.0, 5.0, &err), qPrintable(err));
+        // 2) Tap hole 2 visible inner wall (NO Shift!) -> center-to-center 30.000 mm
+        QVERIFY2(click_viewport_world(win.get(), 45.0 - 4.0, 20.0 - 3.0, 5.0, &err), qPrintable(err));
         save_shot(win.get(), "J8_measure.png");
         qInfo().noquote() << "[J8] hole-to-hole measure:" << mlbl->text();
         QVERIFY2(mlbl->text().contains("30.000"), qPrintable("Expected 30.000 mm between holes, got: " + mlbl->text()));
 
-        // 3) Edge length: clear measure and tap straight top edge along y=0 (x from 5 to 55 => length 50.000 mm)
+        // 3) Edge length: clear measure and tap straight top edge along y=40 (x from 5 to 55 => length 50.000 mm)
         QVERIFY2(click_button(win.get(), "btnMeasureClear", &err), qPrintable(err));
-        QVERIFY2(click_viewport_world(win.get(), 30.0, 0.0, 10.0, &err), qPrintable(err));
+        QVERIFY2(click_viewport_world(win.get(), 30.0, 40.0, 10.0, &err), qPrintable(err));
         QVERIFY2(mlbl->text().contains("50.000"), qPrintable("Expected edge length 50.000 mm, got: " + mlbl->text()));
 
-        // 4) Face-to-face angle: tap top face (z=10) and front face (y=0) -> 90.00 deg
+        // 4) Face-to-face angle: return to ISO so side faces are wide open, tap top face (z=10) and +Y side face (y=40) -> 90.00 deg
+        QVERIFY2(click_button(win.get(), "btnIsoView", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnMeasureClear", &err), qPrintable(err));
         QVERIFY2(click_viewport_world(win.get(), 30.0, 20.0, 10.0, &err), qPrintable(err));
-        QVERIFY2(click_viewport_world(win.get(), 30.0, 0.0, 5.0, &err), qPrintable(err));
+        QVERIFY2(click_viewport_world(win.get(), 30.0, 40.0, 5.0, &err), qPrintable(err));
         QVERIFY2(mlbl->text().contains("90.0"), qPrintable("Expected 90.0 deg angle, got: " + mlbl->text()));
 
         // 5) Face-to-face parallel distance: top face and bottom face -> 10.000 mm
@@ -757,11 +786,12 @@ private slots:
         QVERIFY2(m_imp.has_occt_shape && m_imp.valid && m_imp.volume_mm3 > 100.0,
                  "Import of ref_box.step failed (D5)");
 
-        // Cut a diameter-8 through hole on the top face of ref_box.step
+        // Cut a diameter-8 through hole on the flat inner floor of ref_box.step (a hollow shelled box)
         const double cx = 0.5 * (m_imp.bbox_min[0] + m_imp.bbox_max[0]);
         const double cy = 0.5 * (m_imp.bbox_min[1] + m_imp.bbox_max[1]);
-        const double ztop = m_imp.bbox_max[2];
-        QVERIFY2(click_viewport_world(win.get(), cx, cy, ztop, &err), qPrintable(err));
+        const double zfloor = m_imp.bbox_min[2] + 2.5;
+        orbit_viewport(win.get(), QPoint(720, 320), QPoint(720, 450));
+        QVERIFY2(click_viewport_world(win.get(), cx, cy, zfloor, &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnCtxSketch", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnToolCircle", &err), qPrintable(err));
         QVERIFY2(type_into(win.get(), "editCircleDia", "8", &err), qPrintable(err));

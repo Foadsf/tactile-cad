@@ -67,15 +67,12 @@ try {
     $StudioObjs = @()
     foreach ($f in $StudioCppFiles) {
         $obj = "build/studio_$($f.BaseName).o"
-        & $Gxx -std=c++20 -O2 -Wall -Wextra -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc @QtFlags -c $f.FullName -o $obj
+        & $Gxx -std=c++20 -O1 -Wall -Wextra -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc @QtFlags -c $f.FullName -o $obj
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $StudioObjs += $obj
     }
 
-    & $Gxx -std=c++20 -O2 -Wall -Wextra -DTCAD_HAS_OCCT=1 -DTCAD_STUDIO_NO_MAIN $CoreInc $OcctAdapInc $QtSrcInc @QtFlags -c apps/native-qt/src/main.cpp -o build/studio_lib_main.o
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    & $Gxx -std=c++20 -O2 -Wall -Wextra -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc @QtFlags apps/native-qt/src/main.cpp @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs @QtLibs -o build/tcad-studio.exe
+    & $Gxx -std=c++20 -O1 -Wall -Wextra -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc @QtFlags apps/native-qt/src/main.cpp @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs @QtLibs -o build/tcad-studio.exe
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "== Deploying standalone DLL closure beside build/tcad-studio.exe =="
@@ -87,7 +84,7 @@ try {
         & $Moc apps/native-qt/tests/test_journeys.cpp -o build/test_journeys.moc
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $QtTestFlags = @("-DQT_TESTLIB_LIB", "-IC:/msys64/ucrt64/include/qt6/QtTest")
-        & $Gxx -std=c++20 -O1 -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc -Ibuild @QtFlags @QtTestFlags apps/native-qt/tests/test_journeys.cpp build/studio_lib_main.o @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs -lQt6Test @QtLibs -o build/test_journeys.exe
+        & $Gxx -std=c++20 -O1 -DTCAD_HAS_OCCT=1 $CoreInc $OcctAdapInc $QtSrcInc -Ibuild @QtFlags @QtTestFlags apps/native-qt/tests/test_journeys.cpp @StudioObjs build/libtactile_cad.a @OcctObjs @OcctLibs -lQt6Test @QtLibs -o build/test_journeys.exe
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $outLog = Join-Path $Build "journeys_latest.txt"
         $argsList = @("-o", "$outLog,txt")

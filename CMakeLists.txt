@@ -64,12 +64,20 @@ if(TCAD_WITH_QT_STUDIO)
     find_package(Qt6 OPTIONAL_COMPONENTS Test)
     find_package(GLEW REQUIRED)
     find_package(OpenGL REQUIRED)
-    add_executable(tcad-studio apps/native-qt/src/main.cpp)
-    target_link_libraries(tcad-studio PRIVATE tactile_cad Qt6::Widgets Qt6::OpenGLWidgets GLEW::GLEW OpenGL::GL)
+    add_library(tcad_studio_lib STATIC
+        apps/native-qt/src/document_session.cpp
+        apps/native-qt/src/viewport_widget.cpp
+        apps/native-qt/src/studio_window.cpp
+    )
+    target_include_directories(tcad_studio_lib PUBLIC apps/native-qt/src)
+    target_link_libraries(tcad_studio_lib PUBLIC tactile_cad Qt6::Widgets Qt6::OpenGLWidgets GLEW::GLEW OpenGL::GL)
     if(TCAD_WITH_OCCT)
-        target_compile_definitions(tcad-studio PRIVATE TCAD_HAS_OCCT=1)
-        target_link_libraries(tcad-studio PRIVATE tactile_cad_occt)
+        target_compile_definitions(tcad_studio_lib PUBLIC TCAD_HAS_OCCT=1)
+        target_link_libraries(tcad_studio_lib PUBLIC tactile_cad_occt)
     endif()
+
+    add_executable(tcad-studio apps/native-qt/src/main.cpp)
+    target_link_libraries(tcad-studio PRIVATE tcad_studio_lib)
     if(WIN32)
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_FOUND)
@@ -80,6 +88,22 @@ if(TCAD_WITH_QT_STUDIO)
         endif()
     endif()
     add_test(NAME qt_studio_startup COMMAND tcad-studio --self-check-startup)
+
+    add_executable(test_session_core apps/native-qt/tests/test_session_core.cpp apps/native-qt/src/document_session.cpp)
+    target_include_directories(test_session_core PRIVATE apps/native-qt/src)
+    target_link_libraries(test_session_core PRIVATE tactile_cad)
+    if(TCAD_WITH_OCCT)
+        target_compile_definitions(test_session_core PRIVATE TCAD_HAS_OCCT=1)
+        target_link_libraries(test_session_core PRIVATE tactile_cad_occt)
+    endif()
+    add_test(NAME qt_studio_session_core COMMAND test_session_core)
+
+    if(Qt6Test_FOUND)
+        add_executable(test_journeys apps/native-qt/tests/test_journeys.cpp)
+        set_target_properties(test_journeys PROPERTIES AUTOMOC ON)
+        target_link_libraries(test_journeys PRIVATE tcad_studio_lib Qt6::Test)
+        add_test(NAME qt_studio_journeys COMMAND test_journeys)
+    endif()
 endif()
 
 # 5. Opt-in Minimal SDL2 + OpenGL 3.3 GPU Viewport Harness

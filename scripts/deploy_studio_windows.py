@@ -32,7 +32,7 @@ SYSTEM_DLLS = {
     "uxtheme.dll", "version.dll", "winhttp.dll", "winmm.dll", "winspool.drv", "wldap32.dll",
     "ws2_32.dll", "wsock32.dll", "wtsapi32.dll", "netutils.dll", "srvcli.dll",
     "wkscli.dll", "samcli.dll", "wininet.dll", "pdh.dll", "wevtapi.dll", "ncrypt.dll",
-    "cryptsp.dll", "imagehlp.dll", "msvcp_win.dll", "sechost.dll", "combase.dll",
+    "cryptsp.dll", "imagehlp.dll", "msvcp_win.dll", "sechost.dll", "combase.dll", "usp10.dll",
 }
 
 
