@@ -87,6 +87,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <sstream>
@@ -103,6 +104,9 @@ std::string unique_temp_step_path(const char* prefix) {
     const uint64_t id = g_tmp_seq.fetch_add(1);
     std::ostringstream os;
     os << prefix << "_" << id << ".step";
+    std::error_code ec;
+    const auto base = std::filesystem::temp_directory_path(ec);
+    if (!ec) return (base / os.str()).string();
     return os.str();
 }
 
@@ -776,7 +780,7 @@ bool build_loop_wire(
 double shape_volume(const TopoDS_Shape& shape) {
     if (shape.IsNull()) return 0.0;
     GProp_GProps props;
-    BRepGProp::VolumeProperties(shape, props);
+    BRepGProp::VolumeProperties(shape, props, 1e-6);
     return props.Mass();
 }
 
@@ -1107,8 +1111,8 @@ struct OcctModelSession::Impl {
         outcome.valid = chk.IsValid() ? true : false;
 
         GProp_GProps vp, ap;
-        BRepGProp::VolumeProperties(shape, vp);
-        BRepGProp::SurfaceProperties(shape, ap);
+        BRepGProp::VolumeProperties(shape, vp, 1e-6);
+        BRepGProp::SurfaceProperties(shape, ap, 1e-5);
         outcome.volume_mm3 = vp.Mass();
         outcome.area_mm2 = ap.Mass();
         outcome.solid_count = count_solids(shape);
@@ -2989,6 +2993,7 @@ bool OcctModelSession::export_step(const std::string& step_path, std::string& er
     try {
         Interface_Static::SetCVal("write.step.schema", "AP242DIS");
         Interface_Static::SetCVal("write.step.unit", "MM");
+        Interface_Static::SetRVal("write.precision.val", 1e-6);
         STEPControl_Writer writer;
         if (writer.Transfer(impl_->shape, STEPControl_AsIs) != IFSelect_RetDone) {
             err_out = "STEP transfer failed";
