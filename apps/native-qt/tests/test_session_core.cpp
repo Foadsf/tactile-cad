@@ -220,7 +220,7 @@ int main() {
 
     // 7. J10: Import ref_box.step, cut hole, save & reopen
     {
-        const std::string ref_step = "../audit_2027-01-01/ref_box.step";
+        const std::string ref_step = "apps/native-qt/tests/fixtures/ref_box.step";
         if (std::filesystem::exists(ref_step)) {
             DocumentSession s;
             std::string err;

@@ -142,7 +142,9 @@ bool click_sketch_uv(QMainWindow* win, double u, double v, QString* err = nullpt
 
 void save_p4_shot(QMainWindow* win, const QString& filename) {
     if (qEnvironmentVariable("TCAD_SAVE_PHASE4_SHOTS") != "1") return;
-    const QString dir = QStringLiteral("../audit_2027-01-01/phase4_shots");
+    const QString env = qEnvironmentVariable("TCAD_TEST_OUT");
+    const QString base = env.isEmpty() ? QCoreApplication::applicationDirPath() + "/test-output" : env;
+    const QString dir = base + "/phase4_shots";
     QDir().mkpath(dir);
     pump_ready(35);
     win->grab().save(dir + "/" + filename);
@@ -1080,7 +1082,7 @@ private slots:
         // Write Markdown matrix file for PHASE_4_RESULT.md
         QString out_path = QString::fromUtf8(qgetenv("TCAD_N3_MATRIX_OUT"));
         if (out_path.isEmpty()) {
-            out_path = QStringLiteral("../audit_2027-01-01/n3_matrix.md");
+            out_path = QCoreApplication::applicationDirPath() + "/n3_matrix.md";
         }
         QFile mf(out_path);
         if (mf.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {

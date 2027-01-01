@@ -21,3 +21,4 @@ Cargo.lock
 __pycache__/
 *.pyc
 .DS_Store
+!apps/native-qt/tests/fixtures/*.step

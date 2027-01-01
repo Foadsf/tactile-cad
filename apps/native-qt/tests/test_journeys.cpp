@@ -36,23 +36,15 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-QString repo_root() {
-    // Expect tests to run from build/ or repo root
-    QDir d(QCoreApplication::applicationDirPath());
-    if (QFileInfo::exists(d.filePath("../audit_2027-01-01/DEFECTS.md"))) return d.absoluteFilePath("..");
-    if (QFileInfo::exists(d.filePath("../../audit_2027-01-01/DEFECTS.md"))) return d.absoluteFilePath("../..");
-    return QDir::currentPath();
-}
-
-QString audit_dir() {
-    QDir d(QCoreApplication::applicationDirPath());
-    if (QFileInfo::exists(d.filePath("../../audit_2027-01-01/DEFECTS.md"))) return d.absoluteFilePath("../../audit_2027-01-01");
-    if (QFileInfo::exists(d.filePath("../audit_2027-01-01/DEFECTS.md"))) return d.absoluteFilePath("../audit_2027-01-01");
-    return QDir(QDir::currentPath()).absoluteFilePath("../audit_2027-01-01");
+// Sample files live in the repository; the test binaries live in <repo>/build.
+QString fixture(const char* name) {
+    return QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../apps/native-qt/tests/fixtures/" + name);
 }
 
 QString shots_dir() {
-    const QString s = audit_dir() + "/phase1_shots";
+    const QString env = qEnvironmentVariable("TCAD_TEST_OUT");
+    const QString base = env.isEmpty() ? QCoreApplication::applicationDirPath() + "/test-output" : env;
+    const QString s = base + "/phase1_shots";
     QDir().mkpath(s);
     return s;
 }
@@ -775,7 +767,7 @@ private slots:
             QFile dst(trunc_path); QVERIFY(dst.open(QIODevice::WriteOnly)); dst.write(raw);
         }
 
-        const QString corrupt_path = audit_dir() + "/corrupt.tcad";
+        const QString corrupt_path = fixture("corrupt.tcad");
         for (const QString& bad : {corrupt_path, empty_path, trunc_path}) {
             set_test_file_dialog_queue({bad});
             QVERIFY2(click_button(win.get(), "btnFileMenu", &err), qPrintable(err));
@@ -797,7 +789,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(win.get()));
         pump(60);
 
-        const QString ref_step = audit_dir() + "/ref_box.step";
+        const QString ref_step = fixture("ref_box.step");
         QVERIFY2(QFileInfo::exists(ref_step), qPrintable("ref_box.step missing at " + ref_step));
 
         QString err;

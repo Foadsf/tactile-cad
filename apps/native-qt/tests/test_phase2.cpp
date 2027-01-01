@@ -188,7 +188,9 @@ void send_tablet_drag(QWidget* target, QPoint from, QPoint to, qreal pressure = 
 
 void save_p2_shot(QMainWindow* win, const QString& filename) {
     if (qEnvironmentVariable("TCAD_SAVE_PHASE2_SHOTS") != "1") return;
-    const QString dir = QStringLiteral("../audit_2027-01-01/phase2_shots");
+    const QString env = qEnvironmentVariable("TCAD_TEST_OUT");
+    const QString base = env.isEmpty() ? QCoreApplication::applicationDirPath() + "/test-output" : env;
+    const QString dir = base + "/phase2_shots";
     QDir().mkpath(dir);
     pump_ready(35);
     win->grab().save(dir + "/" + filename);
@@ -725,7 +727,7 @@ private slots:
 
         // 2) Corrupt file error must use plain engineering language (no JSON/literal/EOF jargon)
         QVERIFY2(click_button(win.get(), "btnSketchCancel", &err), qPrintable(err));
-        const QString corrupt = QStringLiteral("../audit_2027-01-01/corrupt.tcad");
+        const QString corrupt = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../apps/native-qt/tests/fixtures/corrupt.tcad");
         set_test_file_dialog_queue({corrupt});
         QVERIFY2(click_button(win.get(), "btnStartOpen", &err), qPrintable(err));
         auto* err_lbl = win->findChild<QLabel*>("lblErrorBanner");

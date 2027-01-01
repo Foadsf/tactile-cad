@@ -158,7 +158,9 @@ bool click_sketch_uv(QMainWindow* win, double u, double v, QString* err = nullpt
 
 void save_p3_shot(QMainWindow* win, const QString& filename) {
     if (qEnvironmentVariable("TCAD_SAVE_PHASE3_SHOTS") != "1") return;
-    const QString dir = QStringLiteral("../audit_2027-01-01/phase3_shots");
+    const QString env = qEnvironmentVariable("TCAD_TEST_OUT");
+    const QString base = env.isEmpty() ? QCoreApplication::applicationDirPath() + "/test-output" : env;
+    const QString dir = base + "/phase3_shots";
     QDir().mkpath(dir);
     pump_ready(35);
     win->grab().save(dir + "/" + filename);
