@@ -641,6 +641,22 @@ inline bool is_zip_header(const std::string& raw) {
 inline std::string extract_store_zip_entry(const std::string& raw, const std::string& target_name) {
     const auto* data = reinterpret_cast<const std::uint8_t*>(raw.data());
     const std::size_t n = raw.size();
+    if (n < 22) throw std::runtime_error("Truncated ZIP archive");
+    // Verify End-Of-Central-Directory (EOCD) record exists so truncated ZIP archives are always rejected
+    bool has_eocd = false;
+    const std::size_t search_start = (n > 65557) ? (n - 65557) : 0;
+    for (std::size_t p = n - 22; ; --p) {
+        if (read_u32(data + p) == 0x06054B50u) {
+            const std::uint32_t cd_sz = read_u32(data + p + 12);
+            const std::uint32_t cd_off = read_u32(data + p + 16);
+            if (static_cast<std::size_t>(cd_off) + static_cast<std::size_t>(cd_sz) <= p) {
+                has_eocd = true;
+            }
+            break;
+        }
+        if (p == search_start) break;
+    }
+    if (!has_eocd) throw std::runtime_error("Truncated or corrupted ZIP archive (missing central directory)");
     std::size_t off = 0;
     while (off + 30 <= n) {
         const std::uint32_t sig = read_u32(data + off);

@@ -113,15 +113,82 @@ public:
             return JsonVal{std::move(arr)};
         }
         if (c == '"') return JsonVal{parse_str()};
-        if (c == 't') { i_ += 4; return JsonVal{true}; }
-        if (c == 'f') { i_ += 5; return JsonVal{false}; }
-        if (c == 'n') { i_ += 4; return JsonVal{nullptr}; }
+        if (c == 't') {
+            if (i_ + 4 <= s_.size() && s_.compare(i_, 4, "true") == 0) { i_ += 4; return JsonVal{true}; }
+            throw std::runtime_error("Invalid JSON literal");
+        }
+        if (c == 'f') {
+            if (i_ + 5 <= s_.size() && s_.compare(i_, 5, "false") == 0) { i_ += 5; return JsonVal{false}; }
+            throw std::runtime_error("Invalid JSON literal");
+        }
+        if (c == 'n') {
+            if (i_ + 4 <= s_.size() && s_.compare(i_, 4, "null") == 0) { i_ += 4; return JsonVal{nullptr}; }
+            throw std::runtime_error("Invalid JSON literal");
+        }
         return JsonVal{parse_num()};
+    }
+
+    void expect_eof() {
+        ws();
+        if (i_ != s_.size()) throw std::runtime_error("Unexpected trailing characters in JSON");
     }
 };
 
+inline std::string json_escape_str(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20) continue;
+        else out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
-// Editable Parametric Project Document (.tcad v1.0)
+// Parametric 2D Sketch Data (serializable inside FeatureNode)
+// ---------------------------------------------------------------------------
+struct SketchPointData {
+    std::uint32_t id{1};
+    double x{0.0};
+    double y{0.0};
+    bool fixed{false};
+};
+
+struct SketchEntityData {
+    std::uint32_t id{1};
+    std::string kind{"Line"}; // "Line" | "Circle" | "Rect"
+    std::uint32_t p0{0}, p1{0}, p2{0}, p3{0};
+    double radius{5.0};
+    bool has_dim_size{false};
+    double dim_size{0.0};
+    bool has_dim_height{false};
+    double dim_height{0.0};
+    bool has_dim_pos{false};
+    double dim_x{0.0};
+    double dim_y{0.0};
+};
+
+struct SketchConstraintData {
+    std::string kind{"Coincident"};
+    std::uint32_t a{0}, b{0}, c{0}, d{0};
+    double value{0.0};
+};
+
+struct SketchData {
+    std::string plane_mode{"XY"}; // "XY" | "XZ" | "YZ" | "Face"
+    std::string host_face_ref;
+    std::vector<SketchPointData> points;
+    std::vector<SketchEntityData> entities;
+    std::vector<SketchConstraintData> constraints;
+};
+
+// ---------------------------------------------------------------------------
+// Editable Parametric Project Document (.tcad v1.3)
 // ---------------------------------------------------------------------------
 enum class FeatureType {
     BaseExtrude,
@@ -138,6 +205,9 @@ enum class FeatureType {
     LinearPattern,
     CircularPattern,
     Mirror,
+    SketchExtrude,
+    FaceOffset,
+    ImportStep,
 };
 
 struct FeatureNode {
@@ -149,6 +219,19 @@ struct FeatureNode {
     // Workplane (for BaseExtrude / BaseRevolve / CustomPlane)
     Vec3 wp_origin{0.0, 0.0, 0.0};
     Vec3 wp_normal{0.0, 0.0, 1.0};
+
+    // Parametric 2D sketch (for SketchExtrude / BaseExtrude)
+    bool has_sketch{false};
+    SketchData sketch;
+    std::string extrude_op{"Boss"}; // "Boss" | "CutBlind" | "CutThrough"
+
+    // Persistent topological entity references (Fillet, Chamfer, Shell, FaceOffset)
+    std::vector<std::string> target_refs;
+    double offset_mm{0.0};
+
+    // Embedded STEP import feature payload
+    std::string step_filename;
+    std::string step_data;
 
     // Profile polygon (2D xy for extrude/boss/pocket, or (r,z) for revolve)
     std::vector<Vec2> profile_pts;
@@ -654,6 +737,9 @@ inline std::string feature_type_to_str(FeatureType t) {
         case FeatureType::LinearPattern: return "LinearPattern";
         case FeatureType::CircularPattern: return "CircularPattern";
         case FeatureType::Mirror: return "Mirror";
+        case FeatureType::SketchExtrude: return "SketchExtrude";
+        case FeatureType::FaceOffset: return "FaceOffset";
+        case FeatureType::ImportStep: return "ImportStep";
     }
     return "BaseExtrude";
 }
@@ -673,6 +759,9 @@ inline FeatureType str_to_feature_type(const std::string& s) {
     if (s == "LinearPattern") return FeatureType::LinearPattern;
     if (s == "CircularPattern") return FeatureType::CircularPattern;
     if (s == "Mirror") return FeatureType::Mirror;
+    if (s == "SketchExtrude") return FeatureType::SketchExtrude;
+    if (s == "FaceOffset") return FeatureType::FaceOffset;
+    if (s == "ImportStep") return FeatureType::ImportStep;
     throw std::runtime_error("Unknown feature type: " + s);
 }
 
@@ -732,7 +821,50 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
         for (std::size_t k = 0; k < f.corner_radii.size(); ++k) {
             o << (k ? ", " : "") << "[" << f.corner_radii[k].first << ", " << f.corner_radii[k].second << "]";
         }
-        o << "]\n    }" << (i + 1 < doc.features.size() ? "," : "") << "\n";
+        o << "],\n      \"extrude_op\": \"" << json_escape_str(f.extrude_op) << "\",\n"
+          << "      \"offset_mm\": " << f.offset_mm << ",\n"
+          << "      \"has_sketch\": " << (f.has_sketch ? "true" : "false") << ",\n"
+          << "      \"target_refs\": [";
+        for (std::size_t k = 0; k < f.target_refs.size(); ++k) {
+            o << (k ? ", " : "") << "\"" << json_escape_str(f.target_refs[k]) << "\"";
+        }
+        o << "]";
+        if (f.has_sketch) {
+            o << ",\n      \"sketch\": {\n"
+              << "        \"plane_mode\": \"" << json_escape_str(f.sketch.plane_mode) << "\",\n"
+              << "        \"host_face_ref\": \"" << json_escape_str(f.sketch.host_face_ref) << "\",\n"
+              << "        \"points\": [";
+            for (std::size_t k = 0; k < f.sketch.points.size(); ++k) {
+                const auto& pt = f.sketch.points[k];
+                o << (k ? ", " : "") << "{\"id\":" << pt.id << ",\"x\":" << pt.x << ",\"y\":" << pt.y
+                  << ",\"fixed\":" << (pt.fixed ? "true" : "false") << "}";
+            }
+            o << "],\n        \"entities\": [";
+            for (std::size_t k = 0; k < f.sketch.entities.size(); ++k) {
+                const auto& en = f.sketch.entities[k];
+                o << (k ? ", " : "") << "{\"id\":" << en.id << ",\"kind\":\"" << json_escape_str(en.kind)
+                  << "\",\"p0\":" << en.p0 << ",\"p1\":" << en.p1 << ",\"p2\":" << en.p2 << ",\"p3\":" << en.p3
+                  << ",\"radius\":" << en.radius
+                  << ",\"has_dim_size\":" << (en.has_dim_size ? "true" : "false") << ",\"dim_size\":" << en.dim_size
+                  << ",\"has_dim_height\":" << (en.has_dim_height ? "true" : "false") << ",\"dim_height\":" << en.dim_height
+                  << ",\"has_dim_pos\":" << (en.has_dim_pos ? "true" : "false") << ",\"dim_x\":" << en.dim_x << ",\"dim_y\":" << en.dim_y << "}";
+            }
+            o << "],\n        \"constraints\": [";
+            for (std::size_t k = 0; k < f.sketch.constraints.size(); ++k) {
+                const auto& cn = f.sketch.constraints[k];
+                o << (k ? ", " : "") << "{\"kind\":\"" << json_escape_str(cn.kind)
+                  << "\",\"a\":" << cn.a << ",\"b\":" << cn.b << ",\"c\":" << cn.c << ",\"d\":" << cn.d
+                  << ",\"value\":" << cn.value << "}";
+            }
+            o << "]\n      }";
+        }
+        if (!f.step_filename.empty()) {
+            o << ",\n      \"step_filename\": \"" << json_escape_str(f.step_filename) << "\"";
+        }
+        if (!f.step_data.empty()) {
+            o << ",\n      \"step_data\": \"" << json_escape_str(f.step_data) << "\"";
+        }
+        o << "\n    }" << (i + 1 < doc.features.size() ? "," : "") << "\n";
     }
     o << "  ],\n  \"bodies\": [\n";
     for (std::size_t i = 0; i < doc.bodies.size(); ++i) {
@@ -759,8 +891,13 @@ inline std::string serialize_project_tcad(const ProjectDocument& doc) {
 }
 
 inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
+    if (json_str.empty()) throw std::runtime_error("Project file is empty");
     JsonParser parser(json_str);
     const JsonVal root = parser.parse();
+    parser.expect_eof();
+    if (!root.is_obj()) throw std::runtime_error("Project file root must be a JSON object");
+    if (!root.has("features") || !root.at("features").is_arr())
+        throw std::runtime_error("Project file is missing required 'features' list");
     ProjectDocument doc;
     if (root.has("schema_version")) doc.schema_version = root.at("schema_version").as_str();
     if (root.has("name")) doc.name = root.at("name").as_str();
@@ -820,6 +957,61 @@ inline ProjectDocument deserialize_project_tcad(const std::string& json_str) {
                 f.corner_radii.emplace_back(static_cast<std::size_t>(a[0].as_num()), a[1].as_num());
             }
         }
+        if (fv.has("extrude_op")) f.extrude_op = fv.at("extrude_op").as_str();
+        if (fv.has("offset_mm")) f.offset_mm = fv.at("offset_mm").as_num();
+        if (fv.has("has_sketch")) f.has_sketch = fv.at("has_sketch").as_bool();
+        if (fv.has("target_refs") && fv.at("target_refs").is_arr()) {
+            for (const auto& tv : fv.at("target_refs").as_arr()) f.target_refs.push_back(tv.as_str());
+        }
+        if (fv.has("sketch") && fv.at("sketch").is_obj()) {
+            const auto& sv = fv.at("sketch");
+            if (sv.has("plane_mode")) f.sketch.plane_mode = sv.at("plane_mode").as_str();
+            if (sv.has("host_face_ref")) f.sketch.host_face_ref = sv.at("host_face_ref").as_str();
+            if (sv.has("points") && sv.at("points").is_arr()) {
+                for (const auto& pv : sv.at("points").as_arr()) {
+                    SketchPointData pt;
+                    if (pv.has("id")) pt.id = static_cast<std::uint32_t>(pv.at("id").as_num());
+                    if (pv.has("x")) pt.x = pv.at("x").as_num();
+                    if (pv.has("y")) pt.y = pv.at("y").as_num();
+                    if (pv.has("fixed")) pt.fixed = pv.at("fixed").as_bool();
+                    f.sketch.points.push_back(pt);
+                }
+            }
+            if (sv.has("entities") && sv.at("entities").is_arr()) {
+                for (const auto& ev : sv.at("entities").as_arr()) {
+                    SketchEntityData en;
+                    if (ev.has("id")) en.id = static_cast<std::uint32_t>(ev.at("id").as_num());
+                    if (ev.has("kind")) en.kind = ev.at("kind").as_str();
+                    if (ev.has("p0")) en.p0 = static_cast<std::uint32_t>(ev.at("p0").as_num());
+                    if (ev.has("p1")) en.p1 = static_cast<std::uint32_t>(ev.at("p1").as_num());
+                    if (ev.has("p2")) en.p2 = static_cast<std::uint32_t>(ev.at("p2").as_num());
+                    if (ev.has("p3")) en.p3 = static_cast<std::uint32_t>(ev.at("p3").as_num());
+                    if (ev.has("radius")) en.radius = ev.at("radius").as_num();
+                    if (ev.has("has_dim_size")) en.has_dim_size = ev.at("has_dim_size").as_bool();
+                    if (ev.has("dim_size")) en.dim_size = ev.at("dim_size").as_num();
+                    if (ev.has("has_dim_height")) en.has_dim_height = ev.at("has_dim_height").as_bool();
+                    if (ev.has("dim_height")) en.dim_height = ev.at("dim_height").as_num();
+                    if (ev.has("has_dim_pos")) en.has_dim_pos = ev.at("has_dim_pos").as_bool();
+                    if (ev.has("dim_x")) en.dim_x = ev.at("dim_x").as_num();
+                    if (ev.has("dim_y")) en.dim_y = ev.at("dim_y").as_num();
+                    f.sketch.entities.push_back(std::move(en));
+                }
+            }
+            if (sv.has("constraints") && sv.at("constraints").is_arr()) {
+                for (const auto& cv : sv.at("constraints").as_arr()) {
+                    SketchConstraintData cn;
+                    if (cv.has("kind")) cn.kind = cv.at("kind").as_str();
+                    if (cv.has("a")) cn.a = static_cast<std::uint32_t>(cv.at("a").as_num());
+                    if (cv.has("b")) cn.b = static_cast<std::uint32_t>(cv.at("b").as_num());
+                    if (cv.has("c")) cn.c = static_cast<std::uint32_t>(cv.at("c").as_num());
+                    if (cv.has("d")) cn.d = static_cast<std::uint32_t>(cv.at("d").as_num());
+                    if (cv.has("value")) cn.value = cv.at("value").as_num();
+                    f.sketch.constraints.push_back(std::move(cn));
+                }
+            }
+        }
+        if (fv.has("step_filename")) f.step_filename = fv.at("step_filename").as_str();
+        if (fv.has("step_data")) f.step_data = fv.at("step_data").as_str();
         doc.features.push_back(std::move(f));
     }
     if (root.has("bodies") && root.at("bodies").is_arr()) {
@@ -1022,6 +1214,7 @@ inline std::vector<std::uint8_t> export_tcad_zip_bytes(
 
 /// Opens either a cached ZIP `.tcad` container (`PK\x03\x04`) or a plain-JSON `.tcad` file transparently.
 inline ProjectDocument deserialize_project_tcad_any(const std::string& raw_bytes) {
+    if (raw_bytes.empty()) throw std::runtime_error("Project file is empty");
     if (zip_util::is_zip_header(raw_bytes)) {
         return deserialize_project_tcad(zip_util::extract_store_zip_entry(raw_bytes, "project.json"));
     }

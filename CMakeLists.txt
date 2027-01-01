@@ -43,8 +43,8 @@ add_test(NAME c99_ffi_abi COMMAND test_c99_consumer)
 # 3. Opt-in OpenCASCADE 7.9+/8.x Adapter (LGPL-2.1-only WITH OCCT-exception-1.0)
 if(TCAD_WITH_OCCT)
     find_package(OpenCASCADE REQUIRED)
-    add_library(tactile_cad_occt STATIC adapters/occt/src/occt_bridge.cpp)
-    target_include_directories(tactile_cad_occt PUBLIC adapters/occt/include ${OpenCASCADE_INCLUDE_DIR})
+    add_library(tactile_cad_occt STATIC adapters/occt/src/occt_bridge.cpp adapters/occt/src/occt_session.cpp)
+    target_include_directories(tactile_cad_occt PUBLIC adapters/occt/include core/include ${OpenCASCADE_INCLUDE_DIR})
     target_link_libraries(tactile_cad_occt PUBLIC
         TKDESTEP TKXCAF TKCAF TKLCAF TKCDF TKXSBase TKHLR TKFillet TKOffset TKShHealing TKBO TKBool TKPrim TKMesh
         TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel

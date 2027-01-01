@@ -534,10 +534,10 @@ private slots:
         qInfo().noquote() << QString("[J6] single-edge chamfer=%1 mm3 (expected=%2 mm3)").arg(mc.volume_mm3, 0, 'f', 2).arg(exp_ch, 0, 'f', 2);
         QVERIFY2(approx_rel(mc.volume_mm3, exp_ch), "Single-edge chamfer volume mismatch");
 
-        // Now request an oversized fillet R25 on another edge -> must refuse with reason and leave part unchanged
+        // Now request an oversized fillet R35 on another edge (> 30mm width!) -> must refuse with reason and leave part unchanged
         QVERIFY2(click_viewport_world(win.get(), 40.0, 30.0, 6.0, &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnCtxFillet", &err), qPrintable(err));
-        QVERIFY2(type_into(win.get(), "editOpValue", "25", &err), qPrintable(err));
+        QVERIFY2(type_into(win.get(), "editOpValue", "35", &err), qPrintable(err));
         QVERIFY2(click_button(win.get(), "btnOpOk", &err), qPrintable(err));
 
         auto* err_banner = win->findChild<QLabel*>("lblErrorBanner");
