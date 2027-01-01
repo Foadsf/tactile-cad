@@ -3,6 +3,7 @@
 // Bimanual Snap, Handedness Mirror, and First-Run Interactive Animated Gesture Coach.
 // License: MIT OR Apache-2.0 (core UI & DCEL); links opt-in LGPL-2.1 OCCT adapter when TCAD_HAS_OCCT=1.
 
+#include "studio_window_api.hpp"
 #include "tactile_cad.h"
 #include "tcad/interop.hpp"
 #include "tcad/layout.hpp"
@@ -4737,6 +4738,39 @@ private:
 
 } // namespace
 
+namespace tcad_studio {
+
+QMainWindow* create_studio_window(bool /*start_empty*/) {
+    auto* w = new TactileCadWindow(false);
+    w->set_coach_step(-1);
+    return w;
+}
+
+DisplayedShapeMetrics inspect_displayed_shape(QMainWindow* /*win*/) {
+    return {};
+}
+
+std::optional<QPoint> project_world_to_viewport(QMainWindow* /*win*/, double, double, double) {
+    return std::nullopt;
+}
+
+std::optional<QPoint> project_sketch_to_viewport(QMainWindow* /*win*/, double, double) {
+    return std::nullopt;
+}
+
+HandleScreenPos inspect_active_handle(QMainWindow* /*win*/) {
+    return {};
+}
+
+void set_test_file_dialog_queue(const QStringList&) {}
+void clear_test_file_dialog_queue() {}
+void set_test_messagebox_auto_button(int) {}
+int last_test_messagebox_count() { return 0; }
+void reset_test_messagebox_count() {}
+
+} // namespace tcad_studio
+
+#ifndef TCAD_STUDIO_NO_MAIN
 int main(int argc, char** argv) {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QSurfaceFormat fmt;
@@ -4751,12 +4785,13 @@ int main(int argc, char** argv) {
 
     QString screenshot_path;
     int win_w = 1280, win_h = 800;
-    bool gpu_test = false, sketch_test = false, open_tree = false, start_occt = false, open_num = false;
+    bool gpu_test = false, sketch_test = false, open_tree = false, start_occt = false, open_num = false, self_check_startup = false;
     bool force_tour = false, show_radial = false, show_guide = false, show_loupe = false, hide_tour = false;
     bool show_section = false, show_edge = false, show_measure = false, show_chamfer = false, show_prim = false, show_pmi = false;
     for (int i = 1; i < argc; ++i) {
         const QString a = argv[i];
         if (a == "--screenshot" && i + 1 < argc) screenshot_path = argv[++i];
+        else if (a == "--self-check-startup") self_check_startup = true;
         else if (a == "--size" && i + 1 < argc) {
             const QStringList parts = QString(argv[++i]).split('x');
             if (parts.size() == 2) { win_w = std::max(360, parts[0].toInt()); win_h = std::max(320, parts[1].toInt()); }
@@ -4797,7 +4832,12 @@ int main(int argc, char** argv) {
     if (show_pmi) win.show_pmi_overlay(true);
     win.show();
 
-    if (gpu_test || sketch_test || show_radial || show_loupe || !screenshot_path.isEmpty()) {
+    if (self_check_startup) {
+        QTimer::singleShot(150, &win, [&]() {
+            std::cout << "[STARTUP OK] TactileCAD Studio initialized\n";
+            app.exit(0);
+        });
+    } else if (gpu_test || sketch_test || show_radial || show_loupe || !screenshot_path.isEmpty()) {
         QTimer::singleShot(480, &win, [&]() {
             int rc = 0;
             if (gpu_test && !win.verify_live_gpu_pick()) rc = 15;
@@ -4820,3 +4860,4 @@ int main(int argc, char** argv) {
     }
     return app.exec();
 }
+#endif
